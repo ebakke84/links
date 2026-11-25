@@ -1,0 +1,7 @@
+# Data som portalen lagrer på serveren – hører ikke hjemme i Git
+links.json
+snippets.json
+backups/
+oui.csv
+*.tmp.*
+.DS_Store
