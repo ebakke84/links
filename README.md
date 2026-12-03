@@ -7,6 +7,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 - **Låst som standard.** Rediger- og slett-knappene vises først når du låser opp med hengelåsen. Lås fester seg ikke: siden er låst igjen etter ny innlasting.
 - **Admin-panel** for tekst på menyer og knapper, sidetittel, oppdateringsintervall, import/eksport, backup og MAC-produsentlisten.
 - `install.sh` setter opp alt med ett skript: nginx, PHP-FPM, SSL eller Cloudflare/proxy, tilgangskontroll, rettigheter og passord. Skriptet sjekker konflikter først, så det kan kjøres trygt på en server med andre nettsteder.
+- **Intern DNS (valgfritt).** Ja/nei i installasjonen: PowerDNS for VPN-klienter og interne navn, med soner og A/CNAME-poster fra admin.
 - **Ingen cron-jobber.** Appen tar backup selv ved hver endring, og certbot fornyer sertifikatet selv. MAC-produsentlisten oppdateres når skriptet kjøres, eller med én knapp i admin.
 
 **Kom i gang:** `git clone … && cd links && sudo ./install.sh --check && sudo ./install.sh`. Se [Installasjon](#installasjon).
@@ -22,11 +23,12 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `api.php` | JSON-API for lenker, statussjekk og nettverksverktøy |
 | `admin.php` | Admin-panel: tekster, innstillinger og data |
 | `lib.php` | Felles funksjoner: sikkerhetsheadere, datafiler, tekster, innlogging og layout |
+| `dns.php` | Intern DNS: soner og poster via PowerDNS-API-et (bare aktiv når DNS er installert) |
 | `config.php` | Stien til datamappen (standard: `/var/lib/linkportal`) |
 | `app.js`, `theme.js`, `style.css` | Frontend |
 | `vendor/diff.min.js` | jsdiff 4.0.4 (BSD-lisens, se `vendor/diff.LICENSE`), brukes av Diff |
 | `bin/set-password.php` | CLI-skript som setter admin-passordet |
-| `deploy/` | Maler for PHP-FPM-pool og logrotate. nginx-konfigen genereres av `install.sh`. |
+| `deploy/` | Maler for PHP-FPM-pool og logrotate, og `linkportal-dns-sync` for intern DNS. nginx-, DNS- og systemd-oppsett genereres av `install.sh`. |
 
 ---
 
@@ -52,6 +54,7 @@ Hengelåsen øverst bestemmer om lenkene kan endres. Er den låst, vises verken 
 
 - **Tekster:** alle menyer, knapper og overskrifter kan få egen tekst. Tomt felt gir standardteksten.
 - **Innstillinger:** sidetittel og undertittel, intervall for statussjekk, om siden er låst og om live status er på når den åpnes, og bytte av admin-passord.
+- **DNS** (når intern DNS er installert): legg til og slett soner, legg inn A- og CNAME-poster, og test oppslag mot DNS-serveren. Se [Intern DNS](#intern-dns).
 - **Data:** eksport og import av lenker (lim inn JSON, også fra den gamle portalen), gjenoppretting fra backup og oppdatering av MAC-produsentlisten.
 
 ---
@@ -175,6 +178,73 @@ Skriptet har de samme kontrollene som UniFi Spec og stopper med en forklaring **
 | Basic auth | `/etc/nginx/linkportal.htpasswd` (SHA-512, root:www-data 640) |
 | Logrotate | `/etc/logrotate.d/linkportal` for PHP-feilloggen |
 | Kontroll | Til slutt sjekker skriptet at interne filer og datafiler **ikke** kan nås, og at siden krever innlogging. |
+
+---
+
+## Intern DNS
+
+Valgfri DNS-server for VPN-klienter og LAN, slik at interne navn som `portal.intern.firma.no` peker til nginx-sitene på serveren eller andre interne maskiner. Ingenting publiseres på internett.
+
+```
+VPN-klient ──DNS──▶  PowerDNS Recursor  (valgt LAN/VPN-IP, bare tillatte nett får spørre)
+                       ├─ interne soner ──▶ PowerDNS Authoritative (127.0.0.1:5300, API på 127.0.0.1:8081)
+                       └─ alt annet ──────▶ slås opp fra rot-serverne (eller videresendes med --dns-forward)
+```
+
+Fungerer både med **split DNS** (bare de interne sonene sendes hit) og med **full tunnel** (all DNS sendes hit).
+
+### Installasjon
+
+Svar **ja** på «Installere intern DNS-server?» (standard er nei), eller bruk flagg:
+
+```bash
+sudo ./install.sh --dns --dns-listen 10.0.0.5 --dns-allow "10.8.0.0/24,192.168.1.0/24" --dns-zone intern.firma.no
+```
+
+| Flagg | Betydning |
+|---|---|
+| `--dns` / `--no-dns` | Installer / fjern intern DNS (sonene beholdes ved fjerning) |
+| `--dns-listen LISTE` | IP-adresse(r) DNS lytter på. Må finnes på serveren. |
+| `--dns-allow LISTE` | Nett som får bruke DNS, f.eks. VPN-pool og LAN. Påkrevd, og `0.0.0.0/0` nektes (åpen resolver). |
+| `--dns-forward LISTE` | Videresend øvrige oppslag hit (standard: serveren slår opp selv) |
+| `--dns-zone NAVN` | Første interne sone |
+
+DNS kan også legges til på en eksisterende installasjon med `sudo ./install.sh --dns`. Da spør skriptet bare om DNS-valgene.
+
+### Kontroller før noe endres
+
+| Kontroll | Stopper hvis … |
+|---|---|
+| **Port 53** | en annen tjeneste (bind9, dnsmasq, unbound, pdns …) lytter på samme IP eller på alle adresser. `systemd-resolved` på `127.0.0.53` er ingen konflikt og røres ikke. Tjenester på andre IP-er (f.eks. LXD sin dnsmasq) gir bare en advarsel. |
+| **Lytte-IP** | adressen ikke finnes på serveren |
+| **Port 5300 / 8081 på 127.0.0.1** | noe annet bruker dem |
+| **Egne filer** | konfig, systemd-enheter eller hjelpeskript finnes uten skriptets markør |
+
+### Hva skriptet setter opp
+
+| Del | Resultat |
+|---|---|
+| Pakker | `pdns-server`, `pdns-backend-sqlite3`, `pdns-recursor`, `sqlite3`. De installeres **uten** å starte med standardoppsett, og distroens `pdns`/`pdns-recursor`-tjenester blir ikke aktivert. |
+| Tjenester | Egne systemd-tjenester, `linkportal-dns-auth` og `linkportal-dns`, med egne konfigfiler (`/etc/powerdns/*-linkportal.conf`). Distroens oppsett røres ikke. |
+| Sikkerhet | Resolveren svarer bare tillatte nett. Den autoritative serveren og API-et lytter bare på localhost. API-nøkkelen kan bare leses av appbrukeren. |
+| Endringer fra admin | Virker med en gang. Admin skriver til en trigger-fil, og en systemd-path-unit (`linkportal-dns-sync.path`) laster sonene på nytt og tømmer cachen. **Ingen cron**, og PHP får aldri root. |
+| Tilbakerulling | Starter en DNS-tjeneste ikke med ny konfig, legges forrige tilbake. |
+| Brannmur | Endres ikke. Er ufw aktiv, viser skriptet hvilken regel som trengs (UDP/TCP 53 fra VPN-nettet). |
+
+### Admin → DNS
+
+- **Soner:** legg til og slett. NS og `ns.<sone>` lages automatisk. Finnes navnet også på internett, får du en advarsel.
+- **Poster:** A (én eller flere IP-er) og CNAME, med navn som `portal`, `*.lab` eller `@`. Knappen **Denne serveren** fyller inn serverens IP.
+- **Regler som sjekkes:** gyldig IPv4, ingen CNAME på roten av sonen, og CNAME kan ikke stå sammen med andre poster på samme navn.
+- **Test oppslag:** spør DNS-serveren på samme måte som VPN-klientene gjør.
+
+### Verdt å vite
+
+- **Sonenavn:** bruk et underdomene av et domene dere eier, som `intern.firma.no`. Unngå `.local`, som brukes av mDNS på Mac og iPhone, og navn som finnes på internett.
+- **DNSSEC-validering er av** i resolveren. Interne navn under et signert domene ville ellers blitt avvist.
+- **SSL for interne navn:** Let's Encrypt via HTTP virker ikke, fordi navnene ikke kan nås utenfra. Bruk et wildcard-sertifikat (DNS-01, f.eks. via Cloudflare) med `--tls custom`.
+- **Avinstallering:** `--no-dns` eller `--uninstall` fjerner tjenester og oppsett, men beholder sonene i `/var/lib/powerdns/linkportal.sqlite3` (`--purge` sletter dem). Pakkene avinstalleres ikke.
+- **Test i en VM først**, for eksempel en ren Ubuntu i Proxmox med en VPN-klient, før du tar det i bruk på den delte serveren.
 
 ---
 

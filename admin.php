@@ -1,6 +1,7 @@
 <?php
 // Link Portal – admin: tekster, innstillinger, data og passord
 require __DIR__ . '/lib.php';
+require __DIR__ . '/dns.php';
 admin_session_start();
 
 $hash   = (string)setting('admin_hash', '');
@@ -47,6 +48,8 @@ if (!$authed) {
 if ($a !== '') {
     csrf_check();
     $back = 'admin.php?p=' . rawurlencode((string)($_POST['p'] ?? 'labels'));
+    $zone = strtolower(trim((string)($_POST['z'] ?? '')));
+    if ($zone !== '' && dns_valid_zone($zone)) $back .= '&z=' . rawurlencode($zone);
     try {
         switch ($a) {
             case 'labels_save':
@@ -133,6 +136,38 @@ if ($a !== '') {
                 rename($tmp, data_file('oui.csv'));
                 flash('Produsentlisten er oppdatert.');
                 break;
+
+            // ---------- Intern DNS ----------
+            case 'dns_zone_add':
+                $msg = dns_add_zone((string)($_POST['zone'] ?? ''));
+                flash($msg, strpos($msg, 'Merk:') !== false ? 'warn' : 'ok');
+                $back = 'admin.php?p=dns&z=' . rawurlencode(strtolower(rtrim(trim((string)$_POST['zone']), '.')));
+                break;
+
+            case 'dns_zone_delete':
+                if (!dns_valid_zone($zone)) throw new RuntimeException('Ugyldig sone.');
+                if (strtolower(trim((string)($_POST['confirm_zone'] ?? ''))) !== $zone) throw new RuntimeException('Skriv sonenavnet for å bekrefte sletting.');
+                dns_delete_zone($zone);
+                flash("Sonen $zone er slettet.");
+                $back = 'admin.php?p=dns';
+                break;
+
+            case 'dns_rec_add':
+                if (!dns_valid_zone($zone)) throw new RuntimeException('Ugyldig sone.');
+                flash(dns_add_record($zone, (string)($_POST['name'] ?? ''), (string)($_POST['type'] ?? 'A'),
+                    (string)($_POST['value'] ?? ''), (int)($_POST['ttl'] ?? 60), isset($_POST['replace'])));
+                break;
+
+            case 'dns_rec_delete':
+                if (!dns_valid_zone($zone)) throw new RuntimeException('Ugyldig sone.');
+                dns_delete_record($zone, (string)($_POST['fq'] ?? ''), (string)($_POST['type'] ?? ''), (string)($_POST['content'] ?? ''));
+                flash('Posten er slettet.');
+                break;
+
+            case 'dns_test':
+                if (!dns_valid_zone($zone)) throw new RuntimeException('Ugyldig sone.');
+                $_SESSION['dns_test'] = ['name' => (string)($_POST['name'] ?? ''), 'out' => dns_test((string)($_POST['name'] ?? ''), $zone)];
+                break;
         }
     } catch (Throwable $e) {
         flash($e instanceof RuntimeException ? $e->getMessage() : 'Feil: ' . $e->getMessage(), 'err');
@@ -151,6 +186,7 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     <a href="?p=labels" class="<?= $p === 'labels' ? 'on' : '' ?>">Tekster</a>
     <a href="?p=settings" class="<?= $p === 'settings' ? 'on' : '' ?>">Innstillinger</a>
     <a href="?p=data" class="<?= $p === 'data' ? 'on' : '' ?>">Data</a>
+    <?php if (dns_enabled()): ?><a href="?p=dns" class="<?= $p === 'dns' ? 'on' : '' ?>">DNS</a><?php endif; ?>
   </nav>
 </div>
 
@@ -262,5 +298,112 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
   <form method="post"><?= csrf_field() ?><input type="hidden" name="a" value="oui_update"><input type="hidden" name="p" value="data">
     <button class="btn"><?= is_file($oui) ? 'Oppdater nå' : 'Last ned nå' ?></button></form>
 </div>
+
+<?php elseif ($p === 'dns' && dns_enabled()):
+    $c = dns_cfg();
+    $z = strtolower(trim((string)($_GET['z'] ?? '')));
+    $zones = []; $err = '';
+    try { $zones = dns_zones(); } catch (Throwable $e) { $err = $e->getMessage(); }
+    $names = array_map(fn($x) => rtrim($x['name'], '.'), $zones);
+    if ($z !== '' && !in_array($z, $names, true)) $z = '';
+    $ip = (string)($c['server_ip'] ?? ''); ?>
+<?php if ($err): ?><div class="flash err"><?= h($err) ?></div><?php endif; ?>
+
+<?php if ($z === ''): ?>
+<div class="card">
+  <h2>Intern DNS</h2>
+  <dl class="kv">
+    <div><dt>DNS-server for klientene</dt><dd class="mono"><?= h(implode(', ', (array)($c['listen'] ?? []))) ?></dd></div>
+    <div><dt>Tillatte nett</dt><dd class="mono"><?= h(implode(', ', (array)($c['allow'] ?? []))) ?></dd></div>
+    <div><dt>Soner</dt><dd><?= count($zones) ?></dd></div>
+  </dl>
+  <p class="muted small mt">Sett <code><?= h($ip) ?></code> som DNS-server i VPN-profilen. Med split DNS sender du bare de interne sonene hit. Endringer virker med en gang.</p>
+</div>
+
+<div class="card">
+  <h2>Soner</h2>
+  <?php if (!$zones): ?><p class="muted small">Ingen soner ennå.</p><?php else: ?>
+  <table class="list admin">
+    <thead><tr><th>Sone</th><th class="r">Serienummer</th><th></th></tr></thead>
+    <tbody>
+    <?php foreach ($zones as $zz): $zn = rtrim($zz['name'], '.'); ?>
+      <tr><td><a href="?p=dns&amp;z=<?= h(rawurlencode($zn)) ?>"><strong><?= h($zn) ?></strong></a></td>
+        <td class="r mono small"><?= h((string)($zz['serial'] ?? '')) ?></td>
+        <td class="r"><a class="btn small" href="?p=dns&amp;z=<?= h(rawurlencode($zn)) ?>">Åpne</a></td></tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+  <?php endif; ?>
+  <h3>Ny sone</h3>
+  <form method="post" class="row">
+    <?= csrf_field() ?><input type="hidden" name="a" value="dns_zone_add"><input type="hidden" name="p" value="dns">
+    <input name="zone" required placeholder="intern.firma.no" class="mono" autocomplete="off">
+    <button class="btn primary">Legg til sone</button>
+  </form>
+  <p class="muted small">Bruk et underdomene av et domene dere eier (f.eks. <code>intern.firma.no</code>). Unngå <code>.local</code> (brukes av mDNS på Mac/iPhone) og navn som finnes på internett.</p>
+</div>
+
+<?php else:
+    $zd = []; try { $zd = dns_zone($z); } catch (Throwable $e) { echo '<div class="flash err">' . h($e->getMessage()) . '</div>'; }
+    $rows = [];
+    foreach ($zd['rrsets'] ?? [] as $rr) {
+        if ($rr['type'] === 'SOA') continue;
+        foreach ($rr['records'] as $r) $rows[] = ['fq' => $rr['name'], 'rel' => dns_rel($rr['name'], $z), 'type' => $rr['type'], 'ttl' => $rr['ttl'], 'content' => $r['content']];
+    }
+    usort($rows, fn($a, $b) => [$a['rel'] === '@' ? '' : $a['rel'], $a['type']] <=> [$b['rel'] === '@' ? '' : $b['rel'], $b['type']]);
+    $test = $_SESSION['dns_test'] ?? null; unset($_SESSION['dns_test']); ?>
+<p><a href="?p=dns">← Alle soner</a></p>
+<div class="card">
+  <h2><?= h($z) ?> <span class="sc"><?= count($rows) ?> poster</span></h2>
+  <table class="list admin">
+    <thead><tr><th>Navn</th><th>Type</th><th>Verdi</th><th class="r">TTL</th><th></th></tr></thead>
+    <tbody>
+    <?php foreach ($rows as $r): $locked = $r['type'] === 'NS' && $r['rel'] === '@'; ?>
+      <tr><td class="mono"><?= h($r['rel']) ?><?php if ($r['rel'] !== '@'): ?><span class="muted">.<?= h($z) ?></span><?php endif; ?></td>
+        <td><span class="tag <?= $r['type'] === 'CNAME' ? 'chg' : '' ?>"><?= h($r['type']) ?></span></td>
+        <td class="mono"><?= h($r['content']) ?></td><td class="r small muted"><?= (int)$r['ttl'] ?></td>
+        <td class="r"><?php if (!$locked): ?><form method="post" class="inline" data-confirm="Slette <?= h($r['rel'] . ' ' . $r['type'] . ' ' . $r['content']) ?>?">
+          <?= csrf_field() ?><input type="hidden" name="a" value="dns_rec_delete"><input type="hidden" name="p" value="dns"><input type="hidden" name="z" value="<?= h($z) ?>">
+          <input type="hidden" name="fq" value="<?= h($r['fq']) ?>"><input type="hidden" name="type" value="<?= h($r['type']) ?>"><input type="hidden" name="content" value="<?= h($r['content']) ?>">
+          <button class="btn small danger">Slett</button></form><?php endif; ?></td></tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+
+  <h3>Ny post</h3>
+  <form method="post" class="grid">
+    <?= csrf_field() ?><input type="hidden" name="a" value="dns_rec_add"><input type="hidden" name="p" value="dns"><input type="hidden" name="z" value="<?= h($z) ?>">
+    <label>Navn <span class="muted">(portal, *.lab eller @)</span><input name="name" required class="mono" placeholder="portal" autocomplete="off"></label>
+    <label>Type<select name="type"><option>A</option><option>CNAME</option></select></label>
+    <label>Verdi <span class="muted">(IP for A, vertsnavn for CNAME)</span><input name="value" id="rec-value" required class="mono" autocomplete="off"></label>
+    <label>TTL (sek)<input type="number" name="ttl" value="60" min="30" max="86400"></label>
+    <div class="wide row">
+      <button class="btn primary">Lagre post</button>
+      <?php if ($ip !== ''): ?><button type="button" class="btn" data-fill="rec-value" data-value="<?= h($ip) ?>">Denne serveren (<?= h($ip) ?>)</button><?php endif; ?>
+      <label class="check"><input type="checkbox" name="replace"> Erstatt eksisterende A-poster på navnet</label>
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  <h2>Test oppslag</h2>
+  <form method="post" class="row">
+    <?= csrf_field() ?><input type="hidden" name="a" value="dns_test"><input type="hidden" name="p" value="dns"><input type="hidden" name="z" value="<?= h($z) ?>">
+    <input name="name" required class="mono" placeholder="portal" value="<?= h($test['name'] ?? '') ?>" autocomplete="off">
+    <button class="btn">Slå opp via <?= h($ip ?: 'DNS') ?></button>
+  </form>
+  <?php if ($test): ?><pre class="mt"><?= h($test['out']) ?></pre><?php endif; ?>
+</div>
+
+<div class="card danger-zone">
+  <h2>Slett sonen</h2>
+  <p class="muted small">Sletter <strong><?= h($z) ?></strong> med alle poster. Klienter får ikke lenger svar på navnene.</p>
+  <form method="post" class="row" data-confirm="Slette sonen <?= h($z) ?> med alle poster?">
+    <?= csrf_field() ?><input type="hidden" name="a" value="dns_zone_delete"><input type="hidden" name="p" value="dns"><input type="hidden" name="z" value="<?= h($z) ?>">
+    <input name="confirm_zone" placeholder="Skriv <?= h($z) ?>" autocomplete="off" required>
+    <button class="btn danger">Slett sone</button>
+  </form>
+</div>
+<?php endif; ?>
 <?php endif;
 page_foot();

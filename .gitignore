@@ -9,3 +9,5 @@ oui.csv
 *.tmp.*
 .lock
 .DS_Store
+dns.json
+dns-sync.trigger
