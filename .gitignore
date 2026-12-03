@@ -1,7 +1,11 @@
-# Data som portalen lagrer på serveren – hører ikke hjemme i Git
+# Data som portalen lagrer – ligger i /var/lib/linkportal i drift, hører ikke hjemme i Git
 links.json
 snippets.json
+settings.json
+login_attempts.json
 backups/
+sessions/
 oui.csv
 *.tmp.*
+.lock
 .DS_Store

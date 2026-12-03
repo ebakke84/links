@@ -1,0 +1,872 @@
+// Link Portal – all JavaScript ligger her (ingen inline-skript eller -stil, slik at CSP kan være streng)
+'use strict';
+
+// ---------------------------------------------------------------
+//  Felles for alle sider: lys/mørk og bekreftelse på skjema
+// ---------------------------------------------------------------
+document.getElementById('theme')?.addEventListener('click', () => {
+  const r = document.documentElement;
+  const dark = r.dataset.theme ? r.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  r.dataset.theme = dark ? 'light' : 'dark';
+  try { localStorage.setItem('lp-theme', r.dataset.theme); } catch (e) {}
+  window.dispatchEvent(new Event('themechange'));
+});
+document.addEventListener('submit', (e) => {
+  const msg = e.target.dataset.confirm;
+  if (msg && !window.confirm(msg)) e.preventDefault();
+});
+
+const cfgEl = document.getElementById('cfg');
+if (cfgEl) portal(JSON.parse(cfgEl.textContent));
+
+function portal(CFG) {
+  // -------------------------------------------------------------
+  //  Hjelpere
+  // -------------------------------------------------------------
+  const $ = (id) => document.getElementById(id);
+  const L = (k) => CFG.labels[k] ?? k;
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const icon = (n) => `<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+  // Tillat kjente URL-skjema; blokker javascript:, data: o.l. (også med skjulte tegn)
+  const SAFE = /^(https?|ssh|rdp|vnc|smb|telnet|ftp|sftp|winbox|mailto):/i;
+  function safeHref(u) {
+    u = String(u ?? '').trim();
+    const probe = u.replace(/[\s\u0000-\u001f]/g, '');
+    if (/^[a-z][a-z0-9+.\-]*:/i.test(probe) && !SAFE.test(probe)) return '#';
+    return u;
+  }
+  const isHttp = (u) => /^https?:/i.test(String(u ?? '').trim());
+
+  // Alle API-kall sender X-Portal (CSRF-sperre på serveren)
+  async function api(params, opts = {}) {
+    const headers = { 'X-Portal': '1' };
+    if (opts.body) headers['Content-Type'] = 'application/json';
+    const res = await fetch('api.php?' + new URLSearchParams(params), { ...opts, headers, cache: 'no-store', credentials: 'same-origin' });
+    let data;
+    try { data = await res.json(); } catch { throw new Error(`HTTP ${res.status}`); }
+    if (!res.ok && data && !data.error) data.error = `HTTP ${res.status}`;
+    return data;
+  }
+
+  // Clipboard-API krever HTTPS – fallback for vanlig http
+  async function copyText(text) {
+    try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch {}
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.setAttribute('readonly', ''); ta.className = 'sprite';
+    document.body.appendChild(ta); ta.select();
+    let ok = false; try { ok = document.execCommand('copy'); } catch {}
+    ta.remove();
+    return ok;
+  }
+  function flashBtn(btn, ok) {
+    const orig = btn.innerHTML;
+    btn.innerHTML = icon(ok ? 'check' : 'x') + (btn.dataset.label ? ' ' + esc(btn.dataset.label) : '');
+    btn.classList.add(ok ? 'ok-t' : 'err-t');
+    setTimeout(() => { btn.innerHTML = orig; btn.classList.remove('ok-t', 'err-t'); }, 1400);
+  }
+  const busy = (form, on) => form?.querySelectorAll('button').forEach((b) => { b.disabled = on; });
+  const errBox = (msg) => `<div class="flash err">${esc(msg)}</div>`;
+
+  function parseIp(ip) {
+    const p = String(ip ?? '').trim().split('.');
+    if (p.length !== 4 || !p.every((o) => /^\d{1,3}$/.test(o) && +o <= 255)) return null;
+    return p.reduce((a, o) => a * 256 + +o, 0);
+  }
+  const intToIp = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join('.');
+  const prefixSize = (p) => 2 ** (32 - p);
+  const netOf = (ip, p) => Math.floor(ip / prefixSize(p)) * prefixSize(p);
+  const maskNum = (p) => (p === 0 ? 0 : (~0 << (32 - p)) >>> 0);
+  function maskToPrefix(num) {
+    const inv = (~num) >>> 0;
+    if ((inv & (inv + 1)) !== 0) return null;   // ikke sammenhengende
+    return 32 - Math.round(Math.log2(inv + 1));
+  }
+
+  // -------------------------------------------------------------
+  //  Lås (standard: låst) og live status
+  // -------------------------------------------------------------
+  const body = document.body;
+  function setLocked(on) {
+    body.classList.toggle('locked', on);
+    $('lock').title = L(on ? 'top.locked' : 'top.unlocked');
+    $('lock').classList.toggle('warn-on', !on);
+  }
+  setLocked(CFG.lockDefault !== false);
+  $('lock').addEventListener('click', () => setLocked(!body.classList.contains('locked')));
+
+  let liveStatus = CFG.liveDefault !== false;
+  try { const v = localStorage.getItem('lp-live'); if (v !== null) liveStatus = v === '1'; } catch {}
+  $('live').classList.toggle('on', liveStatus);
+  $('live').addEventListener('click', () => {
+    liveStatus = !liveStatus;
+    try { localStorage.setItem('lp-live', liveStatus ? '1' : '0'); } catch {}
+    $('live').classList.toggle('on', liveStatus);
+    stopMonitor(); render();
+  });
+
+  // -------------------------------------------------------------
+  //  Navigasjon (#visning/undervalg i adressen, så F5 beholder plassen)
+  // -------------------------------------------------------------
+  let view = 'links';
+  const subState = { calc: 'vlsm', tools: 'scan' };
+
+  function setView(v, sub) {
+    if (!$('v-' + v)) v = 'links';
+    view = v;
+    document.querySelectorAll('#nav [data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
+    document.querySelectorAll('main > section').forEach((s) => { s.hidden = s.id !== 'v-' + v; });
+    if (subState[v]) setSub(v, sub || subState[v], false);
+    history.replaceState(null, '', '#' + v + (subState[v] ? '/' + subState[v] : ''));
+    stopMonitor();
+    render();
+  }
+  function setSub(group, sub, updateHash = true) {
+    const nav = document.querySelector(`[data-subnav="${group}"]`);
+    if (!nav.querySelector(`[data-sub="${sub}"]`)) sub = nav.querySelector('[data-sub]').dataset.sub;
+    subState[group] = sub;
+    nav.querySelectorAll('[data-sub]').forEach((b) => b.classList.toggle('on', b.dataset.sub === sub));
+    document.querySelectorAll(`[data-pane^="${group}-"]`).forEach((p) => { p.hidden = p.dataset.pane !== `${group}-${sub}`; });
+    if (updateHash) history.replaceState(null, '', `#${group}/${sub}`);
+    if (group === 'calc') runCalc(sub);
+  }
+  document.querySelectorAll('#nav [data-view]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
+  document.querySelectorAll('[data-subnav]').forEach((nav) => nav.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-sub]');
+    if (b) setSub(nav.dataset.subnav, b.dataset.sub);
+  }));
+
+  // -------------------------------------------------------------
+  //  Lenker
+  // -------------------------------------------------------------
+  let links = [], loaded = false;
+  const statusCache = {};
+  const pingHistory = {};
+  let gridQueue = [], monQueue = [];
+
+  const ipRe = /\b(?:\d{1,3}\.){3}\d{1,3}\b/;
+  function hasHost(url) {
+    const u = String(url ?? '').trim();
+    if (/^(mailto|file|javascript|data):/i.test(u)) return false;
+    return /^[a-z][a-z0-9+.\-]*:\/\/[^\/\s]+/i.test(u) || ipRe.test(u);
+  }
+  const linkIcon = (u) => (/^ssh:/i.test(u) ? 'term' : /^(rdp|vnc):/i.test(u) ? 'desk' : 'link');
+
+  async function loadLinks() {
+    try {
+      const d = await api({ a: 'links' });
+      if (d.error) throw new Error(d.error);
+      links = Array.isArray(d.links) ? d.links : [];
+      loaded = true;
+    } catch (e) {
+      $('groups').innerHTML = errBox('Kunne ikke laste lenker: ' + e.message);
+      return;
+    }
+    render();
+  }
+  async function saveLinks(next) {
+    try {
+      const d = await api({ a: 'links' }, { method: 'POST', body: JSON.stringify({ links: next }) });
+      if (d.error) throw new Error(d.error);
+      links = d.links;
+      render();
+      return true;
+    } catch (e) {
+      alert('Kunne ikke lagre: ' + e.message);
+      return false;
+    }
+  }
+
+  const has = (v, q) => typeof v === 'string' && v.toLowerCase().includes(q);
+  function filteredLinks() {
+    const q = $('q').value.trim().toLowerCase();
+    return q ? links.filter((l) => has(l.title, q) || has(l.url, q) || has(l.category, q) || has(l.client, q)) : links;
+  }
+
+  function renderLinks() {
+    if (!loaded) return;
+    const list = filteredLinks();
+    const groups = {};
+    list.forEach((l) => { const c = (l.client || '').trim() || L('links.group'); (groups[c] ||= []).push(l); });
+    $('link-count').textContent = list.length === links.length ? `${links.length}` : `${list.length} / ${links.length}`;
+
+    if (!list.length) {
+      $('groups').innerHTML = `<div class="card"><p class="empty">${esc(links.length ? L('links.nohits') : L('links.empty'))}</p></div>`;
+    } else {
+      $('groups').innerHTML = Object.keys(groups).sort((a, b) => a.localeCompare(b, 'no')).map((g) => {
+        const rows = groups[g].sort((a, b) => (a.category || '').localeCompare(b.category || '', 'no') || (a.title || '').localeCompare(b.title || '', 'no')).map((l) => {
+          const id = esc(l.id);
+          const tgt = isHttp(l.url) ? ' target="_blank" rel="noopener noreferrer"' : '';
+          const dot = liveStatus && hasHost(l.url) ? `<span class="dot" id="dot-${id}"></span>` : '';
+          return `<div class="lrow" data-id="${id}">
+            <span class="lmain">${dot}<span class="lic">${icon(linkIcon(l.url))}</span><a class="ltitle" href="${esc(safeHref(l.url))}"${tgt} title="${esc(l.url)}">${esc(l.title)}</a>${l.category ? `<span class="tag">${esc(l.category)}</span>` : ''}</span>
+            <span class="lact">
+              <button type="button" data-act="copy" title="${esc(L('links.copy'))}">${icon('copy')}</button>
+              <button type="button" data-act="edit" class="edit-only" title="${esc(L('links.edit'))}">${icon('edit')}</button>
+              <button type="button" data-act="del" class="edit-only danger" title="${esc(L('links.delete'))}">${icon('trash')}</button>
+            </span></div>`;
+        }).join('');
+        return `<div class="lgroup"><h2>${esc(g)}<span class="sc">${groups[g].length}</span></h2>${rows}</div>`;
+      }).join('');
+    }
+
+    gridQueue = liveStatus ? list.filter((l) => hasHost(l.url)).map((l) => ({ id: String(l.id), url: l.url })) : [];
+    gridQueue.forEach((t) => paintDot(t.id));
+    if (gridQueue.length) startMonitor();
+
+    // Forslag i dialogen
+    const uniq = (k) => [...new Set(links.map((l) => l[k]).filter(Boolean))].sort();
+    $('dl-clients').innerHTML = uniq('client').map((v) => `<option value="${esc(v)}">`).join('');
+    $('dl-cats').innerHTML = uniq('category').map((v) => `<option value="${esc(v)}">`).join('');
+  }
+
+  $('q').addEventListener('input', () => { if (view === 'links' || view === 'monitor') render(); });
+  $('groups').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    const id = b.closest('.lrow').dataset.id;
+    const l = links.find((x) => String(x.id) === id);
+    if (!l) return;
+    if (b.dataset.act === 'copy') flashBtn(b, await copyText(l.url || ''));
+    if (body.classList.contains('locked')) return;   // rediger/slett bare når ulåst
+    if (b.dataset.act === 'edit') openDialog(l);
+    if (b.dataset.act === 'del' && confirm(L('links.confirm').replace('{title}', l.title))) {
+      saveLinks(links.filter((x) => String(x.id) !== id));
+    }
+  });
+
+  // Dialog for ny/rediger lenke
+  const dlg = $('dlg');
+  function openDialog(l = null) {
+    $('dlg-title').textContent = L(l ? 'modal.edit' : 'modal.add');
+    $('f-id').value = l ? l.id : '';
+    $('f-client').value = l ? l.client || '' : '';
+    $('f-title').value = l ? l.title || '' : '';
+    $('f-url').value = l ? l.url || '' : '';
+    $('f-cat').value = l ? l.category || '' : '';
+    dlg.showModal();
+    (l ? $('f-title') : $('f-client')).focus();
+  }
+  $('add-link').addEventListener('click', () => { if (!body.classList.contains('locked')) openDialog(); });
+  $('dlg-cancel').addEventListener('click', () => dlg.close());
+  $('dlg-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const item = {
+      id: $('f-id').value || String(Date.now()),
+      client: $('f-client').value.trim(), title: $('f-title').value.trim(),
+      url: $('f-url').value.trim(), category: $('f-cat').value.trim(),
+    };
+    if (!item.title || !item.url) return;
+    const next = links.some((x) => String(x.id) === item.id) ? links.map((x) => (String(x.id) === item.id ? item : x)) : [...links, item];
+    if (await saveLinks(next)) dlg.close();
+  });
+
+  // -------------------------------------------------------------
+  //  Status: dashboard (prikker) og Monitor (tabell)
+  //  Ny runde starter først når forrige er ferdig.
+  // -------------------------------------------------------------
+  let monitorActive = false, monitorGen = 0;
+  const statusQueue = () => (view === 'monitor' ? monQueue : view === 'links' && liveStatus ? gridQueue : []);
+
+  function startMonitor() {
+    if (monitorActive) return;
+    monitorActive = true;
+    const gen = ++monitorGen;
+    (async () => {
+      while (monitorActive && gen === monitorGen) {
+        const q = statusQueue();
+        if (!q.length) break;
+        const work = [...q];
+        await Promise.all(Array.from({ length: Math.min(6, work.length) }, async () => {
+          while (work.length && gen === monitorGen) await checkOne(work.shift());
+        }));
+        const wait = (view === 'monitor' ? CFG.monInterval : CFG.gridInterval) * 1000;
+        for (let t = 0; t < wait && monitorActive && gen === monitorGen; t += 500) await sleep(500);
+      }
+      if (gen === monitorGen) monitorActive = false;
+    })();
+  }
+  function stopMonitor() { monitorActive = false; monitorGen++; }
+
+  async function checkOne(task) {
+    const hist = (pingHistory[task.id] ||= []);
+    let up = false, latency = 0, err = false;
+    try { const d = await api({ a: 'status', target: task.url }); up = !!d.up; latency = d.latency || 0; } catch { err = true; }
+    statusCache[task.id] = { up, latency, err, ts: Date.now() };
+    hist.push(up ? latency || 0.1 : 0);
+    if (hist.length > 30) hist.shift();
+    paintDot(task.id); paintMonRow(task.id);
+  }
+  function paintDot(id) {
+    const el = $('dot-' + id);
+    if (!el) return;
+    const s = statusCache[id];
+    el.className = 'dot' + (s ? (s.up ? ' up' : ' down') : '');
+    el.title = s ? `${s.up ? 'Oppe' : s.err ? 'Feil' : 'Nede'}${s.up ? ' · ' + s.latency + ' ms' : ''} · ${new Date(s.ts).toLocaleTimeString('no')}` : '…';
+  }
+  function paintMonRow(id) {
+    const s = statusCache[id];
+    const b = $('st-' + id), lat = $('lat-' + id);
+    if (s && b) { b.textContent = s.err ? 'FEIL' : s.up ? 'OPPE' : 'NEDE'; b.className = 'badge ' + (s.up ? 'up' : 'down'); }
+    if (s && lat) lat.textContent = s.up ? s.latency + ' ms' : '–';
+    drawSpark($('sp-' + id), pingHistory[id] || [], s ? s.up : true);
+  }
+  function drawSpark(c, data, up) {
+    if (!c || data.length < 2) return;
+    const dpr = window.devicePixelRatio || 1;
+    c.width = c.clientWidth * dpr; c.height = c.clientHeight * dpr;
+    const ctx = c.getContext('2d');
+    const max = Math.max(...data, 50), step = c.width / (data.length - 1);
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.beginPath();
+    data.forEach((v, i) => { const x = i * step, y = v === 0 ? c.height : c.height - (v / max) * (c.height - 3 * dpr); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+    ctx.strokeStyle = up ? css('--blue') : css('--dn'); ctx.lineWidth = 1.5 * dpr; ctx.stroke();
+  }
+
+  function renderMonitor() {
+    if (!loaded) return;
+    const rows = filteredLinks()
+      .map((l) => ({ ...l, ip: (String(l.url ?? '').match(ipRe) || [])[0] }))
+      .filter((l) => l.ip && parseIp(l.ip) !== null)
+      .sort((a, b) => parseIp(a.ip) - parseIp(b.ip));
+    monQueue = rows.map((l) => ({ id: String(l.id), url: l.url }));
+    const tb = $('mon').tBodies[0];
+    tb.innerHTML = rows.length ? rows.map((l) => {
+      const id = esc(l.id), tgt = isHttp(l.url) ? ' target="_blank" rel="noopener noreferrer"' : '';
+      return `<tr><td><span class="badge" id="st-${id}">…</span></td>
+        <td class="nowrap"><canvas class="spark" id="sp-${id}"></canvas> <span class="small muted" id="lat-${id}"></span></td>
+        <td>${esc(l.client || '–')}</td><td class="mono">${esc(l.ip)}</td><td>${esc(l.title)}</td>
+        <td class="mono small"><a href="${esc(safeHref(l.url))}"${tgt}>${esc(l.url)}</a></td></tr>`;
+    }).join('') : `<tr><td colspan="6" class="empty">${esc(L('mon.empty'))}</td></tr>`;
+    monQueue.forEach((t) => paintMonRow(t.id));
+    if (monQueue.length) startMonitor();
+  }
+  window.addEventListener('themechange', () => monQueue.forEach((t) => paintMonRow(t.id)));
+
+  function render() {
+    if (view === 'links') renderLinks();
+    else if (view === 'monitor') renderMonitor();
+  }
+
+  // -------------------------------------------------------------
+  //  Kalkulatorer
+  // -------------------------------------------------------------
+  function runCalc(sub) {
+    ({ vlsm: calcVlsm, agg: calcAgg, mask: calcMask, mac: calcMac, pw: () => { if (!pwList.length) genPw(); } })[sub]?.();
+  }
+  const kv = (items) => `<dl class="kv">${items.map(([k, v, cls = '']) => `<div class="${cls.includes('wide') ? 'wide' : ''}"><dt>${esc(k)}</dt><dd class="${cls.replace('wide', '')}">${v}</dd></div>`).join('')}</dl>`;
+
+  // VLSM
+  function calcVlsm() {
+    const out = $('vlsm-out');
+    const m = $('vlsm-net').value.trim().match(/^(\d{1,3}(?:\.\d{1,3}){3})\s*\/\s*(\d{1,2})$/);
+    const ip = m ? parseIp(m[1]) : null, p = m ? +m[2] : NaN;
+    if (ip === null || !(p >= 0 && p <= 32)) { out.innerHTML = '<p class="small err-t">Skriv nettet som CIDR, f.eks. 172.31.30.0/24</p>'; return; }
+    const net = netOf(ip, p), bc = net + prefixSize(p) - 1;
+    const first = p >= 31 ? net : net + 1, last = p >= 31 ? bc : bc - 1;
+    const usable = p === 32 ? 1 : p === 31 ? 2 : prefixSize(p) - 2;
+    let html = kv([
+      ['Nettadresse', `${intToIp(net)}/${p}`], ['Broadcast', intToIp(bc)],
+      ['Maske', intToIp(maskNum(p))], ['Wildcard', intToIp((~maskNum(p)) >>> 0)],
+      ['Brukbare adresser', `${intToIp(first)} – ${intToIp(last)}`], ['Antall brukbare', usable.toLocaleString('no')],
+    ]);
+    const split = parseInt($('vlsm-split').value, 10);
+    if (split) {
+      if (split <= p || split > 32) html += `<p class="small err-t mt">Oppdelingen (/${split}) må være større enn /${p} og maks /32.</p>`;
+      else {
+        const n = 2 ** (split - p);
+        if (n > 4096) html += `<p class="small warn-t mt">${n.toLocaleString('no')} nett er for mange å vise (maks 4 096).</p>`;
+        else {
+          const sz = prefixSize(split);
+          let rows = '';
+          for (let i = 0; i < n; i++) {
+            const s = net + i * sz, e = s + sz - 1;
+            rows += `<tr><td class="mono">${intToIp(s)}/${split}</td><td class="mono">${intToIp(split >= 31 ? s : s + 1)} – ${intToIp(split >= 31 ? e : e - 1)}</td><td class="mono">${intToIp(e)}</td></tr>`;
+          }
+          html += `<h3>${n} × /${split}</h3><div class="tablewrap"><table class="list compact"><thead><tr><th>Nett</th><th>Brukbare adresser</th><th>Broadcast</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+        }
+      }
+    }
+    out.innerHTML = html;
+  }
+  ['vlsm-net', 'vlsm-split'].forEach((id) => $(id).addEventListener('input', calcVlsm));
+
+  // IP-oppslag og summering
+  let aggResult = [];
+  function parseNetLine(line) {
+    let m = line.match(/(\d{1,3}(?:\.\d{1,3}){3})\s*\/\s*(\d{1,2})\b/);
+    if (m) { const ip = parseIp(m[1]), p = +m[2]; if (ip !== null && p <= 32) return { ip, p }; }
+    m = line.match(/(\d{1,3}(?:\.\d{1,3}){3})\s+(\d{1,3}(?:\.\d{1,3}){3})/);
+    if (m) {
+      const ip = parseIp(m[1]), mk = parseIp(m[2]), p = mk !== null ? maskToPrefix(mk) : null;
+      if (ip !== null && p !== null && mk >>> 24 >= 128) return { ip, p };
+    }
+    m = line.match(/(\d{1,3}(?:\.\d{1,3}){3})/);
+    if (m && parseIp(m[1]) !== null) return { ip: parseIp(m[1]), p: 32 };
+    return null;
+  }
+  function rangeToCidrs(start, end) {
+    const out = [];
+    while (start <= end) {
+      let p = 32;
+      while (p > 0 && start % prefixSize(p - 1) === 0 && start + prefixSize(p - 1) - 1 <= end) p--;
+      out.push(`${intToIp(start)}/${p}`);
+      start += prefixSize(p);
+    }
+    return out;
+  }
+  function calcAgg() {
+    const nets = [], notes = [];
+    $('agg-in').value.split('\n').forEach((line) => {
+      if (!line.trim()) return;
+      const n = parseNetLine(line);
+      if (!n) { notes.push('Hoppet over: ' + line.trim()); return; }
+      const net = netOf(n.ip, n.p);
+      if (net !== n.ip) notes.push(`${intToIp(n.ip)}/${n.p} har vertsbiter satt → ${intToIp(net)}/${n.p}`);
+      nets.push({ start: net, end: net + prefixSize(n.p) - 1, p: n.p, label: `${intToIp(net)}/${n.p}` });
+    });
+
+    const ipStr = $('agg-ip').value.trim(), look = $('agg-lookup');
+    if (!ipStr) look.innerHTML = '';
+    else {
+      const ip = parseIp(ipStr);
+      if (ip === null) look.innerHTML = '<span class="err-t">Ugyldig IP</span>';
+      else {
+        const hits = [...new Map(nets.filter((n) => ip >= n.start && ip <= n.end).sort((a, b) => b.p - a.p).map((h) => [h.label, h])).values()];
+        look.innerHTML = hits.length
+          ? `<div class="ok-t">${icon('check')} Ligger i ${hits.length} nett (mest spesifikke først):</div>` + hits.map((h, i) => `<div class="mono">${i ? '' : '<strong>'}${esc(h.label)}${i ? '' : '</strong>'}</div>`).join('')
+          : `<div class="err-t">${icon('x')} Ligger ikke i noen av nettene</div>`;
+      }
+    }
+
+    const out = $('agg-out');
+    if (!nets.length) { aggResult = []; out.innerHTML = notes.length ? `<p class="small muted">${notes.map(esc).join('<br>')}</p>` : ''; return; }
+    const sorted = [...nets].sort((a, b) => a.start - b.start || b.end - a.end);
+    const merged = [];
+    sorted.forEach((n) => { const l = merged[merged.length - 1]; if (l && n.start <= l.end + 1) l.end = Math.max(l.end, n.end); else merged.push({ start: n.start, end: n.end }); });
+    aggResult = merged.flatMap((r) => rangeToCidrs(r.start, r.end));
+    const min = sorted[0].start, max = Math.max(...sorted.map((n) => n.end));
+    let sp = 32; while (sp > 0 && netOf(min, sp) !== netOf(max, sp)) sp--;
+    const covered = merged.reduce((s, r) => s + (r.end - r.start + 1), 0), sup = prefixSize(sp);
+    out.innerHTML = `<div class="cols">
+        <div><h3>Summert (eksakt) · ${nets.length} → ${aggResult.length} <button type="button" class="small" id="agg-copy" data-label="Kopiert">${icon('copy')} Kopier</button></h3><pre class="pre">${esc(aggResult.join('\n'))}</pre></div>
+        <div><h3>Minste felles supernett</h3><pre class="pre">${intToIp(netOf(min, sp))}/${sp}</pre>
+          <p class="small muted">Dekker ${sup.toLocaleString('no')} adresser, ${covered.toLocaleString('no')} av dem er i lista${sup > covered ? ` – <span class="warn-t">${(sup - covered).toLocaleString('no')} ekstra</span>` : ' – nøyaktig treff'}.</p></div>
+      </div>${notes.length ? `<p class="small muted">${notes.map(esc).join('<br>')}</p>` : ''}`;
+  }
+  ['agg-in', 'agg-ip'].forEach((id) => $(id).addEventListener('input', calcAgg));
+  $('agg-out').addEventListener('click', async (e) => { const b = e.target.closest('#agg-copy'); if (b) flashBtn(b, await copyText(aggResult.join('\n'))); });
+
+  // Maske / wildcard / ACL
+  function classify(num, pair) {
+    if (num === 0) return pair ? { kind: 'wild', p: 32 } : { kind: 'mask', p: 0 };
+    const m = maskToPrefix(num); if (m !== null) return { kind: 'mask', p: m };
+    const w = maskToPrefix((~num) >>> 0); if (w !== null) return { kind: 'wild', p: w };
+    return { kind: 'noncontig' };
+  }
+  function parseMaskLine(line) {
+    let m;
+    if ((m = line.match(/^(\d{1,3}(?:\.\d{1,3}){3})\s*\/\s*(\d{1,2})$/))) {
+      const ip = parseIp(m[1]); if (ip === null || +m[2] > 32) return { error: 'Ugyldig' };
+      return { ip, p: +m[2], wild: null };
+    }
+    if ((m = line.match(/^(\d{1,3}(?:\.\d{1,3}){3})\s+(\d{1,3}(?:\.\d{1,3}){3})$/))) {
+      const ip = parseIp(m[1]), s = parseIp(m[2]); if (ip === null || s === null) return { error: 'Ugyldig' };
+      const c = classify(s, true);
+      return c.kind === 'noncontig' ? { ip, p: null, wild: s } : { ip, p: c.p, wild: null };
+    }
+    if ((m = line.match(/^\/?(\d{1,2})$/))) return +m[1] > 32 ? { error: 'Ugyldig prefiks' } : { ip: null, p: +m[1], wild: null };
+    if ((m = line.match(/^(\d{1,3}(?:\.\d{1,3}){3})$/))) {
+      const v = parseIp(m[1]); if (v === null) return { error: 'Ugyldig' };
+      const c = classify(v, false); if (c.kind === 'noncontig') return { error: 'Verken gyldig maske eller wildcard' };
+      return { ip: null, p: c.p, wild: null };
+    }
+    return { error: 'Ukjent format' };
+  }
+  function calcMask() {
+    const lines = $('mask-in').value.split('\n').map((l) => l.trim()).filter(Boolean);
+    if (!lines.length) { $('mask-out').innerHTML = ''; return; }
+    const rows = lines.map((line) => {
+      const r = parseMaskLine(line), td = (v) => `<td class="mono">${v}</td>`, nil = '<td class="muted">–</td>';
+      if (r.error) return `<tr>${td(esc(line))}<td colspan="6" class="err-t">${esc(r.error)}</td></tr>`;
+      if (r.wild !== null) {
+        const bits = r.wild.toString(2).split('').filter((b) => b === '1').length;
+        return `<tr>${td(esc(line))}${nil}${nil}${td(intToIp(r.wild))}${td(intToIp(r.ip) + ' ' + intToIp(r.wild))}${nil}<td>${(2 ** bits).toLocaleString('no')} <span class="tag warn">ikke sammenhengende</span></td></tr>`;
+      }
+      const mask = intToIp(maskNum(r.p)), wc = intToIp((~maskNum(r.p)) >>> 0), size = prefixSize(r.p).toLocaleString('no');
+      if (r.ip === null) return `<tr>${td(esc(line))}${td('/' + r.p)}${td(mask)}${td(wc)}${nil}${nil}<td>${size}</td></tr>`;
+      const net = intToIp(netOf(r.ip, r.p));
+      const acl = r.p === 32 ? `host ${net}` : r.p === 0 ? 'any' : `${net} ${wc}`;
+      const norm = netOf(r.ip, r.p) !== r.ip ? ' <span class="tag warn">normalisert</span>' : '';
+      return `<tr>${td(esc(line))}<td class="mono">${net}/${r.p}${norm}</td>${td(mask)}${td(wc)}${td(acl)}${td(`set subnet ${net} ${mask}`)}<td>${size}</td></tr>`;
+    }).join('');
+    $('mask-out').innerHTML = `<div class="tablewrap"><table class="list compact"><thead><tr><th>Inn</th><th>CIDR</th><th>Maske</th><th>Wildcard</th><th>Cisco ACL</th><th>FortiGate</th><th>Adresser</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  }
+  $('mask-in').addEventListener('input', calcMask);
+
+  // MAC
+  let macRows = [], ouiAvailable = null, macTimer = null;
+  const ouiCache = {};
+  function fmtMac(hex, f) {
+    const pr = hex.toLowerCase().match(/../g);
+    return f === 'colon-up' ? pr.join(':').toUpperCase() : f === 'hyphen' ? pr.join('-').toUpperCase()
+      : f === 'cisco' ? hex.toLowerCase().match(/..../g).join('.') : f === 'bare' ? hex.toLowerCase() : pr.join(':');
+  }
+  function calcMac() {
+    const text = $('mac-in').value, f = $('mac-fmt').value, out = $('mac-out');
+    const re = /\b(?:[0-9a-f]{2}([:-])(?:[0-9a-f]{2}\1){4}[0-9a-f]{2}|[0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}|[0-9a-f]{12})\b/gi;
+    const seen = new Set();
+    macRows = [];
+    for (const m of text.matchAll(re)) {
+      const hex = m[0].replace(/[^0-9a-f]/gi, '').toUpperCase();
+      if (seen.has(hex)) continue; seen.add(hex);
+      const b0 = parseInt(hex.slice(0, 2), 16);
+      macRows.push({ input: m[0], hex, oui: hex.slice(0, 6), out: fmtMac(hex, f), local: !!(b0 & 2), multi: !!(b0 & 1) });
+    }
+    if (!macRows.length) { out.innerHTML = text.trim() ? '<p class="small muted">Fant ingen MAC-adresser.</p>' : ''; return; }
+    const rows = macRows.map((r) => {
+      const v = r.local ? '<span class="muted">Lokalt administrert (tilfeldig/virtuell)</span>'
+        : r.oui in ouiCache ? (ouiCache[r.oui] ? esc(ouiCache[r.oui]) : '<span class="muted">Ukjent</span>')
+        : ouiAvailable === false ? '<span class="muted">–</span>' : '<span class="muted">…</span>';
+      const flags = (r.local ? '<span class="tag warn">lokal</span>' : '') + (r.multi ? '<span class="tag">multicast</span>' : '');
+      return `<tr><td class="mono">${esc(r.input)}</td><td class="mono">${esc(r.out)}</td><td>${v}</td><td>${flags}</td></tr>`;
+    }).join('');
+    out.innerHTML = `<div class="tablewrap"><table class="list compact"><thead><tr><th>Inn</th><th>Formatert</th><th>Produsent</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+      + (ouiAvailable === false ? '<p class="small muted">Produsentlisten (IEEE OUI) er ikke lastet ned. Den hentes under installasjonen, eller i Admin → Data.</p>' : '');
+    const missing = [...new Set(macRows.filter((r) => !r.local && !(r.oui in ouiCache)).map((r) => r.oui))];
+    if (missing.length && ouiAvailable !== false) {
+      clearTimeout(macTimer);
+      macTimer = setTimeout(async () => {
+        try {
+          const d = await api({ a: 'tools', action: 'oui', macs: missing.join(',') });
+          ouiAvailable = !!d.available;
+          if (d.available) missing.forEach((o) => { ouiCache[o] = (d.vendors || {})[o] || ''; });
+        } catch { ouiAvailable = false; }
+        calcMac();
+      }, 350);
+    }
+  }
+  $('mac-in').addEventListener('input', calcMac);
+  $('mac-fmt').addEventListener('change', calcMac);
+  $('mac-copy').addEventListener('click', async (e) => { if (macRows.length) flashBtn(e.currentTarget, await copyText(macRows.map((r) => r.out).join('\n'))); });
+
+  // Passord / PSK
+  let pwList = [], pwHex = false;
+  const SETS = { lower: 'abcdefghijklmnopqrstuvwxyz', upper: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', digits: '0123456789', symbols: '!@#$%^&*()-_=+[]{};:,.?/' };
+  function randInt(n) {
+    const lim = Math.floor(0x100000000 / n) * n, buf = new Uint32Array(1);
+    do crypto.getRandomValues(buf); while (buf[0] >= lim);
+    return buf[0] % n;
+  }
+  function genPw() {
+    const len = +$('pw-len').value; $('pw-len-v').textContent = len;
+    const noAmb = $('pw-noamb').checked;
+    const groups = pwHex ? ['0123456789abcdef'] : Object.keys(SETS).filter((k) => $('pw-' + k).checked).map((k) => (noAmb ? SETS[k].replace(/[0O1lI]/g, '') : SETS[k]));
+    if (!groups.length) { $('pw-info').innerHTML = '<span class="err-t">Velg minst ett tegnsett</span>'; $('pw-out').innerHTML = ''; pwList = []; return; }
+    const all = groups.join('');
+    pwList = Array.from({ length: 5 }, () => {
+      let pw = '';
+      for (let t = 0; t < 100; t++) {
+        pw = Array.from({ length: len }, () => all[randInt(all.length)]).join('');
+        if (len < groups.length || groups.every((g) => [...pw].some((c) => g.includes(c)))) break;
+      }
+      return pw;
+    });
+    const bits = Math.round(len * Math.log2(all.length));
+    const [cls, word] = bits < 60 ? ['gone', 'Svakt'] : bits < 80 ? ['warn', 'OK'] : ['new', bits < 128 ? 'Sterkt' : 'Svært sterkt'];
+    $('pw-info').innerHTML = `${pwHex ? 'Hex · ' : ''}${all.length} tegn i settet · ca. ${bits} bit <span class="tag ${cls}">${word}</span>`;
+    $('pw-out').innerHTML = pwList.map((p, i) => `<div class="pwrow"><code>${esc(p)}</code><button type="button" class="small" data-pwcopy="${i}" title="Kopier">${icon('copy')}</button></div>`).join('');
+  }
+  ['pw-lower', 'pw-upper', 'pw-digits', 'pw-symbols', 'pw-noamb', 'pw-len'].forEach((id) => $(id).addEventListener('input', () => { pwHex = false; genPw(); }));
+  $('pw-gen').addEventListener('click', genPw);
+  document.querySelectorAll('[data-pw]').forEach((b) => b.addEventListener('click', () => {
+    const set = (len, lo, up, di, sy) => { $('pw-len').value = len; $('pw-lower').checked = lo; $('pw-upper').checked = up; $('pw-digits').checked = di; $('pw-symbols').checked = sy; };
+    pwHex = false;
+    ({ psk: () => set(24, 1, 1, 1, 0), admin: () => set(32, 1, 1, 1, 1), pin: () => set(8, 0, 0, 1, 0), hex: () => { set(64, 0, 0, 0, 0); pwHex = true; } })[b.dataset.pw]();
+    genPw();
+  }));
+  $('pw-out').addEventListener('click', async (e) => { const b = e.target.closest('[data-pwcopy]'); if (b) flashBtn(b, await copyText(pwList[+b.dataset.pwcopy] || '')); });
+
+  // -------------------------------------------------------------
+  //  Verktøy
+  // -------------------------------------------------------------
+  const onSubmit = (id, fn) => $(id).addEventListener('submit', async (e) => { e.preventDefault(); busy(e.target, true); try { await fn(); } finally { busy(e.target, false); } });
+
+  // Portskanner – mål kan være CIDR, område eller enkelt-IP/domene
+  function parseTargets(s) {
+    s = s.trim();
+    if (s.includes('/')) {
+      const [a, b] = s.split('/'), ip = parseIp(a), p = parseInt(b, 10);
+      if (ip === null || !(p >= 0 && p <= 32)) throw new Error('Ugyldig CIDR');
+      const net = netOf(ip, p), bc = net + prefixSize(p) - 1, f = p >= 31 ? net : net + 1, l = p >= 31 ? bc : bc - 1;
+      if (l - f > 2048) throw new Error('For stort nett (maks 2 048 adresser)');
+      return Array.from({ length: l - f + 1 }, (_, i) => intToIp(f + i));
+    }
+    if (s.includes('-')) {
+      const [a, b] = s.split('-').map((x) => x.trim()), st = parseIp(a);
+      if (st !== null) {
+        const en = b.includes('.') ? parseIp(b) : parseIp(a.split('.').slice(0, 3).join('.') + '.' + b);
+        if (en === null || en < st) throw new Error('Ugyldig område');
+        if (en - st > 2048) throw new Error('For stort område (maks 2 048 adresser)');
+        return Array.from({ length: en - st + 1 }, (_, i) => intToIp(st + i));
+      }
+    }
+    return [s];
+  }
+  function parsePorts(s) {
+    const set = new Set();
+    s.split(',').forEach((part) => {
+      const [a, b] = part.trim().split('-').map((x) => parseInt(x, 10));
+      if (isNaN(a)) return;
+      for (let p = Math.max(1, a); p <= Math.min(65535, isNaN(b) ? a : b); p++) set.add(p);
+    });
+    return [...set].sort((x, y) => x - y);
+  }
+  document.querySelectorAll('[data-preset]').forEach((b) => b.addEventListener('click', () => {
+    $('scan-ports').value = b.dataset.preset === 'web' ? '80,443,8080,8443' : '53,88,135,389,445,636,3268';
+    $('scan-form').requestSubmit();
+  }));
+  onSubmit('scan-form', async () => {
+    const out = $('scan-out');
+    let targets, ports;
+    try {
+      if (!$('scan-target').value.trim()) throw new Error('Skriv inn et mål');
+      targets = parseTargets($('scan-target').value);
+      ports = parsePorts($('scan-ports').value || '22,80,443');
+      if (!ports.length) throw new Error('Ugyldige porter');
+    } catch (e) { out.innerHTML = errBox(e.message); return; }
+    if (targets.length * ports.length > 5000 && !confirm(`${(targets.length * ports.length).toLocaleString('no')} tilkoblinger kan ta flere minutter. Fortsette?`)) return;
+    const showClosed = ports.length <= 30;
+    out.innerHTML = targets.map((t, i) => `<div class="scan-target"><h3>${esc(t)} <span class="sc" id="sc-${i}">…</span></h3><div class="chips" id="sr-${i}"></div></div>`).join('');
+    const tasks = [];
+    targets.forEach((t, i) => { for (let k = 0; k < ports.length; k += 20) tasks.push({ t, i, ports: ports.slice(k, k + 20) }); });
+    const open = targets.map(() => 0), done = targets.map(() => 0);
+    await Promise.all(Array.from({ length: Math.min(6, tasks.length) }, async () => {
+      while (tasks.length) {
+        const task = tasks.shift();
+        const box = $('sr-' + task.i);
+        try {
+          const d = await api({ a: 'tools', action: 'port_scan', target: task.t, ports: task.ports.join(',') });
+          if (d.error) { box.insertAdjacentHTML('beforeend', `<span class="chip">${esc(d.error)}</span>`); continue; }
+          let html = '';
+          for (const p of Object.keys(d)) {
+            if (d[p].status === 'open') { open[task.i]++; html += `<span class="chip open">${p} · ${d[p].ms} ms</span>`; }
+            else if (showClosed) html += `<span class="chip">${p}</span>`;
+          }
+          box.insertAdjacentHTML('beforeend', html);
+        } catch (e) { box.insertAdjacentHTML('beforeend', `<span class="chip">${esc(e.message)}</span>`); }
+        done[task.i] += task.ports.length;
+        $('sc-' + task.i).textContent = `${open[task.i]} åpne av ${done[task.i]}/${ports.length}`;
+      }
+    }));
+  });
+
+  // Ping
+  onSubmit('ping-form', async () => {
+    const target = $('ping-target').value.trim(), count = $('ping-count').value, out = $('ping-out');
+    if (!target) return;
+    out.innerHTML = `<p class="small muted">Pinger ${esc(target)} …</p>`;
+    try {
+      const d = await api({ a: 'tools', action: 'ping', target, count });
+      if (d.error) { out.innerHTML = errBox(d.error); return; }
+      const lc = d.loss === 0 ? 'ok-t' : d.loss < 100 ? 'warn-t' : 'err-t';
+      out.innerHTML = kv([
+        ['Pakketap', `${d.loss} % (${d.received}/${d.sent})`, lc],
+        ['Min / snitt / maks', `${d.min ?? '–'} / ${d.avg ?? '–'} / ${d.max ?? '–'} ms`],
+        ['Jitter', `${d.jitter} ms`],
+      ]) + '<canvas id="ping-chart"></canvas><details><summary>Rå utskrift</summary><pre class="pre mt" id="ping-raw"></pre></details>';
+      $('ping-raw').textContent = d.raw || '';
+      drawPing($('ping-chart'), d.seq || []);
+    } catch (e) { out.innerHTML = errBox(e.message); }
+  });
+  function drawPing(c, seq) {
+    if (!c || !seq.length) return;
+    const dpr = window.devicePixelRatio || 1;
+    c.width = c.clientWidth * dpr; c.height = c.clientHeight * dpr;
+    const ctx = c.getContext('2d'), max = Math.max(...seq.filter((v) => v !== null), 1), w = c.width / seq.length;
+    seq.forEach((v, i) => {
+      if (v === null) { ctx.fillStyle = css('--dn'); ctx.globalAlpha = 0.5; ctx.fillRect(i * w + 1, 0, Math.max(1, w - 2), c.height); ctx.globalAlpha = 1; return; }
+      const h = Math.max(2 * dpr, (v / max) * (c.height - 4 * dpr));
+      ctx.fillStyle = css('--blue'); ctx.fillRect(i * w + 1, c.height - h, Math.max(1, w - 2), h);
+    });
+  }
+
+  // DNS – svaret vises som ren tekst (TXT-poster styres av andre)
+  onSubmit('dns-form', async () => {
+    const domain = $('dns-domain').value.trim(), out = $('dns-out');
+    if (!domain) return;
+    out.textContent = 'Slår opp …';
+    try {
+      const d = await api({ a: 'tools', action: 'dns', domain, type: $('dns-type').value, server: $('dns-server').value.trim() });
+      out.textContent = d.error ? 'Feil: ' + d.error : d.output || 'Ingen svar.';
+    } catch (e) { out.textContent = 'Feil: ' + e.message; }
+  });
+
+  // E-postsjekk
+  const CK = { ok: ['check', 'ok-t'], warn: ['warn', 'warn-t'], error: ['x', 'err-t'], info: ['info', 'mut-t'] };
+  onSubmit('mail-form', async () => {
+    const domain = $('mail-domain').value.trim(), out = $('mail-out');
+    if (!domain) return;
+    out.innerHTML = `<p class="small muted">Sjekker ${esc(domain)} …</p>`;
+    try {
+      const d = await api({ a: 'tools', action: 'mail', domain, selectors: $('mail-sel').value.trim() });
+      if (d.error) { out.innerHTML = errBox(d.error); return; }
+      const n = { ok: 0, warn: 0, error: 0 };
+      d.checks.forEach((c) => { if (c.level in n) n[c.level]++; });
+      const pre = (arr) => arr.length ? arr.map((r) => `<pre class="pre">${esc(r)}</pre>`).join('') : '<p class="small muted">Ingen</p>';
+      let html = `<div><span class="tag new">${n.ok} OK</span><span class="tag warn">${n.warn} advarsler</span><span class="tag gone">${n.error} feil</span></div>
+        <div class="checks">${d.checks.map((c) => `<div class="ck"><span class="${CK[c.level][1]}">${icon(CK[c.level][0])}</span><span class="area">${esc(c.area)}</span><span>${esc(c.text)}</span></div>`).join('')}</div>`;
+      html += '<h3>MX</h3>' + (d.mx.length ? `<div class="tablewrap"><table class="list compact"><tbody>${d.mx.map((m) => `<tr><td class="n">${esc(m.pri)}</td><td class="mono">${esc(m.target || '.')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="small muted">Ingen</p>');
+      html += `<h3>SPF${d.spf.lookups !== null ? ` <span class="sc">${d.spf.lookups} oppslag</span>` : ''}</h3>` + pre(d.spf.records);
+      if (d.spf.includes.length) html += `<p class="small muted">Fulgt: <span class="mono">${esc(d.spf.includes.join(', '))}</span></p>`;
+      html += '<h3>DMARC</h3>' + pre(d.dmarc.records);
+      html += '<h3>DKIM</h3>' + (d.dkim.length
+        ? `<div class="tablewrap"><table class="list compact"><thead><tr><th>Selector</th><th>Nøkkel</th><th>Post</th></tr></thead><tbody>${d.dkim.map((k) => `<tr><td class="mono">${esc(k.selector)}</td><td class="nowrap">${esc(k.key || '?')}</td><td class="mono small">${esc(k.record)}</td></tr>`).join('')}</tbody></table></div>`
+        : '<p class="small muted">Ingen nøkler på de vanlige selectorene. Selectoren står i <code>s=</code> i <code>DKIM-Signature</code>-headeren på en e-post fra domenet.</p>');
+      out.innerHTML = html;
+    } catch (e) { out.innerHTML = errBox(e.message); }
+  });
+
+  // SSL – ett mål
+  onSubmit('ssl-form', async () => {
+    const target = $('ssl-target').value.trim(), out = $('ssl-out');
+    if (!target) return;
+    out.innerHTML = '<p class="small muted">Henter sertifikat …</p>';
+    try {
+      const d = await api({ a: 'tools', action: 'ssl', target });
+      if (d.error) { out.innerHTML = errBox(d.error); return; }
+      const dl = d.days_left, dc = dl <= 0 ? 'err-t' : dl <= 30 ? 'warn-t' : 'ok-t';
+      out.innerHTML = kv([
+        ['Dager igjen', String(dl), dc], ['Gyldig til', esc(d.valid_to)], ['Gyldig fra', esc(d.valid_from)],
+        ['Navn stemmer', d.name_match ? 'Ja' : 'Nei', d.name_match ? 'ok-t' : 'err-t'],
+        ['Subject (CN)', esc(d.subject || '–')], ['Utsteder', esc(d.issuer) + (d.self_signed ? ' <span class="tag warn">selvsignert</span>' : '')],
+        ...(d.san?.length ? [[`SAN (${d.san.length})`, `<span class="mono small">${esc(d.san.slice(0, 40).join(', '))}${d.san.length > 40 ? ' …' : ''}</span>`, 'wide']] : []),
+      ]);
+    } catch (e) { out.innerHTML = errBox(e.message); }
+  });
+
+  // SSL-oversikt for alle https-lenker
+  let sslItems = [];
+  $('sslall-run').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const map = new Map();
+    links.forEach((l) => {
+      if (!/^https:\/\//i.test(String(l.url || '').trim())) return;
+      let u; try { u = new URL(l.url.trim()); } catch { return; }
+      const host = u.hostname.replace(/^\[|\]$/g, ''), port = u.port || '443', key = `${host}:${port}`;
+      if (!map.has(key)) map.set(key, { host, port, key, links: [], r: null });
+      map.get(key).links.push(l);
+    });
+    sslItems = [...map.values()];
+    if (!sslItems.length) { $('sslall-out').innerHTML = '<p class="small muted">Ingen https-lenker.</p>'; return; }
+    btn.disabled = true;
+    renderSsl();
+    const q = [...sslItems];
+    await Promise.all(Array.from({ length: Math.min(4, q.length) }, async () => {
+      while (q.length) {
+        const it = q.shift();
+        const target = it.port === '443' || it.host.includes(':') ? it.host : `${it.host}:${it.port}`;
+        try { it.r = await api({ a: 'tools', action: 'ssl', target }); } catch (err) { it.r = { error: err.message }; }
+        renderSsl();
+      }
+    }));
+    btn.disabled = false;
+  });
+  function renderSsl() {
+    const rank = (x) => (!x.r ? 1e9 : x.r.error ? 1e8 : x.r.days_left);
+    const done = sslItems.filter((x) => x.r), ok = done.filter((x) => !x.r.error);
+    const exp = ok.filter((x) => x.r.days_left <= 0).length, soon = ok.filter((x) => x.r.days_left > 0 && x.r.days_left <= 30).length;
+    $('sslall-sum').innerHTML = `${done.length}/${sslItems.length} sjekket · <span class="err-t">${exp} utløpt</span> · <span class="warn-t">${soon} ≤ 30 dager</span> · <span class="ok-t">${ok.length - exp - soon} OK</span>${done.length - ok.length ? ` · ${done.length - ok.length} feilet` : ''}`;
+    const rows = [...sslItems].sort((a, b) => rank(a) - rank(b)).map((x) => {
+      const used = x.links.slice(0, 2).map((l) => `${esc(l.client || L('links.group'))} – ${esc(l.title)}`).join('<br>') + (x.links.length > 2 ? `<br><span class="muted">+${x.links.length - 2}</span>` : '');
+      if (!x.r) return `<tr><td><span class="badge">…</span></td><td class="mono">${esc(x.key)}</td><td class="small">${used}</td><td></td><td></td><td></td></tr>`;
+      if (x.r.error) return `<tr><td><span class="badge">FEIL</span></td><td class="mono">${esc(x.key)}</td><td class="small">${used}</td><td></td><td class="small muted">${esc(x.r.error)}</td><td></td></tr>`;
+      const d = x.r.days_left, c = d <= 0 ? 'down' : d <= 30 ? 'warn' : 'up';
+      return `<tr><td><span class="badge ${c}">${d}</span></td><td class="mono">${esc(x.key)}</td><td class="small">${used}</td>
+        <td>${x.r.name_match ? `<span class="ok-t" title="Navnet stemmer">${icon('check')}</span>` : `<span class="err-t" title="Navnet stemmer ikke">${icon('x')}</span>`}</td>
+        <td class="small">${esc(x.r.issuer)}${x.r.self_signed ? ' <span class="tag warn">selvsignert</span>' : ''}</td><td class="mono nowrap">${esc(x.r.valid_to)}</td></tr>`;
+    }).join('');
+    $('sslall-out').innerHTML = `<div class="tablewrap"><table class="list compact"><thead><tr><th>Dager</th><th>Vert</th><th>Brukes av</th><th>Navn</th><th>Utsteder</th><th>Utløper</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  }
+
+  // -------------------------------------------------------------
+  //  Config-diff (jsdiff ligger lokalt i vendor/)
+  // -------------------------------------------------------------
+  function prep(text, forti) {
+    text = text.replace(/\r\n?/g, '\n');
+    if (text && !text.endsWith('\n')) text += '\n';   // manglende siste linjeskift skal ikke gi falsk diff
+    if (!forti) return text;
+    return text
+      .replace(/^#(config-version|conf_file_ver|buildno|global_vdom)=.*$/gim, '#$1=<ignorert>')
+      .replace(/^(\s*set uuid )\S+/gim, '$1<uuid>')
+      .replace(/(\sENC\s+)\S+/g, '$1<hemmelig>')
+      .replace(/(set private-key ")[\s\S]*?(")/g, '$1<hemmelig>$2');
+  }
+  const lines = (v) => (v === '' ? [] : v.replace(/\n$/, '').split('\n'));
+  function runDiff(quiet = false) {
+    const out = $('diff-out'), sum = $('diff-sum'), A = $('diff-a').value, B = $('diff-b').value;
+    if (!A && !B) { out.innerHTML = ''; sum.innerHTML = ''; return; }
+    if (typeof Diff === 'undefined') { out.innerHTML = errBox('Diff-biblioteket mangler (vendor/diff.min.js).'); return; }
+    const forti = $('diff-forti').checked, fold = $('diff-fold').checked;
+    const parts = Diff.diffLines(prep(A, forti), prep(B, forti), { ignoreWhitespace: $('diff-ws').checked });
+    const rows = [];
+    let ln = 1, rn = 1, add = 0, del = 0;
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i], ls = lines(p.value);
+      if (!p.added && !p.removed) ls.forEach((t) => rows.push({ k: 's', l: t, r: t, a: ln++, b: rn++ }));
+      else if (p.removed && parts[i + 1]?.added) {
+        const ad = lines(parts[i + 1].value); del += ls.length; add += ad.length;
+        for (let j = 0; j < Math.max(ls.length, ad.length); j++) rows.push({ k: 'm', l: ls[j], r: ad[j], a: j < ls.length ? ln++ : '', b: j < ad.length ? rn++ : '' });
+        i++;
+      } else if (p.removed) { del += ls.length; ls.forEach((t) => rows.push({ k: 'm', l: t, a: ln++, b: '' })); }
+      else { add += ls.length; ls.forEach((t) => rows.push({ k: 'm', r: t, a: '', b: rn++ })); }
+    }
+    if (!add && !del) { sum.innerHTML = `<span class="ok-t">${icon('check')} Ingen forskjeller</span>`; out.innerHTML = ''; return; }
+    sum.innerHTML = `<span class="ok-t">+${add}</span> <span class="err-t">−${del}</span> <span class="muted">linjer</span>`;
+    const cell = (n, h, c) => `<td class="ln">${n}</td><td class="${c}">${h}</td>`;
+    const row = (r) => {
+      if (r.k === 's') return `<tr>${cell(r.a, esc(r.l), '')}${cell(r.b, esc(r.r), '')}</tr>`;
+      if (r.l === undefined) return `<tr>${cell('', '', 'nil')}${cell(r.b, esc(r.r), 'add')}</tr>`;
+      if (r.r === undefined) return `<tr>${cell(r.a, esc(r.l), 'del')}${cell('', '', 'nil')}</tr>`;
+      const w = Diff.diffWordsWithSpace(r.l, r.r);
+      const left = w.filter((x) => !x.added).map((x) => (x.removed ? `<span class="hd">${esc(x.value)}</span>` : esc(x.value))).join('');
+      const right = w.filter((x) => !x.removed).map((x) => (x.added ? `<span class="ha">${esc(x.value)}</span>` : esc(x.value))).join('');
+      return `<tr>${cell(r.a, left, 'del')}${cell(r.b, right, 'add')}</tr>`;
+    };
+    let html = '<table class="difft"><colgroup><col class="ln"><col><col class="ln"><col></colgroup><tbody>';
+    if (!fold) html += rows.map(row).join('');
+    else {
+      for (let i = 0; i < rows.length;) {
+        if (rows[i].k !== 's') { html += row(rows[i++]); continue; }
+        let j = i; while (j < rows.length && rows[j].k === 's') j++;
+        const head = i === 0 ? 0 : 3, tail = j === rows.length ? 0 : 3;
+        if (j - i > head + tail + 1) {
+          for (let k = i; k < i + head; k++) html += row(rows[k]);
+          html += `<tr class="fold"><td colspan="4">⋯ ${j - i - head - tail} uendrede linjer ⋯</td></tr>`;
+          for (let k = j - tail; k < j; k++) html += row(rows[k]);
+        } else for (let k = i; k < j; k++) html += row(rows[k]);
+        i = j;
+      }
+    }
+    out.innerHTML = html + '</tbody></table>';
+  }
+  $('diff-run').addEventListener('click', () => runDiff());
+  ['diff-ws', 'diff-forti', 'diff-fold'].forEach((id) => $(id).addEventListener('change', () => runDiff(true)));
+  $('diff-swap').addEventListener('click', () => { [$('diff-a').value, $('diff-b').value] = [$('diff-b').value, $('diff-a').value]; runDiff(true); });
+  $('diff-clear').addEventListener('click', () => { $('diff-a').value = ''; $('diff-b').value = ''; runDiff(true); });
+  $('diff-patch').addEventListener('click', async (e) => {
+    if (typeof Diff === 'undefined') return;
+    const forti = $('diff-forti').checked;
+    const patch = Diff.createTwoFilesPatch('før', 'etter', prep($('diff-a').value, forti), prep($('diff-b').value, forti), '', '', { context: 3 });
+    flashBtn(e.currentTarget, await copyText(patch));
+  });
+
+  // -------------------------------------------------------------
+  //  Oppstart
+  // -------------------------------------------------------------
+  const [hv, hs] = location.hash.replace(/^#/, '').split('/');
+  setView(hv || 'links', hs);
+  loadLinks();
+}

@@ -1,0 +1,325 @@
+<?php
+// Link Portal – felles funksjoner: sikkerhetsheadere, datafiler, tekster, admin-innlogging og layout
+declare(strict_types=1);
+
+$cfg = require __DIR__ . '/config.php';
+
+const ADMIN_IDLE_SECONDS = 7200;   // admin logges ut etter 2 t uten aktivitet
+const BACKUP_KEEP        = 10;     // antall backups per datafil
+const LOGIN_MAX_FAILS    = 5;      // maks feilede innlogginger per IP …
+const LOGIN_WINDOW       = 900;    // … per 15 min
+
+if (PHP_SAPI !== 'cli') {
+    // Streng CSP: alt JavaScript og CSS ligger i egne filer, ingen inline-skript eller -stil
+    header("Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'");
+    header('X-Content-Type-Options: nosniff');
+    header('X-Frame-Options: DENY');
+    header('Referrer-Policy: same-origin');
+    header_remove('X-Powered-By');
+}
+
+function cfg(string $k, $default = null) { global $cfg; return $cfg[$k] ?? $default; }
+function h($s): string { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
+
+// ---------------------------------------------------------------------
+//  Datafiler (JSON i datamappen, utenfor webroot)
+// ---------------------------------------------------------------------
+
+function data_dir(): string {
+    $d = rtrim((string)cfg('data_dir'), '/');
+    if (!is_dir($d)) @mkdir($d, 0750, true);
+    return $d;
+}
+function data_file(string $name): string { return data_dir() . '/' . $name; }
+
+function read_json(string $name, $default = []) {
+    $f = data_file($name);
+    if (!is_file($f)) return $default;
+    $d = json_decode((string)@file_get_contents($f), true);
+    return is_array($d) ? $d : $default;
+}
+
+/** Skriver atomisk (tmp + rename) under lås. Med $backup tas en kopi av forrige versjon først. */
+function write_json(string $name, array $data, bool $backup = false): void {
+    $file = data_file($name);
+    $lock = @fopen(data_file('.lock'), 'c');
+    if ($lock) flock($lock, LOCK_EX);
+    try {
+        if ($backup && is_file($file) && filesize($file) > 0) {
+            $dir = data_file('backups');
+            if (is_dir($dir) || @mkdir($dir, 0750)) {
+                $base = basename($name, '.json');
+                @copy($file, sprintf('%s/%s-%s.json', $dir, $base, date('Ymd-His')));
+                $old = glob("$dir/$base-*.json") ?: [];
+                sort($old);
+                foreach (array_slice($old, 0, max(0, count($old) - BACKUP_KEEP)) as $f) @unlink($f);
+            }
+        }
+        $json = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $tmp = $file . '.tmp.' . getmypid();
+        if (@file_put_contents($tmp, $json) === false || !@rename($tmp, $file)) {
+            @unlink($tmp);
+            throw new RuntimeException('Kunne ikke skrive ' . $name . ' – sjekk rettighetene til ' . data_dir());
+        }
+        @chmod($file, 0640);
+    } finally {
+        if ($lock) { flock($lock, LOCK_UN); fclose($lock); }
+    }
+}
+
+/** Backup-filer for en datafil, nyeste først */
+function list_backups(string $name): array {
+    $base = basename($name, '.json');
+    $files = glob(data_file('backups') . "/$base-*.json") ?: [];
+    rsort($files);
+    return $files;
+}
+
+// ---------------------------------------------------------------------
+//  Lenker
+// ---------------------------------------------------------------------
+
+function is_list_array(array $a): bool { return $a === [] || array_keys($a) === range(0, count($a) - 1); }
+
+/** Godtar både dagens format {links:[…]} og eldre filer (ren liste) */
+function load_links(): array {
+    $d = read_json('links.json', []);
+    if (isset($d['links']) && is_array($d['links'])) $d = $d['links'];
+    if (!is_list_array($d)) return [];
+    return array_values(array_filter($d, 'is_array'));
+}
+
+/** Kutter en UTF-8-streng til maks $max tegn (uten å kreve mbstring) */
+function str_cut(string $s, int $max): string {
+    return preg_match('/^.{0,' . $max . '}/us', $s, $m) ? $m[0] : substr($s, 0, $max);
+}
+
+/** Rydder én lenke: bare kjente felt, strenger, fornuftig lengde */
+function clean_link(array $l): ?array {
+    $s = fn($k, $max) => str_cut(trim(is_scalar($l[$k] ?? null) ? (string)$l[$k] : ''), $max);
+    $out = [
+        'id'       => $s('id', 40) ?: (string)(int)(microtime(true) * 1000),
+        'client'   => $s('client', 120),
+        'title'    => $s('title', 200),
+        'url'      => $s('url', 2000),
+        'category' => $s('category', 80),
+    ];
+    return ($out['title'] === '' || $out['url'] === '') ? null : $out;
+}
+
+// ---------------------------------------------------------------------
+//  Innstillinger og tekster
+// ---------------------------------------------------------------------
+
+function settings(): array {
+    static $s = null;
+    if ($s === null) $s = read_json('settings.json', []);
+    return $s;
+}
+function setting(string $k, $default = null) { return settings()[$k] ?? $default; }
+function save_settings(array $changes): void {
+    $s = array_merge(read_json('settings.json', []), $changes);
+    write_json('settings.json', $s);
+}
+
+/** Alle tekster som kan endres i admin, gruppert. Nøkkel => standardtekst. */
+function label_groups(): array {
+    return [
+        'Meny og topplinje' => [
+            'nav.links'        => 'Lenker',
+            'nav.monitor'      => 'Monitor',
+            'nav.calc'         => 'Kalkulatorer',
+            'nav.tools'        => 'Verktøy',
+            'nav.diff'         => 'Diff',
+            'top.locked'       => 'Låst – lås opp for å endre lenker',
+            'top.unlocked'     => 'Ulåst – lås igjen',
+            'top.status'       => 'Live status på lenkene',
+            'top.theme'        => 'Bytt lys/mørk',
+            'top.admin'        => 'Admin',
+        ],
+        'Lenker' => [
+            'links.search'     => 'Søk i lenker …',
+            'links.add'        => 'Ny lenke',
+            'links.empty'      => 'Ingen lenker ennå. Lås opp og trykk «Ny lenke».',
+            'links.nohits'     => 'Ingen lenker passer søket.',
+            'links.group'      => 'Internt',
+            'links.copy'       => 'Kopier adresse',
+            'links.edit'       => 'Rediger',
+            'links.delete'     => 'Slett',
+            'links.confirm'    => 'Slette «{title}»?',
+            'modal.add'        => 'Ny lenke',
+            'modal.edit'       => 'Rediger lenke',
+            'field.client'     => 'Kunde / site',
+            'field.title'      => 'Tittel',
+            'field.url'        => 'URL / mål',
+            'field.category'   => 'Kategori',
+            'btn.save'         => 'Lagre',
+            'btn.cancel'       => 'Avbryt',
+        ],
+        'Monitor' => [
+            'mon.status'       => 'Status',
+            'mon.latency'      => 'Svartid',
+            'mon.client'       => 'Kunde',
+            'mon.ip'           => 'IP',
+            'mon.name'         => 'Navn',
+            'mon.link'         => 'Lenke',
+            'mon.empty'        => 'Ingen lenker med IP-adresse.',
+        ],
+        'Kalkulatorer' => [
+            'calc.vlsm'        => 'VLSM',
+            'calc.agg'         => 'IP-oppslag og summering',
+            'calc.mask'        => 'Maske / wildcard / ACL',
+            'calc.mac'         => 'MAC',
+            'calc.pw'          => 'Passord / PSK',
+        ],
+        'Verktøy' => [
+            'tools.scan'       => 'Portskanner',
+            'tools.ping'       => 'Ping',
+            'tools.dns'        => 'DNS',
+            'tools.mail'       => 'E-postsjekk',
+            'tools.ssl'        => 'SSL',
+            'tools.sslall'     => 'SSL-oversikt',
+            'btn.scan'         => 'Skann',
+            'btn.ping'         => 'Ping',
+            'btn.dns'          => 'Slå opp',
+            'btn.mail'         => 'Sjekk domene',
+            'btn.ssl'          => 'Sjekk sertifikat',
+            'btn.sslall'       => 'Sjekk alle HTTPS-lenker',
+        ],
+        'Diff' => [
+            'diff.before'      => 'Før',
+            'diff.after'       => 'Etter',
+            'diff.ws'          => 'Ignorer mellomrom',
+            'diff.forti'       => 'Ignorer FortiOS-støy (header, uuid, ENC)',
+            'diff.fold'        => 'Skjul uendrede linjer',
+            'btn.compare'      => 'Sammenlign',
+            'btn.swap'         => 'Bytt',
+            'btn.patch'        => 'Kopier unified diff',
+            'btn.clear'        => 'Tøm',
+        ],
+    ];
+}
+function label_defaults(): array { return array_merge(...array_values(label_groups())); }
+function labels(): array {
+    $over = setting('labels', []);
+    $out = [];
+    foreach (label_defaults() as $k => $v) $out[$k] = (is_array($over) && isset($over[$k]) && $over[$k] !== '') ? (string)$over[$k] : $v;
+    return $out;
+}
+function t(string $k): string { static $l = null; $l ??= labels(); return $l[$k] ?? $k; }
+
+function site_title(): string { return (string)setting('site_title', 'Link Portal') ?: 'Link Portal'; }
+
+// ---------------------------------------------------------------------
+//  Admin: session, CSRF, innloggingssperre
+// ---------------------------------------------------------------------
+
+function admin_session_start(): void {
+    $https = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
+    session_name($https ? '__Host-linkportal' : 'linkportal');
+    session_set_cookie_params(['lifetime' => 0, 'path' => '/', 'secure' => $https, 'httponly' => true, 'samesite' => 'Strict']);
+    ini_set('session.use_strict_mode', '1');
+    ini_set('session.use_only_cookies', '1');
+    $sess = data_file('sessions');
+    if ((is_dir($sess) || @mkdir($sess, 0700)) && is_writable($sess)) session_save_path($sess);
+    session_start();
+    if (!empty($_SESSION['admin']) && time() - ($_SESSION['last'] ?? 0) > ADMIN_IDLE_SECONDS) unset($_SESSION['admin']);
+    $_SESSION['last'] = time();
+}
+
+function csrf_token(): string {
+    if (empty($_SESSION['csrf'])) $_SESSION['csrf'] = bin2hex(random_bytes(16));
+    return $_SESSION['csrf'];
+}
+function csrf_field(): string { return '<input type="hidden" name="csrf" value="' . h(csrf_token()) . '">'; }
+function csrf_check(): void {
+    if (!hash_equals($_SESSION['csrf'] ?? '', (string)($_POST['csrf'] ?? ''))) { http_response_code(400); exit('Ugyldig skjema (CSRF). Last siden på nytt.'); }
+}
+function flash(?string $msg = null, string $type = 'ok') {
+    if ($msg !== null) { $_SESSION['flash'][] = [$type, $msg]; return null; }
+    $f = $_SESSION['flash'] ?? []; unset($_SESSION['flash']); return $f;
+}
+
+function client_ip(): string { return (string)($_SERVER['REMOTE_ADDR'] ?? '0'); }
+function login_attempts(): array {
+    $now = time();
+    return array_values(array_filter(read_json('login_attempts.json', []), fn($a) => is_array($a) && ($a['ts'] ?? 0) > $now - LOGIN_WINDOW));
+}
+function login_blocked(): bool {
+    $ip = client_ip();
+    return count(array_filter(login_attempts(), fn($a) => ($a['ip'] ?? '') === $ip)) >= LOGIN_MAX_FAILS;
+}
+function login_failed(): void { $a = login_attempts(); $a[] = ['ip' => client_ip(), 'ts' => time()]; write_json('login_attempts.json', $a); }
+function login_reset(): void {
+    $ip = client_ip();
+    write_json('login_attempts.json', array_values(array_filter(login_attempts(), fn($a) => ($a['ip'] ?? '') !== $ip)));
+}
+
+function redirect(string $url): never { header('Location: ' . $url); exit; }
+
+// ---------------------------------------------------------------------
+//  Layout
+// ---------------------------------------------------------------------
+
+/** Ikoner som SVG-symboler, brukes med <svg class="i"><use href="#i-navn"/></svg> */
+function icon_sprite(): string {
+    $sym = [
+        'copy'   => '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>',
+        'edit'   => '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
+        'trash'  => '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+        'lock'   => '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+        'unlock' => '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/>',
+        'plus'   => '<path d="M12 5v14M5 12h14"/>',
+        'admin'  => '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
+        'link'   => '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
+        'term'   => '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/>',
+        'desk'   => '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+        'search' => '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
+        'pulse'  => '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
+        'check'  => '<path d="M5 12l5 5 9-10"/>',
+        'x'      => '<path d="M6 6l12 12M18 6L6 18"/>',
+        'warn'   => '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.5"/>',
+        'info'   => '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
+    ];
+    $out = '<svg class="sprite" aria-hidden="true">';
+    foreach ($sym as $id => $paths) {
+        $out .= '<symbol id="i-' . $id . '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' . $paths . '</symbol>';
+    }
+    return $out . '</svg>';
+}
+function icon(string $name): string { return '<svg class="i" aria-hidden="true"><use href="#i-' . h($name) . '"/></svg>'; }
+
+function page_head(string $title, string $nav = '', string $right = ''): void {
+    $site = site_title();
+    $sub = (string)setting('subtitle', ''); ?>
+<!DOCTYPE html>
+<html lang="no">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title><?= h($title) ?> – <?= h($site) ?></title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script src="theme.js"></script>
+</head>
+<body>
+<?= icon_sprite() ?>
+<main>
+<div class="top">
+  <a class="mark" href="index.php" title="<?= h($site) ?>"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="5" r="2.2"/><circle cx="5" cy="19" r="2.2"/><circle cx="19" cy="19" r="2.2"/><path d="M12 7.2V12M12 12l-5.4 5.3M12 12l5.4 5.3"/></svg></a>
+  <div class="grow"><h1><?= h($site) ?></h1><?php if ($sub !== ''): ?><div class="sub"><?= h($sub) ?></div><?php endif; ?></div>
+  <?= $nav ?>
+  <?= $right ?>
+  <button type="button" id="theme" class="icon" title="<?= h(t('top.theme')) ?>"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg></button>
+</div>
+<?php
+}
+
+function page_foot(array $scripts = []): void { ?>
+</main>
+<?php foreach ($scripts as $s): ?><script src="<?= h($s) ?>"></script>
+<?php endforeach; ?>
+<script src="app.js"></script>
+</body>
+</html>
+<?php }
