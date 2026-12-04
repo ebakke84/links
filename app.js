@@ -870,3 +870,11 @@ function portal(CFG) {
   setView(hv || 'links', hs);
   loadLinks();
 }
+
+// Admin: knapp som fyller inn et felt (f.eks. «Denne serveren» i DNS)
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-fill]');
+  if (!b) return;
+  const t = document.getElementById(b.dataset.fill);
+  if (t) { t.value = b.dataset.value || ''; t.focus(); }
+});

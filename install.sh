@@ -33,7 +33,7 @@ readonly OUI=$DATA_DIR/oui.csv
 readonly OUI_URL=https://standards-oui.ieee.org/oui/oui.csv
 SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly SRC_DIR
-readonly APP_FILES=(index.php api.php admin.php lib.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE bin/set-password.php)
+readonly APP_FILES=(index.php api.php admin.php lib.php dns.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE bin/set-password.php)
 # Navn vi bruker i nginx sin felles http-kontekst – må ikke finnes fra før
 readonly NGINX_NAMES='linkportal_(post_key|post|admin|api|ssl|noquery|from_proxy|https)'
 
@@ -57,6 +57,11 @@ INSECURE_HTTP=no
 PHPV=""
 IMPORT_LINKS=""        # importer links.json fra gammel portal ved første installasjon
 OUI_DOWNLOAD=yes
+DNS=no                 # intern DNS-server (PowerDNS) for VPN-klienter
+DNS_LISTEN=""          # IP-adresse(r) resolveren lytter på
+DNS_ALLOW=""           # nett som får bruke DNS (VPN-pool, LAN)
+DNS_FORWARD=""         # videresend øvrige oppslag hit (tom = slå opp selv)
+DNS_ZONE=""            # første interne sone
 
 CHECK_ONLY=no RECONFIGURE=no RESET_PASSWORDS=no ASSUME_YES=no UNINSTALL=no PURGE=no
 INSTALLED=no
@@ -115,6 +120,13 @@ Data
                            eller når det ikke finnes lenker fra før)
   --no-oui                 Ikke last ned MAC-produsentlisten (IEEE OUI)
 
+Intern DNS (valgfritt – PowerDNS, soner og A/CNAME styres fra admin)
+  --dns / --no-dns         Installer / fjern intern DNS-server
+  --dns-listen LISTE       IP-adresse(r) DNS lytter på (må finnes på serveren)
+  --dns-allow LISTE        Nett som får bruke DNS, f.eks. VPN-pool og LAN (påkrevd)
+  --dns-forward LISTE      Videresend øvrige oppslag til disse (standard: slå opp selv)
+  --dns-zone NAVN          Første interne sone, f.eks. intern.firma.no
+
 Lagrede valg: $CONF_FILE
 EOF
 }
@@ -143,6 +155,12 @@ parse_args() {
             --site-open)        SITE_OPEN=yes; SET[SITE_OPEN]=1 ;;
             --import-links)     IMPORT_LINKS=${2:?}; shift ;;
             --no-oui)           OUI_DOWNLOAD=no ;;
+            --dns)              DNS=yes; SET[DNS]=1 ;;
+            --no-dns)           DNS=no; SET[DNS]=1 ;;
+            --dns-listen)       DNS_LISTEN=${2:?}; SET[DNS_LISTEN]=1; shift ;;
+            --dns-allow)        DNS_ALLOW=${2:?}; SET[DNS_ALLOW]=1; shift ;;
+            --dns-forward)      DNS_FORWARD=${2-}; SET[DNS_FORWARD]=1; shift ;;
+            --dns-zone)         DNS_ZONE=${2-}; SET[DNS_ZONE]=1; shift ;;
             --insecure-http)    INSECURE_HTTP=yes; SET[INSECURE_HTTP]=1 ;;
             -h|--help)          usage; exit 0 ;;
             *) die "ukjent valg: $1 (se --help)" ;;
@@ -214,7 +232,7 @@ confirm() {
 }
 
 # ---------- Lagrede valg ----------
-readonly SAVED_VARS=(DOMAIN TLS EMAIL CERT KEY PROXY TRUSTED_PROXIES ORIGIN_LOCK SITE_ALLOW ADMIN_ALLOW BASIC_AUTH BASIC_USER SITE_OPEN INSECURE_HTTP PHPV)
+readonly SAVED_VARS=(DOMAIN TLS EMAIL CERT KEY PROXY TRUSTED_PROXIES ORIGIN_LOCK SITE_ALLOW ADMIN_ALLOW BASIC_AUTH BASIC_USER SITE_OPEN INSECURE_HTTP PHPV DNS DNS_LISTEN DNS_ALLOW DNS_FORWARD DNS_ZONE)
 load_conf() {
     [[ -f $CONF_FILE ]] || return 0
     INSTALLED=yes
@@ -436,7 +454,10 @@ check_tools() {
 configure() {
     step "Innstillinger"
     if [[ $INSTALLED == yes && $RECONFIGURE == no ]]; then
-        ok "bruker lagrede innstillinger (endre med --reconfigure)"; return 0
+        ok "bruker lagrede innstillinger (endre med --reconfigure)"
+        # --dns på en eksisterende installasjon: spør bare om DNS-valgene som mangler
+        if [[ $DNS == yes && -z $DNS_ALLOW ]] && interactive; then dns_configure; fi
+        return 0
     fi
     if interactive; then
         while [[ -z ${SET[DOMAIN]+x} ]]; do
@@ -477,6 +498,7 @@ configure() {
         fi
         [[ -n ${SET[ADMIN_ALLOW]+x} ]] || ask ADMIN_ALLOW "Begrens admin i tillegg til (valgfritt)" "$ADMIN_ALLOW"
         if [[ $BASIC_AUTH == yes && -z ${SET[BASIC_USER]+x} ]]; then ask BASIC_USER "Brukernavn for basic auth" "$BASIC_USER"; fi
+        dns_configure
     fi
     TLS=${TLS:-letsencrypt}
     PROXY=${PROXY:-none}
@@ -525,6 +547,7 @@ validate() {
     if [[ $PROXY != none && $ORIGIN_LOCK == no ]]; then
         warn "uten origin-lås kan serveren nås direkte utenom proxyen"
     fi
+    dns_validate
     return 0
 }
 
@@ -957,7 +980,7 @@ verify() {
     [[ $TLS == custom ]] && k=(-k)
     local base="$scheme://$DOMAIN"
     _get() { curl -s "${k[@]}" --resolve "$DOMAIN:$port:127.0.0.1" -o /dev/null -w '%{http_code}' --max-time 10 "$base/$1" 2>/dev/null || true; }
-    for f in lib.php config.php bin/set-password.php .git/config README.md install.sh deploy/php-fpm-linkportal.conf links.json settings.json; do
+    for f in lib.php config.php bin/set-password.php .git/config README.md install.sh deploy/php-fpm-linkportal.conf links.json settings.json dns.json dns.php; do
         code=$(_get "$f"); if [[ $code == 200 ]]; then warn "/$f svarer 200 – skal ikke være tilgjengelig!"; bad=1; fi
     done
     (( bad == 0 )) && ok "interne filer er ikke tilgjengelige"
@@ -986,13 +1009,17 @@ summary() {
     local scheme=https g w
     [[ $TLS == none && $PROXY == none ]] && scheme=http
     info "Portal    : $scheme://$DOMAIN/"
-    info "Admin     : $scheme://$DOMAIN/admin.php (tekster, innstillinger, import/backup)"
+    info "Admin     : $scheme://$DOMAIN/admin.php (tekster, innstillinger, import/backup$([[ $DNS == yes ]] && echo ", DNS"))"
     [[ $BASIC_AUTH == yes ]] && info "            basic auth ('$BASIC_USER') for hele siden, deretter appens admin-passord i admin"
     info "Data      : $DATA_DIR (lenker, innstillinger, backup – ingen cron-jobber trengs)"
     if [[ $PROXY == cloudflare ]]; then
         info "Cloudflare: DNS-oppføringen må være «proxied» (oransje sky)."
         [[ $TLS != none ]] && info "            SSL/TLS-modus i Cloudflare: Full (strict)."
         info "            Kjør skriptet av og til for å oppdatere Cloudflare sine IP-nett."
+    fi
+    if [[ $DNS == yes ]]; then
+        info "Intern DNS: $DNS_LISTEN:53 for $DNS_ALLOW – sett denne som DNS-server i VPN-profilen"
+        [[ -n $DNS_ZONE ]] && info "            split DNS: send $DNS_ZONE hit (eller all DNS ved full tunnel)"
     fi
     info "Valg      : $CONF_FILE (endre med --reconfigure)"
     info "Oppdater  : cd $SRC_DIR && git pull && sudo ./install.sh"
@@ -1003,6 +1030,384 @@ summary() {
     if (( ${#WARNINGS[@]} )); then
         echo; echo "  ${Y}Advarsler underveis:${N}"
         for w in "${WARNINGS[@]}"; do info "! $w"; done
+    fi
+    return 0
+}
+
+# ============================================================
+#  INTERN DNS (valgfritt): PowerDNS Recursor foran PowerDNS Authoritative
+#   - Recursor lytter på valgt LAN/VPN-IP, bare tillatte nett får spørre
+#   - Authoritative på 127.0.0.1:5300 med SQLite, API på 127.0.0.1:8081 (brukes av admin)
+#   - Egne systemd-tjenester (linkportal-dns, linkportal-dns-auth) – distroens
+#     pdns/pdns-recursor-tjenester og oppsett røres ikke
+#   - Endringer fra admin trigger en path-unit (ingen cron)
+# ============================================================
+readonly DNS_AUTH_CONF=/etc/powerdns/pdns-linkportal.conf
+readonly DNS_REC_CONF=/etc/powerdns/recursor-linkportal.conf
+readonly DNS_FWD_FILE=/etc/powerdns/linkportal-forward-zones.conf
+readonly DNS_DB=/var/lib/powerdns/linkportal.sqlite3
+readonly DNS_UNIT_REC=/etc/systemd/system/linkportal-dns.service
+readonly DNS_UNIT_AUTH=/etc/systemd/system/linkportal-dns-auth.service
+readonly DNS_UNIT_SYNC=/etc/systemd/system/linkportal-dns-sync.service
+readonly DNS_UNIT_PATH=/etc/systemd/system/linkportal-dns-sync.path
+readonly DNS_SYNC_BIN=/usr/local/sbin/linkportal-dns-sync
+readonly DNS_APP_CONF=$DATA_DIR/dns.json
+readonly DNS_TRIGGER=$DATA_DIR/dns-sync.trigger
+readonly DNS_API_PORT=8081
+readonly DNS_AUTH_PORT=5300
+readonly DNS_SCHEMA=/usr/share/pdns-backend-sqlite3/schema/schema.sqlite3.sql
+DNS_PKGS=()
+DNS_WAS_INSTALLED=no
+DNS_KEY=""
+
+valid_ip()      { [[ $1 != */* ]] && valid_cidr "$1"; }
+valid_ip_list() { local x n=0; while read -r x; do [[ -z $x ]] && continue; valid_ip "$x" || return 1; n=$((n+1)); done < <(csv_items "$1"); (( n > 0 )); }
+default_ip()    { ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1); exit}}'; }
+
+dns_configure() {
+    [[ -n ${SET[DNS]+x} ]] || {
+        echo
+        if ask_yn "Installere intern DNS-server (PowerDNS) for VPN-klienter og interne navn?" "$([[ $DNS == yes ]] && echo j || echo n)"; then DNS=yes; else DNS=no; fi
+    }
+    [[ $DNS == yes ]] || return 0
+    echo "  Intern DNS – svarer bare nettene du oppgir (aldri åpen resolver)."
+    [[ -n ${SET[DNS_LISTEN]+x} ]]  || ask DNS_LISTEN  "IP-adresse(r) DNS skal lytte på" "${DNS_LISTEN:-$(default_ip)}"
+    [[ -n ${SET[DNS_ALLOW]+x} ]]   || ask DNS_ALLOW   "Nett som får bruke DNS (VPN-pool og LAN, kommaseparert)" "$DNS_ALLOW"
+    [[ -n ${SET[DNS_FORWARD]+x} ]] || ask DNS_FORWARD "Videresend øvrige oppslag til (tom = slå opp selv fra rot-serverne)" "$DNS_FORWARD"
+    [[ -n ${SET[DNS_ZONE]+x} ]]    || ask DNS_ZONE    "Første interne sone (valgfritt, f.eks. intern.firma.no)" "$DNS_ZONE"
+    return 0
+}
+
+dns_validate() {
+    [[ $DNS == yes ]] || return 0
+    valid_ip_list "$DNS_LISTEN" || die "ugyldig eller manglende IP for DNS (--dns-listen): '$DNS_LISTEN'"
+    [[ -n $DNS_ALLOW ]] || die "oppgi hvilke nett som får bruke DNS (--dns-allow), f.eks. VPN-poolen"
+    valid_cidr_list "$DNS_ALLOW" || die "ugyldig IP-liste (--dns-allow): $DNS_ALLOW"
+    local x
+    while read -r x; do
+        [[ $x == 0.0.0.0/0 || $x == ::/0 || $x == 0.0.0.0 ]] && die "--dns-allow $x ville gjort serveren til en åpen resolver"
+    done < <(csv_items "$DNS_ALLOW")
+    if [[ -n $DNS_FORWARD ]]; then valid_ip_list "$DNS_FORWARD" || die "ugyldig IP-liste (--dns-forward): $DNS_FORWARD"; fi
+    if [[ -n $DNS_ZONE ]]; then
+        DNS_ZONE=${DNS_ZONE,,}; DNS_ZONE=${DNS_ZONE%.}
+        valid_domain "$DNS_ZONE" || die "ugyldig sonenavn: $DNS_ZONE"
+        [[ $DNS_ZONE == *.local ]] && warn "$DNS_ZONE slutter på .local, som brukes av mDNS (Mac/iPhone) – velg heller f.eks. intern.firma.no"
+    fi
+    return 0
+}
+
+# Hvem lytter på PORT? Skriver «adresse prosess» per linje (TCP og UDP)
+listeners() {
+    { ss -H -ltnp "sport = :$1" 2>/dev/null; ss -H -lunp "sport = :$1" 2>/dev/null; } | awk '{
+        addr=$4; sub(/:[0-9]+$/, "", addr); gsub(/[\[\]]/, "", addr); sub(/%.*/, "", addr)
+        proc="?"; if (match($0, /users:\(\("[^"]+"/)) proc=substr($0, RSTART+9, RLENGTH-10)
+        print addr, proc }' | sort -u
+}
+
+check_dns() {
+    has_marker "$DNS_UNIT_REC" && DNS_WAS_INSTALLED=yes
+    if [[ $DNS == no ]]; then
+        [[ $DNS_WAS_INSTALLED == yes ]] && plan "fjerne intern DNS (tjenester og oppsett – sonene beholdes i $DNS_DB)"
+        return 0
+    fi
+    step "Intern DNS"
+    local f ip addr proc bad="" other=""
+    for f in "$DNS_AUTH_CONF" "$DNS_REC_CONF" "$DNS_FWD_FILE" "$DNS_UNIT_REC" "$DNS_UNIT_AUTH" "$DNS_UNIT_SYNC" "$DNS_UNIT_PATH" "$DNS_SYNC_BIN"; do
+        if [[ -e $f ]] && ! has_marker "$f"; then die "$f finnes og er ikke laget av dette skriptet"; fi
+    done
+    [[ -f $SRC_DIR/deploy/linkportal-dns-sync ]] || die "finner ikke deploy/linkportal-dns-sync"
+    command -v ip >/dev/null || die "mangler kommando: ip (iproute2)"
+
+    # IP-ene må finnes på serveren
+    while read -r ip; do
+        [[ -z $ip ]] && continue
+        ip -o addr show | awk '{print $4}' | sed 's#/.*##' | grep -qxF "$ip" \
+            || die "IP-adressen $ip finnes ikke på serveren (ip addr) – DNS kan ikke lytte på den"
+    done < <(csv_items "$DNS_LISTEN")
+    ok "lytte-IP finnes på serveren: $DNS_LISTEN"
+
+    # Port 53: konflikt hvis noe annet lytter på samme IP eller på alle adresser
+    while read -r addr proc; do
+        [[ -z $addr ]] && continue
+        [[ $proc == pdns_recursor && $DNS_WAS_INSTALLED == yes ]] && continue          # vår egen
+        [[ $proc == systemd-resolve && $addr == 127.0.0.5[34] ]] && continue           # Ubuntu sin stub – ingen konflikt
+        if [[ $addr == 0.0.0.0 || $addr == '*' || $addr == :: ]] || csv_items "$DNS_LISTEN" | grep -qxF "$addr"; then
+            bad+="      $addr:53 – $proc"$'\n'
+        else
+            other+=" $addr ($proc)"
+        fi
+    done < <(listeners 53)
+    [[ -z $bad ]] || die "en annen DNS-tjeneste lytter allerede på port 53 der intern DNS skal lytte:
+$bad      Stopp/flytt den først, eller velg en annen IP med --dns-listen."
+    [[ -z $other ]] || warn "andre DNS-tjenester lytter på andre adresser (ingen konflikt):$other"
+    ok "port 53 er ledig på $DNS_LISTEN (systemd-resolved på 127.0.0.53 røres ikke)"
+
+    # Interne porter for den autoritative serveren og API-et
+    local p
+    for p in $DNS_AUTH_PORT $DNS_API_PORT; do
+        while read -r addr proc; do
+            [[ -z $addr ]] && continue
+            [[ $proc == pdns_server && $DNS_WAS_INSTALLED == yes ]] && continue
+            die "port $p er i bruk av $proc ($addr) – intern DNS trenger 127.0.0.1:$p"
+        done < <(listeners "$p")
+    done
+    ok "port $DNS_AUTH_PORT og $DNS_API_PORT på 127.0.0.1 er ledige eller våre egne"
+
+    for p in pdns-server pdns-backend-sqlite3 pdns-recursor sqlite3; do pkg_installed "$p" || DNS_PKGS+=("$p"); done
+    (( ${#DNS_PKGS[@]} )) && plan "installere ${DNS_PKGS[*]} (startes ikke med standardoppsett – egne tjenester brukes)"
+    plan "sette opp intern DNS: resolver på $DNS_LISTEN:53 for $DNS_ALLOW, soner på 127.0.0.1:$DNS_AUTH_PORT"
+    [[ -n $DNS_ZONE ]] && plan "opprette sonen $DNS_ZONE (hvis den ikke finnes)"
+    return 0
+}
+
+dns_install_packages() {
+    (( ${#DNS_PKGS[@]} )) || return 0
+    step "Pakker for intern DNS"
+    export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1
+    # Hindre at pakkene starter pdns/pdns-recursor med standardoppsett (kunne tatt port 53)
+    local prc=/usr/sbin/policy-rc.d created=no
+    if [[ ! -e $prc ]]; then printf '#!/bin/sh\n# midlertidig fra Link Portal install.sh\nexit 101\n' >"$prc"; chmod 755 "$prc"; created=yes; fi
+    if ! apt-get install -y -qq --no-upgrade --no-install-recommends "${DNS_PKGS[@]}" >/dev/null; then
+        [[ $created == yes ]] && rm -f "$prc"
+        die "installasjon av ${DNS_PKGS[*]} feilet"
+    fi
+    [[ $created == yes ]] && rm -f "$prc"
+    # Distroens standardtjenester skal ikke kjøre – vi bruker egne (bare for pakker vi installerte nå)
+    local p
+    for p in "${DNS_PKGS[@]}"; do
+        case $p in
+            pdns-server)   systemctl disable --now --quiet pdns.service 2>/dev/null || true ;;
+            pdns-recursor) systemctl disable --now --quiet pdns-recursor.service 2>/dev/null || true ;;
+        esac
+    done
+    ok "installert: ${DNS_PKGS[*]} (standardtjenestene pdns/pdns-recursor er ikke aktivert)"
+}
+
+# Skriv fil atomisk med eier/rettigheter: write_file FIL EIER:GRUPPE MODUS < innhold
+write_file() { local tmp; tmp=$(mktemp "$1.XXXXXX"); cat >"$tmp"; chown "$2" "$tmp"; chmod "$3" "$tmp"; mv "$tmp" "$1"; }
+
+# Start/restart en tjeneste; ved feil legges forrige konfig tilbake
+dns_restart_or_rollback() { # UNIT KONFIG BACKUP
+    local unit=$1 conf=$2 backup=$3 i
+    systemctl restart "$unit" || true
+    for i in {1..20}; do systemctl is-active --quiet "$unit" && break; sleep 0.25; done
+    sleep 1
+    if ! systemctl is-active --quiet "$unit"; then
+        journalctl -u "$unit" -n 15 --no-pager 2>/dev/null | sed 's/^/    /' || true
+        if [[ -n $backup ]]; then mv "$backup" "$conf"; systemctl restart "$unit" || true; else systemctl stop "$unit" 2>/dev/null || true; fi
+        die "$unit startet ikke med ny konfig – forrige tilstand er lagt tilbake"
+    fi
+    [[ -n $backup ]] && rm -f "$backup"
+    return 0
+}
+
+dns_api() { # METODE STI [JSON]
+    local args=(-sS --noproxy '*' --max-time 10 -H "X-API-Key: $DNS_KEY" -X "$1" -w '\n%{http_code}')
+    [[ -n ${3-} ]] && args+=(-H 'Content-Type: application/json' --data "$3")
+    curl "${args[@]}" "http://127.0.0.1:$DNS_API_PORT/api/v1/servers/localhost$2" 2>/dev/null || echo $'\n000'
+}
+
+setup_dns() {
+    [[ $DNS == yes ]] || return 0
+    step "Intern DNS"
+    [[ -f $DNS_SCHEMA ]] || die "finner ikke databaseskjemaet $DNS_SCHEMA (pakken pdns-backend-sqlite3)"
+    id pdns >/dev/null 2>&1 || die "brukeren pdns mangler etter installasjon"
+    local pdns_server rec_bin
+    pdns_server=$(command -v pdns_server) || die "pdns_server mangler"
+    rec_bin=$(command -v pdns_recursor) || die "pdns_recursor mangler"
+
+    # API-nøkkel: gjenbruk fra forrige kjøring
+    if [[ -f $DNS_APP_CONF ]]; then DNS_KEY=$(grep -oE '"key": *"[A-Za-z0-9]+"' "$DNS_APP_CONF" | sed -E 's/.*"([A-Za-z0-9]+)"$/\1/' || true); fi
+    [[ -n $DNS_KEY ]] || DNS_KEY=$(openssl rand -hex 24)
+
+    # Database
+    install -d -o pdns -g pdns -m 750 /var/lib/powerdns
+    if [[ ! -s $DNS_DB ]]; then
+        sqlite3 "$DNS_DB" <"$DNS_SCHEMA"
+        chown pdns:pdns "$DNS_DB"; chmod 640 "$DNS_DB"
+        ok "database $DNS_DB opprettet"
+    fi
+
+    # PowerDNS Authoritative – bare på localhost
+    local backup=""
+    [[ -f $DNS_AUTH_CONF ]] && { backup=$(mktemp); cp -a "$DNS_AUTH_CONF" "$backup"; }
+    write_file "$DNS_AUTH_CONF" root:pdns 640 <<EOF
+# $MARKER
+# Intern DNS for Link Portal – autoritativ for de interne sonene, bare på localhost.
+launch=gsqlite3
+gsqlite3-database=$DNS_DB
+local-address=127.0.0.1:$DNS_AUTH_PORT
+api=yes
+api-key=$DNS_KEY
+webserver=yes
+webserver-address=127.0.0.1
+webserver-port=$DNS_API_PORT
+webserver-allow-from=127.0.0.1,::1
+default-soa-content=ns.@ hostmaster.@ 0 10800 3600 604800 60
+EOF
+    write_file "$DNS_UNIT_AUTH" root:root 644 <<EOF
+# $MARKER
+[Unit]
+Description=Link Portal intern DNS – PowerDNS Authoritative (127.0.0.1:$DNS_AUTH_PORT)
+After=network.target
+
+[Service]
+ExecStart=$pdns_server --guardian=no --daemon=no --disable-syslog --log-timestamp=no --write-pid=no --config-dir=/etc/powerdns --config-name=linkportal --socket-dir=/run/linkportal-dns-auth
+User=pdns
+Group=pdns
+RuntimeDirectory=linkportal-dns-auth
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl enable --quiet linkportal-dns-auth.service
+    dns_restart_or_rollback linkportal-dns-auth.service "$DNS_AUTH_CONF" "$backup"
+
+    local i r code
+    for i in {1..40}; do r=$(dns_api GET ""); [[ ${r##*$'\n'} == 200 ]] && break; sleep 0.25; done
+    [[ ${r##*$'\n'} == 200 ]] || die "PowerDNS-API svarer ikke på 127.0.0.1:$DNS_API_PORT"
+    ok "PowerDNS Authoritative kjører (API på 127.0.0.1:$DNS_API_PORT)"
+
+    # Første sone
+    if [[ -n $DNS_ZONE ]]; then
+        r=$(dns_api GET "/zones/$DNS_ZONE."); code=${r##*$'\n'}
+        if [[ $code == 404 || $code == 422 ]]; then
+            local ip1; ip1=$(csv_items "$DNS_LISTEN" | grep -v ':' | head -1 || true)
+            local rr=""
+            [[ -n $ip1 ]] && rr=",\"rrsets\":[{\"name\":\"ns.$DNS_ZONE.\",\"type\":\"A\",\"ttl\":3600,\"records\":[{\"content\":\"$ip1\",\"disabled\":false}]}]"
+            r=$(dns_api POST "/zones" "{\"name\":\"$DNS_ZONE.\",\"kind\":\"Native\",\"nameservers\":[\"ns.$DNS_ZONE.\"]$rr}")
+            [[ ${r##*$'\n'} == 201 ]] && ok "sonen $DNS_ZONE opprettet" || warn "kunne ikke opprette $DNS_ZONE: ${r%$'\n'*}"
+        else
+            ok "sonen $DNS_ZONE finnes"
+        fi
+    fi
+
+    # Synk-hjelper og path-unit (admin → resolver, uten cron)
+    install -o root -g root -m 755 "$SRC_DIR/deploy/linkportal-dns-sync" "$DNS_SYNC_BIN"
+    [[ -e $DNS_TRIGGER ]] || install -o "$APP_USER" -g "$APP_USER" -m 640 /dev/null "$DNS_TRIGGER"
+    write_file "$DNS_UNIT_SYNC" root:root 644 <<EOF
+# $MARKER
+[Unit]
+Description=Link Portal intern DNS – oppdater resolveren etter endring i admin
+
+[Service]
+Type=oneshot
+ExecStart=$DNS_SYNC_BIN
+EOF
+    write_file "$DNS_UNIT_PATH" root:root 644 <<EOF
+# $MARKER
+[Unit]
+Description=Link Portal intern DNS – følg med på endringer fra admin
+
+[Path]
+PathChanged=$DNS_TRIGGER
+Unit=linkportal-dns-sync.service
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    "$DNS_SYNC_BIN" || true     # lager sonelista før resolveren starter
+
+    # PowerDNS Recursor – lytter på valgt IP, bare tillatte nett
+    local allow=$DNS_ALLOW ip fwd=""
+    while read -r ip; do allow+=",$ip"; done < <(csv_items "$DNS_LISTEN")
+    allow+=",127.0.0.0/8,::1"
+    [[ -n $DNS_FORWARD ]] && fwd="forward-zones-recurse=.=$(csv_items "$DNS_FORWARD" | paste -sd ';')"
+    backup=""
+    [[ -f $DNS_REC_CONF ]] && { backup=$(mktemp); cp -a "$DNS_REC_CONF" "$backup"; }
+    write_file "$DNS_REC_CONF" root:pdns 640 <<EOF
+# $MARKER
+# Intern DNS for Link Portal – resolver for VPN/LAN.
+local-address=$(csv_items "$DNS_LISTEN" | paste -sd ',')
+local-port=53
+non-local-bind=yes
+allow-from=$(csv_items "$allow" | paste -sd ',')
+forward-zones-file=$DNS_FWD_FILE
+$fwd
+# Interne navn finnes ikke i offentlig DNS – DNSSEC-validering ville avvist dem
+dnssec=process-no-validate
+max-negative-ttl=60
+EOF
+    write_file "$DNS_UNIT_REC" root:root 644 <<EOF
+# $MARKER
+[Unit]
+Description=Link Portal intern DNS – PowerDNS Recursor ($DNS_LISTEN:53)
+Wants=network-online.target
+After=network-online.target linkportal-dns-auth.service
+
+[Service]
+ExecStart=$rec_bin --daemon=no --write-pid=no --disable-syslog --log-timestamp=no --config-dir=/etc/powerdns --config-name=linkportal --socket-dir=/run/linkportal-dns
+User=pdns
+Group=pdns
+RuntimeDirectory=linkportal-dns
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl enable --quiet linkportal-dns.service
+    dns_restart_or_rollback linkportal-dns.service "$DNS_REC_CONF" "$backup"
+    systemctl enable --quiet --now linkportal-dns-sync.path
+    ok "PowerDNS Recursor kjører på $DNS_LISTEN:53"
+
+    # Oppsett for admin-panelet (API-nøkkel leses bare av appbrukeren)
+    local listen_json allow_json
+    listen_json=$(csv_items "$DNS_LISTEN" | sed 's/.*/"&"/' | paste -sd ',')
+    allow_json=$(csv_items "$DNS_ALLOW" | sed 's/.*/"&"/' | paste -sd ',')
+    write_file "$DNS_APP_CONF" "$APP_USER:$APP_USER" 640 <<EOF
+{
+  "api": "http://127.0.0.1:$DNS_API_PORT/api/v1/servers/localhost",
+  "key": "$DNS_KEY",
+  "server_ip": "$(csv_items "$DNS_LISTEN" | head -1)",
+  "listen": [$listen_json],
+  "allow": [$allow_json],
+  "trigger": "$DNS_TRIGGER"
+}
+EOF
+    "$DNS_SYNC_BIN" || true
+    ok "admin-panelet har fått DNS-fanen"
+}
+
+remove_dns() { # brukes når DNS slås av, og ved avinstallering
+    has_marker "$DNS_UNIT_REC" || has_marker "$DNS_UNIT_AUTH" || return 0
+    step "Fjerner intern DNS"
+    systemctl disable --now --quiet linkportal-dns-sync.path linkportal-dns.service linkportal-dns-auth.service 2>/dev/null || true
+    local f
+    for f in "$DNS_UNIT_PATH" "$DNS_UNIT_SYNC" "$DNS_UNIT_REC" "$DNS_UNIT_AUTH" "$DNS_SYNC_BIN" "$DNS_REC_CONF" "$DNS_AUTH_CONF" "$DNS_FWD_FILE"; do
+        has_marker "$f" && rm -f "$f"
+    done
+    rm -f "$DNS_APP_CONF" "$DNS_TRIGGER"
+    systemctl daemon-reload
+    if [[ $PURGE == yes ]]; then rm -f "$DNS_DB"; ok "tjenester, oppsett og soner fjernet"
+    else ok "tjenester og oppsett fjernet – sonene er beholdt i $DNS_DB"; fi
+    info "Pakkene pdns-server/pdns-recursor er ikke avinstallert (apt remove ved behov)."
+}
+
+verify_dns() {
+    [[ $DNS == yes ]] || return 0
+    local ip; ip=$(csv_items "$DNS_LISTEN" | head -1)
+    if [[ -n $DNS_ZONE ]]; then
+        if nslookup -timeout=3 -type=SOA "$DNS_ZONE" "$ip" 2>/dev/null | grep -q 'origin\|primary name server\|mail addr'; then ok "DNS svarer for $DNS_ZONE på $ip"
+        else warn "fikk ikke SOA for $DNS_ZONE fra $ip – sjekk: journalctl -u linkportal-dns -u linkportal-dns-auth"; fi
+    fi
+    if nslookup -timeout=3 cloudflare.com "$ip" >/dev/null 2>&1; then ok "DNS slår opp eksterne navn"
+    else warn "eksterne oppslag via $ip feilet – sjekk at serveren når internett på port 53 (eller bruk --dns-forward)"; fi
+    local ufw_st=""; command -v ufw >/dev/null && ufw_st=$(ufw status 2>/dev/null || true)
+    if [[ $ufw_st == *"Status: active"* ]] && ! grep -qE '(^| )53(/| |$)' <<<"$ufw_st"; then
+        local x; while read -r x; do warn "ufw er aktiv – åpne for DNS: sudo ufw allow from $x to any port 53"; done < <(csv_items "$DNS_ALLOW")
     fi
     return 0
 }
@@ -1030,6 +1435,7 @@ uninstall() {
         ok "PHP $v-pool fjernet (graceful reload)"
     done
     if has_marker "$LOGROTATE"; then rm -f "$LOGROTATE"; fi
+    remove_dns
     rm -rf "$APP_DIR" "$CONF_DIR"
     ok "kode og lagrede valg fjernet"
     if [[ $PURGE == yes ]]; then
@@ -1059,6 +1465,7 @@ main() {
     check_php
     check_paths
     check_tools
+    check_dns
     resolve_proxy_ips
     show_plan
 
@@ -1071,6 +1478,7 @@ main() {
 
     # 2. Endringer
     install_packages
+    dns_install_packages
     verify_php_modules
     create_user_dirs
     deploy_code
@@ -1083,8 +1491,10 @@ main() {
     setup_admin_password
     import_links
     download_oui
+    if [[ $DNS == yes ]]; then setup_dns; else remove_dns; fi
     save_conf
     verify
+    verify_dns
     summary
 }
 

@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Administreres av Link Portal install.sh – endringer overskrives
+# /usr/local/sbin/linkportal-dns-sync
+#
+# Kjøres av linkportal-dns-sync.path når admin-panelet endrer DNS (ingen cron).
+# Leser sonene fra PowerDNS-databasen, skriver listen over interne soner som
+# resolveren skal sende til den autoritative serveren, laster sonene på nytt og
+# tømmer cachen for dem, slik at endringer virker med en gang.
+set -euo pipefail
+
+DB=/var/lib/powerdns/linkportal.sqlite3
+OUT=/etc/powerdns/linkportal-forward-zones.conf
+SOCK=/run/linkportal-dns
+MARKER="Administreres av Link Portal install.sh"
+re='^([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?\.)*[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?$'
+
+[[ -r $DB ]] || exit 0
+mapfile -t zones < <(sqlite3 -readonly "$DB" "SELECT name FROM domains ORDER BY name;" 2>/dev/null || true)
+
+tmp=$(mktemp "$OUT.XXXXXX")
+{
+    echo "# $MARKER – interne soner som sendes til PowerDNS Authoritative"
+    for z in "${zones[@]}"; do
+        z=${z%.}
+        [[ $z =~ $re ]] && echo "$z=127.0.0.1:5300"
+    done
+} >"$tmp"
+chmod 644 "$tmp"
+changed=yes
+cmp -s "$tmp" "$OUT" 2>/dev/null && changed=no
+mv "$tmp" "$OUT"
+
+systemctl is-active --quiet linkportal-dns.service || exit 0
+rc() { rec_control --socket-dir="$SOCK" --config-name=linkportal "$@" >/dev/null 2>&1; }
+
+if [[ $changed == yes ]]; then
+    rc reload-zones || systemctl restart linkportal-dns.service
+fi
+# Tøm cachen for de interne sonene, så nye/endrede poster svarer med en gang
+for z in "${zones[@]}"; do
+    z=${z%.}
+    [[ $z =~ $re ]] && { rc wipe-cache "$z\$" || true; }
+done
+exit 0
