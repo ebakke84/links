@@ -1044,6 +1044,7 @@ summary() {
 # ============================================================
 readonly DNS_AUTH_CONF=/etc/powerdns/pdns-linkportal.conf
 readonly DNS_REC_CONF=/etc/powerdns/recursor-linkportal.conf
+readonly DNS_REC_YML=/etc/powerdns/recursor-linkportal.yml     # Recursor 5.x leser YAML (gammelt format er av som standard)
 readonly DNS_FWD_FILE=/etc/powerdns/linkportal-forward-zones.conf
 readonly DNS_DB=/var/lib/powerdns/linkportal.sqlite3
 readonly DNS_UNIT_REC=/etc/systemd/system/linkportal-dns.service
@@ -1112,7 +1113,7 @@ check_dns() {
     fi
     step "Intern DNS"
     local f ip addr proc bad="" other=""
-    for f in "$DNS_AUTH_CONF" "$DNS_REC_CONF" "$DNS_FWD_FILE" "$DNS_UNIT_REC" "$DNS_UNIT_AUTH" "$DNS_UNIT_SYNC" "$DNS_UNIT_PATH" "$DNS_SYNC_BIN"; do
+    for f in "$DNS_AUTH_CONF" "$DNS_REC_CONF" "$DNS_REC_YML" "$DNS_FWD_FILE" "$DNS_UNIT_REC" "$DNS_UNIT_AUTH" "$DNS_UNIT_SYNC" "$DNS_UNIT_PATH" "$DNS_SYNC_BIN"; do
         if [[ -e $f ]] && ! has_marker "$f"; then die "$f finnes og er ikke laget av dette skriptet"; fi
     done
     [[ -f $SRC_DIR/deploy/linkportal-dns-sync ]] || die "finner ikke deploy/linkportal-dns-sync"
@@ -1319,9 +1320,12 @@ EOF
     while read -r ip; do allow+=",$ip"; done < <(csv_items "$DNS_LISTEN")
     allow+=",127.0.0.0/8,::1"
     [[ -n $DNS_FORWARD ]] && fwd="forward-zones-recurse=.=$(csv_items "$DNS_FORWARD" | paste -sd ';')"
-    backup=""
-    [[ -f $DNS_REC_CONF ]] && { backup=$(mktemp); cp -a "$DNS_REC_CONF" "$backup"; }
-    write_file "$DNS_REC_CONF" root:pdns 640 <<EOF
+    # Oppsettet skrives i gammelt format og konverteres til YAML med Recursors eget
+    # verktøy (rec_control show-yaml) når versjonen er 5 eller nyere. Recursor 5.x
+    # nekter gammelt format uten --enable-old-settings, som fjernes i en senere versjon.
+    local oldstyle rec_major rec_file=$DNS_REC_CONF rec_flags="" yml
+    oldstyle=$(mktemp)
+    cat >"$oldstyle" <<EOF
 # $MARKER
 # Intern DNS for Link Portal – resolver for VPN/LAN.
 local-address=$(csv_items "$DNS_LISTEN" | paste -sd ',')
@@ -1334,6 +1338,26 @@ $fwd
 dnssec=process-no-validate
 max-negative-ttl=60
 EOF
+    rec_major=$("$rec_bin" --version 2>&1 | grep -oE 'Recursor [0-9]+' | grep -oE '[0-9]+' | head -1 || true)
+    if (( ${rec_major:-4} >= 5 )); then
+        if yml=$(rec_control show-yaml "$oldstyle" 2>/dev/null) && grep -q 'incoming:' <<<"$yml"; then
+            rec_file=$DNS_REC_YML
+            { echo "# $MARKER"; echo "# Intern DNS for Link Portal – resolver for VPN/LAN (konvertert med rec_control show-yaml)"; echo "$yml"; } >"$oldstyle"
+        else
+            rec_flags=" --enable-old-settings"
+            warn "kunne ikke konvertere oppsettet til YAML – starter Recursor $rec_major med --enable-old-settings"
+        fi
+    fi
+
+    # Ta vare på forrige oppsett, skriv det nye og fjern det andre formatet (bare ett skal være aktivt)
+    local bdir f
+    bdir=$(mktemp -d)
+    for f in "$DNS_REC_CONF" "$DNS_REC_YML"; do [[ -f $f ]] && cp -a "$f" "$bdir/"; done
+    write_file "$rec_file" root:pdns 640 <"$oldstyle"
+    rm -f "$oldstyle"
+    for f in "$DNS_REC_CONF" "$DNS_REC_YML"; do
+        [[ $f != "$rec_file" ]] && has_marker "$f" && rm -f "$f"
+    done
     write_file "$DNS_UNIT_REC" root:root 644 <<EOF
 # $MARKER
 [Unit]
@@ -1342,7 +1366,7 @@ Wants=network-online.target
 After=network-online.target linkportal-dns-auth.service
 
 [Service]
-ExecStart=$rec_bin --daemon=no --write-pid=no --disable-syslog --log-timestamp=no --config-dir=/etc/powerdns --config-name=linkportal --socket-dir=/run/linkportal-dns
+ExecStart=$rec_bin --daemon=no --write-pid=no --disable-syslog --log-timestamp=no --config-dir=/etc/powerdns --config-name=linkportal --socket-dir=/run/linkportal-dns$rec_flags
 User=pdns
 Group=pdns
 RuntimeDirectory=linkportal-dns
@@ -1359,7 +1383,17 @@ WantedBy=multi-user.target
 EOF
     systemctl daemon-reload
     systemctl enable --quiet linkportal-dns.service
-    dns_restart_or_rollback linkportal-dns.service "$DNS_REC_CONF" "$backup"
+    systemctl restart linkportal-dns.service || true
+    for i in {1..20}; do systemctl is-active --quiet linkportal-dns.service && break; sleep 0.25; done
+    sleep 1
+    if ! systemctl is-active --quiet linkportal-dns.service; then
+        journalctl -u linkportal-dns.service -n 15 --no-pager 2>/dev/null | sed 's/^/    /' || true
+        rm -f "$DNS_REC_CONF" "$DNS_REC_YML"
+        cp -a "$bdir"/. /etc/powerdns/ 2>/dev/null || true
+        rm -rf "$bdir"
+        die "linkportal-dns startet ikke med nytt oppsett – forrige oppsett er lagt tilbake"
+    fi
+    rm -rf "$bdir"
     systemctl enable --quiet --now linkportal-dns-sync.path
     ok "PowerDNS Recursor kjører på $DNS_LISTEN:53"
 
@@ -1386,7 +1420,7 @@ remove_dns() { # brukes når DNS slås av, og ved avinstallering
     step "Fjerner intern DNS"
     systemctl disable --now --quiet linkportal-dns-sync.path linkportal-dns.service linkportal-dns-auth.service 2>/dev/null || true
     local f
-    for f in "$DNS_UNIT_PATH" "$DNS_UNIT_SYNC" "$DNS_UNIT_REC" "$DNS_UNIT_AUTH" "$DNS_SYNC_BIN" "$DNS_REC_CONF" "$DNS_AUTH_CONF" "$DNS_FWD_FILE"; do
+    for f in "$DNS_UNIT_PATH" "$DNS_UNIT_SYNC" "$DNS_UNIT_REC" "$DNS_UNIT_AUTH" "$DNS_SYNC_BIN" "$DNS_REC_CONF" "$DNS_REC_YML" "$DNS_AUTH_CONF" "$DNS_FWD_FILE"; do
         has_marker "$f" && rm -f "$f"
     done
     rm -f "$DNS_APP_CONF" "$DNS_TRIGGER"
