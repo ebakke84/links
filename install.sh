@@ -1046,6 +1046,7 @@ readonly DNS_AUTH_CONF=/etc/powerdns/pdns-linkportal.conf
 readonly DNS_REC_CONF=/etc/powerdns/recursor-linkportal.conf
 readonly DNS_REC_YML=/etc/powerdns/recursor-linkportal.yml     # Recursor 5.x leser YAML (gammelt format er av som standard)
 readonly DNS_FWD_FILE=/etc/powerdns/linkportal-forward-zones.conf
+readonly DNS_FWD_YML=/etc/powerdns/linkportal-forward-zones.yml   # samme liste i YAML (Recursor 5.x)
 readonly DNS_DB=/var/lib/powerdns/linkportal.sqlite3
 readonly DNS_UNIT_REC=/etc/systemd/system/linkportal-dns.service
 readonly DNS_UNIT_AUTH=/etc/systemd/system/linkportal-dns-auth.service
@@ -1113,7 +1114,7 @@ check_dns() {
     fi
     step "Intern DNS"
     local f ip addr proc bad="" other=""
-    for f in "$DNS_AUTH_CONF" "$DNS_REC_CONF" "$DNS_REC_YML" "$DNS_FWD_FILE" "$DNS_UNIT_REC" "$DNS_UNIT_AUTH" "$DNS_UNIT_SYNC" "$DNS_UNIT_PATH" "$DNS_SYNC_BIN"; do
+    for f in "$DNS_AUTH_CONF" "$DNS_REC_CONF" "$DNS_REC_YML" "$DNS_FWD_FILE" "$DNS_FWD_YML" "$DNS_UNIT_REC" "$DNS_UNIT_AUTH" "$DNS_UNIT_SYNC" "$DNS_UNIT_PATH" "$DNS_SYNC_BIN"; do
         if [[ -e $f ]] && ! has_marker "$f"; then die "$f finnes og er ikke laget av dette skriptet"; fi
     done
     [[ -f $SRC_DIR/deploy/linkportal-dns-sync ]] || die "finner ikke deploy/linkportal-dns-sync"
@@ -1340,7 +1341,10 @@ max-negative-ttl=60
 EOF
     rec_major=$("$rec_bin" --version 2>&1 | grep -oE 'Recursor [0-9]+' | grep -oE '[0-9]+' | head -1 || true)
     if (( ${rec_major:-4} >= 5 )); then
-        if yml=$(rec_control show-yaml "$oldstyle" 2>/dev/null) && grep -q 'incoming:' <<<"$yml"; then
+        # show-yaml legger også ved en konvertert sonefil nederst – den delen kuttes,
+        # og oppsettet peker på YAML-versjonen av sonelista som linkportal-dns-sync skriver
+        if yml=$(rec_control show-yaml "$oldstyle" 2>/dev/null) && grep -q 'incoming:' <<<"$yml" && grep -q 'Validation result: OK' <<<"$yml"; then
+            yml=$(awk '/^# Converted .*forward_zones_file/ {exit} {print}' <<<"$yml" | sed "s#$DNS_FWD_FILE#$DNS_FWD_YML#")
             rec_file=$DNS_REC_YML
             { echo "# $MARKER"; echo "# Intern DNS for Link Portal – resolver for VPN/LAN (konvertert med rec_control show-yaml)"; echo "$yml"; } >"$oldstyle"
         else
@@ -1420,7 +1424,7 @@ remove_dns() { # brukes når DNS slås av, og ved avinstallering
     step "Fjerner intern DNS"
     systemctl disable --now --quiet linkportal-dns-sync.path linkportal-dns.service linkportal-dns-auth.service 2>/dev/null || true
     local f
-    for f in "$DNS_UNIT_PATH" "$DNS_UNIT_SYNC" "$DNS_UNIT_REC" "$DNS_UNIT_AUTH" "$DNS_SYNC_BIN" "$DNS_REC_CONF" "$DNS_REC_YML" "$DNS_AUTH_CONF" "$DNS_FWD_FILE"; do
+    for f in "$DNS_UNIT_PATH" "$DNS_UNIT_SYNC" "$DNS_UNIT_REC" "$DNS_UNIT_AUTH" "$DNS_SYNC_BIN" "$DNS_REC_CONF" "$DNS_REC_YML" "$DNS_AUTH_CONF" "$DNS_FWD_FILE" "$DNS_FWD_YML"; do
         has_marker "$f" && rm -f "$f"
     done
     rm -f "$DNS_APP_CONF" "$DNS_TRIGGER"
