@@ -9,7 +9,8 @@
 set -euo pipefail
 
 DB=/var/lib/powerdns/linkportal.sqlite3
-OUT=/etc/powerdns/linkportal-forward-zones.conf
+OUT=/etc/powerdns/linkportal-forward-zones.conf     # gammelt format (Recursor 4.x)
+OUT_YML=/etc/powerdns/linkportal-forward-zones.yml  # YAML (Recursor 5.x)
 SOCK=/run/linkportal-dns
 MARKER="Administreres av Link Portal install.sh"
 re='^([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?\.)*[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?$'
@@ -17,18 +18,28 @@ re='^([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?\.)*[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9]
 [[ -r $DB ]] || exit 0
 mapfile -t zones < <(sqlite3 -readonly "$DB" "SELECT name FROM domains ORDER BY name;" 2>/dev/null || true)
 
-tmp=$(mktemp "$OUT.XXXXXX")
+valid=()
+for z in "${zones[@]}"; do z=${z%.}; [[ $z =~ $re ]] && valid+=("$z"); done
+
+# Skriv fila hvis innholdet er endret; returnerer 0 hvis den ble endret
+put() { # FIL < innhold
+    local tmp; tmp=$(mktemp "$1.XXXXXX"); cat >"$tmp"; chmod 644 "$tmp"
+    if cmp -s "$tmp" "$1" 2>/dev/null; then rm -f "$tmp"; return 1; fi
+    mv "$tmp" "$1"; return 0
+}
+changed=no
 {
     echo "# $MARKER – interne soner som sendes til PowerDNS Authoritative"
-    for z in "${zones[@]}"; do
-        z=${z%.}
-        [[ $z =~ $re ]] && echo "$z=127.0.0.1:5300"
-    done
-} >"$tmp"
-chmod 644 "$tmp"
-changed=yes
-cmp -s "$tmp" "$OUT" 2>/dev/null && changed=no
-mv "$tmp" "$OUT"
+    for z in "${valid[@]}"; do echo "$z=127.0.0.1:5300"; done
+} | put "$OUT" && changed=yes
+{
+    echo "# $MARKER – interne soner som sendes til PowerDNS Authoritative"
+    if (( ${#valid[@]} )); then
+        for z in "${valid[@]}"; do printf -- '- zone: %s\n  forwarders:\n  - 127.0.0.1:5300\n' "$z"; done
+    else
+        echo "[]"
+    fi
+} | put "$OUT_YML" && changed=yes
 
 systemctl is-active --quiet linkportal-dns.service || exit 0
 rc() { rec_control --socket-dir="$SOCK" --config-name=linkportal "$@" >/dev/null 2>&1; }
@@ -37,8 +48,5 @@ if [[ $changed == yes ]]; then
     rc reload-zones || systemctl restart linkportal-dns.service
 fi
 # Tøm cachen for de interne sonene, så nye/endrede poster svarer med en gang
-for z in "${zones[@]}"; do
-    z=${z%.}
-    [[ $z =~ $re ]] && { rc wipe-cache "$z\$" || true; }
-done
+for z in "${valid[@]}"; do rc wipe-cache "$z\$" || true; done
 exit 0
