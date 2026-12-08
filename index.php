@@ -136,6 +136,7 @@ page_head(t('nav.links'), $nav, $right);
       <button type="submit" class="primary"><?= h(t('btn.scan')) ?></button>
       <button type="button" data-preset="web">Web</button>
       <button type="button" data-preset="ad">AD</button>
+      <button type="button" id="scan-stop" class="danger" hidden>Stopp</button>
     </form>
     <div id="scan-out" class="out"></div>
   </div>

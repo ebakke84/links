@@ -461,7 +461,7 @@ configure() {
     fi
     if interactive; then
         while [[ -z ${SET[DOMAIN]+x} ]]; do
-            ask DOMAIN "Domene (f.eks. spec.firma.no)" "$DOMAIN"
+            ask DOMAIN "Domene (f.eks. portal.firma.no)" "$DOMAIN"
             valid_domain "$DOMAIN" && break; echo "    Ugyldig domene."
         done
 
@@ -731,7 +731,7 @@ app_server_body() {
     fi
     echo "    root $APP_DIR;"
     echo "    server_tokens off;"
-    echo "    client_max_body_size 64k;"
+    echo "    client_max_body_size 2m;   # hele lenkelisten sendes ved lagring/import (samme grense som api.php)"
     echo
     [[ $TLS != none ]] && echo '    add_header Strict-Transport-Security "max-age=31536000" always;'
     echo '    add_header X-Content-Type-Options "nosniff" always;'
@@ -1169,7 +1169,8 @@ dns_install_packages() {
     # Hindre at pakkene starter pdns/pdns-recursor med standardoppsett (kunne tatt port 53)
     local prc=/usr/sbin/policy-rc.d created=no
     if [[ ! -e $prc ]]; then printf '#!/bin/sh\n# midlertidig fra Link Portal install.sh\nexit 101\n' >"$prc"; chmod 755 "$prc"; created=yes; fi
-    if ! apt-get install -y -qq --no-upgrade --no-install-recommends "${DNS_PKGS[@]}" >/dev/null; then
+    # apt-get update kjøres ikke av install_packages når resten allerede er installert (f.eks. --dns senere)
+    if ! apt-get update -qq || ! apt-get install -y -qq --no-upgrade --no-install-recommends "${DNS_PKGS[@]}" >/dev/null; then
         [[ $created == yes ]] && rm -f "$prc"
         die "installasjon av ${DNS_PKGS[*]} feilet"
     fi
@@ -1395,6 +1396,13 @@ EOF
         rm -f "$DNS_REC_CONF" "$DNS_REC_YML"
         cp -a "$bdir"/. /etc/powerdns/ 2>/dev/null || true
         rm -rf "$bdir"
+        # Start igjen med forrige oppsett (eller stopp, hvis det er første installasjon)
+        if [[ -f $DNS_REC_CONF || -f $DNS_REC_YML ]]; then
+            systemctl reset-failed linkportal-dns.service 2>/dev/null || true
+            systemctl restart linkportal-dns.service 2>/dev/null || true
+        else
+            systemctl stop linkportal-dns.service 2>/dev/null || true
+        fi
         die "linkportal-dns startet ikke med nytt oppsett – forrige oppsett er lagt tilbake"
     fi
     rm -rf "$bdir"

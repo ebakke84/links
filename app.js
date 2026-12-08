@@ -48,6 +48,7 @@ function portal(CFG) {
     let data;
     try { data = await res.json(); } catch { throw new Error(`HTTP ${res.status}`); }
     if (!res.ok && data && !data.error) data.error = `HTTP ${res.status}`;
+    if (res.status === 409 && data) data.conflict = true;
     return data;
   }
 
@@ -67,7 +68,7 @@ function portal(CFG) {
     btn.classList.add(ok ? 'ok-t' : 'err-t');
     setTimeout(() => { btn.innerHTML = orig; btn.classList.remove('ok-t', 'err-t'); }, 1400);
   }
-  const busy = (form, on) => form?.querySelectorAll('button').forEach((b) => { b.disabled = on; });
+  const busy = (form, on) => form?.querySelectorAll('button:not(#scan-stop)').forEach((b) => { b.disabled = on; });
   const errBox = (msg) => `<div class="flash err">${esc(msg)}</div>`;
 
   function parseIp(ip) {
@@ -141,7 +142,7 @@ function portal(CFG) {
   // -------------------------------------------------------------
   //  Lenker
   // -------------------------------------------------------------
-  let links = [], loaded = false;
+  let links = [], loaded = false, rev = '';
   const statusCache = {};
   const pingHistory = {};
   let gridQueue = [], monQueue = [];
@@ -159,6 +160,7 @@ function portal(CFG) {
       const d = await api({ a: 'links' });
       if (d.error) throw new Error(d.error);
       links = Array.isArray(d.links) ? d.links : [];
+      rev = d.rev || '';
       loaded = true;
     } catch (e) {
       $('groups').innerHTML = errBox('Kunne ikke laste lenker: ' + e.message);
@@ -168,9 +170,11 @@ function portal(CFG) {
   }
   async function saveLinks(next) {
     try {
-      const d = await api({ a: 'links' }, { method: 'POST', body: JSON.stringify({ links: next }) });
+      const d = await api({ a: 'links' }, { method: 'POST', body: JSON.stringify({ links: next, rev }) });
+      if (d.conflict) { alert(d.error); await loadLinks(); return false; }
       if (d.error) throw new Error(d.error);
       links = d.links;
+      rev = d.rev || '';
       render();
       return true;
     } catch (e) {
@@ -293,8 +297,12 @@ function portal(CFG) {
   async function checkOne(task) {
     const hist = (pingHistory[task.id] ||= []);
     let up = false, latency = 0, err = false;
-    try { const d = await api({ a: 'status', target: task.url }); up = !!d.up; latency = d.latency || 0; } catch { err = true; }
-    statusCache[task.id] = { up, latency, err, ts: Date.now() };
+    let via = '', port = 0, hostUp = false;
+    try {
+      const d = await api({ a: 'status', target: task.url });
+      up = !!d.up; latency = d.latency || 0; via = d.via || ''; port = d.port || 0; hostUp = !!d.host_up;
+    } catch { err = true; }
+    statusCache[task.id] = { up, latency, err, via, port, hostUp, ts: Date.now() };
     hist.push(up ? latency || 0.1 : 0);
     if (hist.length > 30) hist.shift();
     paintDot(task.id); paintMonRow(task.id);
@@ -304,12 +312,21 @@ function portal(CFG) {
     if (!el) return;
     const s = statusCache[id];
     el.className = 'dot' + (s ? (s.up ? ' up' : ' down') : '');
-    el.title = s ? `${s.up ? 'Oppe' : s.err ? 'Feil' : 'Nede'}${s.up ? ' · ' + s.latency + ' ms' : ''} · ${new Date(s.ts).toLocaleTimeString('no')}` : '…';
+    el.title = s ? `${statusText(s)} · ${new Date(s.ts).toLocaleTimeString('no')}` : '…';
+  }
+  function statusText(s) {
+    if (s.err) return 'Feil ved sjekk';
+    if (s.up) return `Oppe · ${s.latency} ms${s.via === 'ping' ? ' (ping)' : s.port ? ` (port ${s.port})` : ''}`;
+    return s.hostUp ? `Tjenesten svarer ikke${s.port ? ` på port ${s.port}` : ''} – verten svarer på ping` : 'Nede';
   }
   function paintMonRow(id) {
     const s = statusCache[id];
     const b = $('st-' + id), lat = $('lat-' + id);
-    if (s && b) { b.textContent = s.err ? 'FEIL' : s.up ? 'OPPE' : 'NEDE'; b.className = 'badge ' + (s.up ? 'up' : 'down'); }
+    if (s && b) {
+      b.textContent = s.err ? 'FEIL' : s.up ? 'OPPE' : s.hostUp ? 'TJENESTE NEDE' : 'NEDE';
+      b.className = 'badge ' + (s.up ? 'up' : s.hostUp ? 'warn' : 'down');
+      b.title = statusText(s);
+    }
     if (s && lat) lat.textContent = s.up ? s.latency + ' ms' : '–';
     drawSpark($('sp-' + id), pingHistory[id] || [], s ? s.up : true);
   }
@@ -327,7 +344,8 @@ function portal(CFG) {
 
   function renderMonitor() {
     if (!loaded) return;
-    const rows = filteredLinks()
+    // Monitor viser alltid alle lenker med IP – søkefeltet hører til Lenker-fanen og er skjult her
+    const rows = links
       .map((l) => ({ ...l, ip: (String(l.url ?? '').match(ipRe) || [])[0] }))
       .filter((l) => l.ip && parseIp(l.ip) !== null)
       .sort((a, b) => parseIp(a.ip) - parseIp(b.ip));
@@ -637,14 +655,16 @@ function portal(CFG) {
       ports = parsePorts($('scan-ports').value || '22,80,443');
       if (!ports.length) throw new Error('Ugyldige porter');
     } catch (e) { out.innerHTML = errBox(e.message); return; }
-    if (targets.length * ports.length > 5000 && !confirm(`${(targets.length * ports.length).toLocaleString('no')} tilkoblinger kan ta flere minutter. Fortsette?`)) return;
+    if (targets.length * ports.length > 20000 && !confirm(`${(targets.length * ports.length).toLocaleString('no')} tilkoblinger kan ta flere minutter. Fortsette?`)) return;
     const showClosed = ports.length <= 30;
     out.innerHTML = targets.map((t, i) => `<div class="scan-target"><h3>${esc(t)} <span class="sc" id="sc-${i}">…</span></h3><div class="chips" id="sr-${i}"></div></div>`).join('');
     const tasks = [];
-    targets.forEach((t, i) => { for (let k = 0; k < ports.length; k += 20) tasks.push({ t, i, ports: ports.slice(k, k + 20) }); });
+    targets.forEach((t, i) => { for (let k = 0; k < ports.length; k += 50) tasks.push({ t, i, ports: ports.slice(k, k + 50) }); });
+    scanStopped = false;
+    $('scan-stop').hidden = false;
     const open = targets.map(() => 0), done = targets.map(() => 0);
     await Promise.all(Array.from({ length: Math.min(6, tasks.length) }, async () => {
-      while (tasks.length) {
+      while (tasks.length && !scanStopped) {
         const task = tasks.shift();
         const box = $('sr-' + task.i);
         try {
@@ -661,7 +681,11 @@ function portal(CFG) {
         $('sc-' + task.i).textContent = `${open[task.i]} åpne av ${done[task.i]}/${ports.length}`;
       }
     }));
+    $('scan-stop').hidden = true;
+    if (scanStopped) out.insertAdjacentHTML('afterbegin', '<p class="small warn-t">Skanningen ble stoppet.</p>');
   });
+  let scanStopped = false;
+  $('scan-stop').addEventListener('click', () => { scanStopped = true; });
 
   // Ping
   onSubmit('ping-form', async () => {
@@ -767,7 +791,8 @@ function portal(CFG) {
     await Promise.all(Array.from({ length: Math.min(4, q.length) }, async () => {
       while (q.length) {
         const it = q.shift();
-        const target = it.port === '443' || it.host.includes(':') ? it.host : `${it.host}:${it.port}`;
+        const v6 = it.host.includes(':');
+        const target = it.port === '443' ? it.host : v6 ? `[${it.host}]:${it.port}` : `${it.host}:${it.port}`;
         try { it.r = await api({ a: 'tools', action: 'ssl', target }); } catch (err) { it.r = { error: err.message }; }
         renderSsl();
       }

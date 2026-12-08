@@ -39,12 +39,34 @@ function read_json(string $name, $default = []) {
     return is_array($d) ? $d : $default;
 }
 
+/** Kjør $fn med eksklusiv lås på datamappen. Kan nøstes (låsen tas bare én gang per prosess). */
+function with_lock(callable $fn) {
+    static $depth = 0, $lock = null;
+    if ($depth === 0) { $lock = @fopen(data_file('.lock'), 'c'); if ($lock) flock($lock, LOCK_EX); }
+    $depth++;
+    try { return $fn(); }
+    finally { if (--$depth === 0 && $lock) { flock($lock, LOCK_UN); fclose($lock); $lock = null; } }
+}
+
+/** Les–endre–skriv under én lås, så to samtidige endringer ikke overskriver hverandre */
+function update_json(string $name, callable $fn, bool $backup = false): array {
+    return with_lock(function () use ($name, $fn, $backup) {
+        $data = $fn(read_json($name, []));
+        write_json($name, $data, $backup);
+        return $data;
+    });
+}
+
+/** Versjon av en datafil (brukes til å oppdage at lenkene er endret i en annen fane) */
+function json_rev(string $name): string {
+    $f = data_file($name);
+    return is_file($f) ? substr(sha1((string)@file_get_contents($f)), 0, 16) : '';
+}
+
 /** Skriver atomisk (tmp + rename) under lås. Med $backup tas en kopi av forrige versjon først. */
 function write_json(string $name, array $data, bool $backup = false): void {
-    $file = data_file($name);
-    $lock = @fopen(data_file('.lock'), 'c');
-    if ($lock) flock($lock, LOCK_EX);
-    try {
+    with_lock(function () use ($name, $data, $backup) {
+        $file = data_file($name);
         if ($backup && is_file($file) && filesize($file) > 0) {
             $dir = data_file('backups');
             if (is_dir($dir) || @mkdir($dir, 0750)) {
@@ -62,9 +84,8 @@ function write_json(string $name, array $data, bool $backup = false): void {
             throw new RuntimeException('Kunne ikke skrive ' . $name . ' – sjekk rettighetene til ' . data_dir());
         }
         @chmod($file, 0640);
-    } finally {
-        if ($lock) { flock($lock, LOCK_UN); fclose($lock); }
-    }
+    });
+    if ($name === 'settings.json') settings(true);
 }
 
 /** Backup-filer for en datafil, nyeste først */
@@ -98,7 +119,7 @@ function str_cut(string $s, int $max): string {
 function clean_link(array $l): ?array {
     $s = fn($k, $max) => str_cut(trim(is_scalar($l[$k] ?? null) ? (string)$l[$k] : ''), $max);
     $out = [
-        'id'       => $s('id', 40) ?: (string)(int)(microtime(true) * 1000),
+        'id'       => $s('id', 40) ?: bin2hex(random_bytes(6)),   // unik også når mange lenker importeres samtidig
         'client'   => $s('client', 120),
         'title'    => $s('title', 200),
         'url'      => $s('url', 2000),
@@ -111,15 +132,14 @@ function clean_link(array $l): ?array {
 //  Innstillinger og tekster
 // ---------------------------------------------------------------------
 
-function settings(): array {
+function settings(bool $reload = false): array {
     static $s = null;
-    if ($s === null) $s = read_json('settings.json', []);
+    if ($s === null || $reload) $s = read_json('settings.json', []);
     return $s;
 }
 function setting(string $k, $default = null) { return settings()[$k] ?? $default; }
 function save_settings(array $changes): void {
-    $s = array_merge(read_json('settings.json', []), $changes);
-    write_json('settings.json', $s);
+    update_json('settings.json', fn($s) => array_merge($s, $changes));
 }
 
 /** Alle tekster som kan endres i admin, gruppert. Nøkkel => standardtekst. */
@@ -249,10 +269,12 @@ function login_blocked(): bool {
     $ip = client_ip();
     return count(array_filter(login_attempts(), fn($a) => ($a['ip'] ?? '') === $ip)) >= LOGIN_MAX_FAILS;
 }
-function login_failed(): void { $a = login_attempts(); $a[] = ['ip' => client_ip(), 'ts' => time()]; write_json('login_attempts.json', $a); }
+function login_failed(): void {
+    with_lock(function () { $a = login_attempts(); $a[] = ['ip' => client_ip(), 'ts' => time()]; write_json('login_attempts.json', $a); });
+}
 function login_reset(): void {
     $ip = client_ip();
-    write_json('login_attempts.json', array_values(array_filter(login_attempts(), fn($a) => ($a['ip'] ?? '') !== $ip)));
+    with_lock(fn() => write_json('login_attempts.json', array_values(array_filter(login_attempts(), fn($a) => ($a['ip'] ?? '') !== $ip))));
 }
 
 function redirect(string $url): never { header('Location: ' . $url); exit; }
@@ -287,6 +309,9 @@ function icon_sprite(): string {
     }
     return $out . '</svg>';
 }
+/** Versjonsnummer for statiske filer, så nettleseren henter nye filer etter oppdatering */
+function asset_v(string $file): string { return (string)(@filemtime(__DIR__ . '/' . $file) ?: 0); }
+
 function icon(string $name): string { return '<svg class="i" aria-hidden="true"><use href="#i-' . h($name) . '"/></svg>'; }
 
 function page_head(string $title, string $nav = '', string $right = ''): void {
@@ -299,8 +324,8 @@ function page_head(string $title, string $nav = '', string $right = ''): void {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title><?= h($title) ?> – <?= h($site) ?></title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="style.css">
-<script src="theme.js"></script>
+<link rel="stylesheet" href="style.css?v=<?= asset_v('style.css') ?>">
+<script src="theme.js?v=<?= asset_v('theme.js') ?>"></script>
 </head>
 <body>
 <?= icon_sprite() ?>
@@ -317,9 +342,9 @@ function page_head(string $title, string $nav = '', string $right = ''): void {
 
 function page_foot(array $scripts = []): void { ?>
 </main>
-<?php foreach ($scripts as $s): ?><script src="<?= h($s) ?>"></script>
+<?php foreach ($scripts as $s): ?><script src="<?= h($s) ?>?v=<?= asset_v($s) ?>"></script>
 <?php endforeach; ?>
-<script src="app.js"></script>
+<script src="app.js?v=<?= asset_v('app.js') ?>"></script>
 </body>
 </html>
 <?php }
