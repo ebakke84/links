@@ -36,11 +36,13 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 
 | Fane | Innhold |
 |---|---|
-| **Lenker** | Lenker gruppert per kunde/site, med søk og kategori. Grønn/rød statusprikk per lenke (hvert 30. sekund, kan slås av med puls-knappen). |
-| **Monitor** | Alle lenker med IP-adresse i én tabell, med status og svartidsgraf (hvert 5. sekund). |
+| **Lenker** | Lenker gruppert per kunde/site, med søk og kategori. Grønn/rød statusprikk per lenke (hvert 30. sekund, kan slås av med puls-knappen). Lenker med tjeneste (`https://`, `ssh://`, `rdp://`, egen port) sjekkes på tjenesteporten, mens rene IP-adresser pinges. |
+| **Monitor** | Alle lenker med IP-adresse i én tabell, med status og svartidsgraf (hvert 5. sekund). «TJENESTE NEDE» betyr at verten svarer på ping, men ikke tjenesten. |
 | **Kalkulatorer** | VLSM · IP-oppslag og summering av nett · maske/wildcard/ACL (Cisco og FortiGate) · MAC-formatering og produsent · passord/PSK |
 | **Verktøy** | Portskanner (CIDR og område) · ping med tap og jitter · DNS · e-postsjekk (MX, SPF med telling av oppslag, DMARC, DKIM) · SSL for én vert · SSL-oversikt over alle https-lenker |
 | **Diff** | Config-diff side om side med markering av endrede ord. Kan ignorere FortiOS-støy (header, `set uuid`, `ENC`-hemmeligheter) og kopiere som unified diff. |
+
+Lagring er beskyttet mot samtidige endringer: har lista blitt endret i en annen fane eller av en annen bruker, avvises lagringen. Lista lastes da på nytt, og ingenting overskrives.
 
 Kalkulatorene og verktøyene har hver sin undermeny, slik at bare ett verktøy vises om gangen. Valgt fane står i adressen (f.eks. `#tools/ping`), så den beholdes når du laster siden på nytt.
 

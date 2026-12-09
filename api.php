@@ -87,7 +87,7 @@ $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 //  Lenker
 // ---------------------------------------------------------------------
 if ($api === 'links') {
-    if ($method === 'GET') out(['links' => load_links()]);
+    if ($method === 'GET') out(['links' => load_links(), 'rev' => json_rev('links.json')]);
     if ($method !== 'POST') fail(405, 'Bare GET og POST');
 
     $raw = (string)file_get_contents('php://input');
@@ -100,12 +100,19 @@ if ($api === 'links') {
     foreach ($in['links'] as $l) {
         if (is_array($l) && ($c = clean_link($l))) $links[] = $c;
     }
+    // Konfliktsjekk: er lista endret (i en annen fane/av en annen) siden den ble lastet, avvises lagringen
     try {
-        write_json('links.json', ['links' => $links], true);
+        $rev = with_lock(function () use ($in, $links) {
+            if (isset($in['rev']) && is_string($in['rev']) && $in['rev'] !== json_rev('links.json')) {
+                fail(409, 'Lenkene er endret et annet sted siden siden ble lastet. Lista er oppdatert – gjør endringen på nytt.');
+            }
+            write_json('links.json', ['links' => $links], true);
+            return json_rev('links.json');
+        });
     } catch (RuntimeException $e) {
         fail(500, $e->getMessage());
     }
-    out(['status' => 'ok', 'links' => $links]);
+    out(['status' => 'ok', 'links' => $links, 'rev' => $rev]);
 }
 
 // ---------------------------------------------------------------------
@@ -124,16 +131,45 @@ if ($api === 'tools') {
         if (!$ports) fail(400, 'Mangler porter');
         if (count($ports) > MAX_PORTS_PER_REQUEST) fail(400, 'Maks ' . MAX_PORTS_PER_REQUEST . ' porter per kall');
 
-        set_time_limit(60);
-        $host = sockHost($target);
-        $results = [];
-        foreach ($ports as $port) {
-            $start = microtime(true);
-            $fp = @fsockopen("tcp://$host", $port, $errno, $errstr, 0.5);
-            $ms = round((microtime(true) - $start) * 1000);
-            if ($fp) { $results[$port] = ['status' => 'open', 'ms' => $ms]; fclose($fp); }
-            else       $results[$port] = ['status' => 'closed'];
+        // Alle portene kobles opp samtidig (ikke-blokkerende), og svarene samles med
+        // stream_select – en hel batch er ferdig på maks ~1 s i stedet for 0,5 s per port.
+        set_time_limit(30);
+        // Slå opp vertsnavn én gang før port-løkken (ellers blokkerer DNS per port).
+        $resolved = $target;
+        if (filter_var($target, FILTER_VALIDATE_IP) === false) {
+            $ip = gethostbyname($target);
+            if ($ip !== $target) {
+                $resolved = $ip;
+            } else {
+                $aaaa = @dns_get_record($target, DNS_AAAA);
+                if ($aaaa && !empty($aaaa[0]['ipv6'])) $resolved = $aaaa[0]['ipv6'];
+                else fail(502, "Kunne ikke slå opp «{$target}»");
+            }
         }
+        $host = sockHost($resolved);
+        $results = []; $socks = [];
+        $start = microtime(true);
+        foreach ($ports as $port) {
+            $s = @stream_socket_client("tcp://$host:$port", $errno, $errstr, 0, STREAM_CLIENT_CONNECT | STREAM_CLIENT_ASYNC_CONNECT);
+            if ($s) { stream_set_blocking($s, false); $socks[$port] = $s; }
+            else    $results[$port] = ['status' => 'closed'];
+        }
+        $deadline = $start + 1.0;
+        while ($socks && ($left = $deadline - microtime(true)) > 0) {
+            $r = null; $w = array_values($socks); $e = null;
+            if (!@stream_select($r, $w, $e, 0, (int)($left * 1000000))) break;
+            foreach ($w as $s) {
+                $port = array_search($s, $socks, true);
+                // Skrivbar betyr ferdig: tilkoblet hvis motparten har et navn, ellers avvist
+                $results[$port] = @stream_socket_get_name($s, true) !== false
+                    ? ['status' => 'open', 'ms' => (int)round((microtime(true) - $start) * 1000)]
+                    : ['status' => 'closed'];
+                fclose($s);
+                unset($socks[$port]);
+            }
+        }
+        foreach ($socks as $port => $s) { fclose($s); $results[$port] = ['status' => 'closed']; }
+        ksort($results);
         out($results);
     }
 
@@ -148,21 +184,25 @@ if ($api === 'tools') {
         if (!in_array($type, $types, true))         fail(400, 'Ugyldig posttype');
         if ($server !== '' && !validHost($server))  fail(400, 'Ugyldig DNS-server');
 
-        $cmd = 'nslookup -type=' . $type . ' ' . escapeshellarg($domain)
+        if (!function_exists('exec')) fail(500, 'exec() er slått av på serveren');
+        $cmd = 'nslookup -timeout=3 -type=' . $type . ' ' . escapeshellarg($domain)
              . ($server !== '' ? ' ' . escapeshellarg($server) : '') . ' 2>&1';
         exec($cmd, $out);
-        echo json_encode(['output' => implode("\n", $out)]);
-        exit;
+        out(['output' => implode("\n", $out)]);
     }
 
     // SSL-sertifikat (host eller host:port)
     if ($action === 'ssl') {
         $target = trim($_GET['target'] ?? '');
         $port   = 443;
-        if (preg_match('/^(.+):(\d{1,5})$/', $target, $m) && strpos($m[1], ':') === false) {
+        if (preg_match('/^\[([^\]]+)\]:(\d{1,5})$/', $target, $m)) {          // [IPv6]:port
+            $target = $m[1];
+            $port   = (int)$m[2];
+        } elseif (preg_match('/^(.+):(\d{1,5})$/', $target, $m) && strpos($m[1], ':') === false) {
             $target = $m[1];
             $port   = (int)$m[2];
         }
+        $target = trim($target, '[]');
         if (!validHost($target) || $port < 1 || $port > 65535) fail(400, 'Ugyldig mål');
 
         $context = stream_context_create(['ssl' => [
@@ -355,7 +395,7 @@ if ($api === 'tools') {
             $hex = strtoupper(preg_replace('/[^0-9a-f]/i', '', $mac));
             if (strlen($hex) >= 6) $want[substr($hex, 0, 6)] = true;
         }
-        if (!is_file($file)) { echo json_encode(['available' => false, 'vendors' => (object)[]]); exit; }
+        if (!is_file($file)) out(['available' => false, 'vendors' => (object)[]]);
 
         $found = [];
         if ($want && ($fh = @fopen($file, 'r'))) {
@@ -368,8 +408,7 @@ if ($api === 'tools') {
             }
             fclose($fh);
         }
-        echo json_encode(['available' => true, 'vendors' => (object)$found]);
-        exit;
+        out(['available' => true, 'vendors' => (object)$found]);
     }
 }
 
@@ -385,51 +424,53 @@ if ($api === 'status') {
     elseif (!$host && preg_match('/\b(?:\d{1,3}\.){3}\d{1,3}\b/', $url, $mm))           $host = $mm[0];
     $host = trim($host, '[]');
 
-    if (!validHost($host)) { echo json_encode(['up' => false, 'latency' => 0]); exit; }
+    if (!validHost($host)) out(['up' => false, 'latency' => 0]);
 
-    $port = 80; $isWeb = false;
-    if (isset($parsed['port'])) $port = (int)$parsed['port'];
-    if (isset($parsed['scheme'])) {
-        $scheme = strtolower($parsed['scheme']);
-        if ($scheme === 'https') { $isWeb = true; if (!isset($parsed['port'])) $port = 443; }
-        if ($scheme === 'http')  { $isWeb = true; }
-        if ($scheme === 'ssh'  && !isset($parsed['port'])) $port = 22;
-        if ($scheme === 'rdp'  && !isset($parsed['port'])) $port = 3389;
-    }
+    // Lenker med en tjeneste (https://, ssh://, port …) sjekkes på tjenesten. Ping brukes bare
+    // for rene IP-adresser/vertsnavn, og for å si om verten lever når tjenesten ikke svarer.
+    $scheme  = strtolower($parsed['scheme'] ?? '');
+    $ports   = ['http' => 80, 'https' => 443, 'ssh' => 22, 'sftp' => 22, 'rdp' => 3389, 'vnc' => 5900,
+                'telnet' => 23, 'ftp' => 21, 'smb' => 445, 'winbox' => 8291];
+    $port    = isset($parsed['port']) ? (int)$parsed['port'] : ($ports[$scheme] ?? 0);
+    $service = $port > 0;
+    $isWeb   = $scheme === 'http' || $scheme === 'https';
 
-    $isUp = false; $latency = null; $timeout = 1;
-
-    if (function_exists('exec')) {
-        exec('ping -c 1 -W 1 ' . escapeshellarg($host) . ' 2>/dev/null', $out, $result);
-        if ($result === 0) {
-            $isUp = true;
-            foreach ($out as $line) {
-                if (preg_match('/time=([\d\.]+)\s*ms/', $line, $m)) { $latency = floatval($m[1]); break; }
-            }
-        }
-    }
-    if (!$isUp && $isWeb && function_exists('curl_init')) {
-        $start = microtime(true);
-        $ch = curl_init();
-        $scheme = ($port == 443 || ($parsed['scheme'] ?? '') === 'https') ? 'https' : 'http';
-        curl_setopt($ch, CURLOPT_URL, "$scheme://" . sockHost($host) . ":$port/");
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_TIMEOUT, $timeout);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 0);
-        curl_setopt($ch, CURLOPT_NOBODY, true);
-        curl_setopt($ch, CURLOPT_NOPROXY, '*');   // sjekk direkte, ikke via evt. proxy i miljøet
-        curl_exec($ch);
-        if (!curl_errno($ch)) { $isUp = true; $latency = round((microtime(true) - $start) * 1000, 1); }
-        curl_close($ch);
-    }
-    if (!$isUp) {
+    $tcp = function (int $port, float $timeout) use ($host): ?float {
         $start = microtime(true);
         $fp = @fsockopen('tcp://' . sockHost($host), $port, $errno, $errstr, $timeout);
-        if ($fp) { $isUp = true; $latency = round((microtime(true) - $start) * 1000, 1); fclose($fp); }
+        if (!$fp) return null;
+        fclose($fp);
+        return round((microtime(true) - $start) * 1000, 1);
+    };
+    $ping = function () use ($host): ?float {
+        if (!function_exists('exec')) return null;
+        exec('ping -c 1 -W 1 ' . escapeshellarg($host) . ' 2>/dev/null', $out, $rc);
+        if ($rc !== 0) return null;
+        foreach ($out as $line) if (preg_match('/time=([\d.]+)\s*ms/', $line, $m)) return (float)$m[1];
+        return 0.1;
+    };
+
+    $latency = null; $via = '';
+    if ($service) {
+        if ($isWeb && function_exists('curl_init')) {
+            $start = microtime(true);
+            $ch = curl_init(($scheme === 'https' ? 'https' : 'http') . '://' . sockHost($host) . ":$port/");
+            curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 2, CURLOPT_CONNECTTIMEOUT => 1,
+                CURLOPT_SSL_VERIFYPEER => false, CURLOPT_SSL_VERIFYHOST => 0, CURLOPT_NOBODY => true,
+                CURLOPT_NOPROXY => '*']);   // sjekk direkte, ikke via evt. proxy i miljøet
+            curl_exec($ch);
+            if (!curl_errno($ch)) { $latency = round((microtime(true) - $start) * 1000, 1); $via = 'http'; }
+        }
+        if ($latency === null && ($latency = $tcp($port, 1.0)) !== null) $via = 'tcp';
+    } else {
+        if (($latency = $ping()) !== null) $via = 'ping';
+        elseif (($latency = $tcp(443, 1.0)) !== null || ($latency = $tcp(80, 1.0)) !== null) $via = 'tcp';
     }
-    echo json_encode(['up' => $isUp, 'latency' => $latency ?? 0]);
-    exit;
+
+    $up = $latency !== null;
+    $res = ['up' => $up, 'latency' => $latency ?? 0, 'via' => $via, 'port' => $port];
+    if (!$up && $service) $res['host_up'] = $ping() !== null;   // tjenesten er nede – svarer verten?
+    out($res);
 }
 
 fail(404, 'Ukjent API-kall');

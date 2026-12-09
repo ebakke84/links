@@ -103,7 +103,11 @@ if ($a !== '') {
                 if (!$new) throw new RuntimeException('Ingen gyldige lenker (hver lenke må ha tittel og url).');
                 $links = ($_POST['mode'] ?? '') === 'append' ? load_links() : [];
                 $ids = array_column($links, 'id');
-                foreach ($new as $l) { if (in_array($l['id'], $ids, true)) $l['id'] .= '-' . bin2hex(random_bytes(2)); $links[] = $l; }
+                foreach ($new as $l) {
+                    while (in_array($l['id'], $ids, true)) $l['id'] = bin2hex(random_bytes(6));
+                    $ids[] = $l['id'];
+                    $links[] = $l;
+                }
                 write_json('links.json', ['links' => $links], true);
                 flash(count($new) . ' lenker importert. Forrige versjon ligger i backup.');
                 break;

@@ -21,6 +21,9 @@ mapfile -t zones < <(sqlite3 -readonly "$DB" "SELECT name FROM domains ORDER BY 
 valid=()
 for z in "${zones[@]}"; do z=${z%.}; [[ $z =~ $re ]] && valid+=("$z"); done
 
+# Soner som var med forrige gang – de som er slettet nå, skal også ut av cachen
+mapfile -t previous < <(sed -n 's/^\([^#][^=]*\)=.*/\1/p' "$OUT" 2>/dev/null || true)
+
 # Skriv fila hvis innholdet er endret; returnerer 0 hvis den ble endret
 put() { # FIL < innhold
     local tmp; tmp=$(mktemp "$1.XXXXXX"); cat >"$tmp"; chmod 644 "$tmp"
@@ -48,5 +51,5 @@ if [[ $changed == yes ]]; then
     rc reload-zones || systemctl restart linkportal-dns.service
 fi
 # Tøm cachen for de interne sonene, så nye/endrede poster svarer med en gang
-for z in "${valid[@]}"; do rc wipe-cache "$z\$" || true; done
+for z in "${valid[@]}" "${previous[@]}"; do [[ $z =~ $re ]] && { rc wipe-cache "$z\$" || true; }; done
 exit 0

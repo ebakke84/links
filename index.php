@@ -7,7 +7,8 @@ $nav = '<nav class="seg" id="nav">';
 foreach ($views as $v => $k) $nav .= '<button type="button" data-view="' . $v . '"' . ($v === 'links' ? ' class="on"' : '') . '>' . h(t($k)) . '</button>';
 $nav .= '</nav>';
 
-$right = '<button type="button" id="lock" class="icon" title="' . h(t('top.locked')) . '">'
+$right = '<button type="button" id="cmd-open" class="cmd-btn" title="Hurtigsøk (Ctrl+K / ⌘K)">' . icon('search') . '<kbd>⌘K</kbd></button>'
+       . '<button type="button" id="lock" class="icon" title="' . h(t('top.locked')) . '">'
        . '<span class="when-locked">' . icon('lock') . '</span><span class="when-unlocked">' . icon('unlock') . '</span></button>'
        . '<button type="button" id="live" class="icon" title="' . h(t('top.status')) . '">' . icon('pulse') . '</button>'
        . '<a class="btn icon" href="admin.php" title="' . h(t('top.admin')) . '">' . icon('admin') . '</a>';
@@ -27,9 +28,28 @@ page_head(t('nav.links'), $nav, $right);
 
 <!-- ============ Lenker ============ -->
 <section id="v-links">
+  <div id="kpi-bar" class="kpi-bar" hidden>
+    <button type="button" class="kpi kpi-up" data-kfilter="up">
+      <span class="kpi-head"><span>Oppe</span><span class="dot up"></span></span>
+      <span class="kpi-val"><b id="kpi-up">0</b><span id="kpi-up-sub" class="kpi-sub"></span></span>
+    </button>
+    <button type="button" class="kpi kpi-warn" data-kfilter="warn">
+      <span class="kpi-head"><span>Tjeneste nede</span><span class="dot warn"></span></span>
+      <span class="kpi-val"><b id="kpi-warn">0</b><span class="kpi-sub">vert svarer ping</span></span>
+    </button>
+    <button type="button" class="kpi kpi-down" data-kfilter="down">
+      <span class="kpi-head"><span>Helt nede</span><span class="dot down"></span></span>
+      <span class="kpi-val"><b id="kpi-down">0</b><span class="kpi-sub">klikk for filter</span></span>
+    </button>
+    <div class="kpi kpi-lat">
+      <span class="kpi-head"><span>Snitt svartid</span><span id="kpi-live-tag" class="tag chg">LIVE</span></span>
+      <span class="kpi-val"><b id="kpi-lat">–</b><span id="kpi-checked" class="kpi-sub"></span></span>
+    </div>
+  </div>
   <div class="toolbar">
     <div class="search"><?= icon('search') ?><input type="search" id="q" placeholder="<?= h(t('links.search')) ?>" autocomplete="off"></div>
     <button type="button" id="add-link" class="primary edit-only"><?= icon('plus') ?> <?= h(t('links.add')) ?></button>
+    <button type="button" id="filter-clear" class="filter-chip" hidden></button>
     <span id="link-count" class="muted small"></span>
   </div>
   <div id="groups" class="groups"></div>
@@ -136,6 +156,7 @@ page_head(t('nav.links'), $nav, $right);
       <button type="submit" class="primary"><?= h(t('btn.scan')) ?></button>
       <button type="button" data-preset="web">Web</button>
       <button type="button" data-preset="ad">AD</button>
+      <button type="button" id="scan-stop" class="danger" hidden>Stopp</button>
     </form>
     <div id="scan-out" class="out"></div>
   </div>
@@ -225,5 +246,20 @@ page_head(t('nav.links'), $nav, $right);
       <button type="submit" class="primary"><?= h(t('btn.save')) ?></button>
     </div>
   </form>
+</dialog>
+
+<!-- ============ Kommandopalett (Ctrl+K / ⌘K) ============ -->
+<dialog id="cmd-dlg" class="cmd-dlg">
+  <div class="cmd-head">
+    <?= icon('search') ?>
+    <input type="search" id="cmd-q" placeholder="Søk i kunder, lenker, IP-er eller hopp til verktøy …" autocomplete="off">
+    <kbd>ESC</kbd>
+  </div>
+  <div id="cmd-list" class="cmd-list" role="listbox"></div>
+  <div class="cmd-foot">
+    <span><kbd>↑</kbd><kbd>↓</kbd> velg</span>
+    <span><kbd>↵</kbd> åpne / gå til</span>
+    <span><kbd>Shift</kbd>+<kbd>↵</kbd> kopier adresse</span>
+  </div>
 </dialog>
 <?php page_foot(['vendor/diff.min.js']);
