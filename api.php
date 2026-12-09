@@ -134,7 +134,19 @@ if ($api === 'tools') {
         // Alle portene kobles opp samtidig (ikke-blokkerende), og svarene samles med
         // stream_select – en hel batch er ferdig på maks ~1 s i stedet for 0,5 s per port.
         set_time_limit(30);
-        $host = sockHost($target);
+        // Slå opp vertsnavn én gang før port-løkken (ellers blokkerer DNS per port).
+        $resolved = $target;
+        if (filter_var($target, FILTER_VALIDATE_IP) === false) {
+            $ip = gethostbyname($target);
+            if ($ip !== $target) {
+                $resolved = $ip;
+            } else {
+                $aaaa = @dns_get_record($target, DNS_AAAA);
+                if ($aaaa && !empty($aaaa[0]['ipv6'])) $resolved = $aaaa[0]['ipv6'];
+                else fail(502, "Kunne ikke slå opp «{$target}»");
+            }
+        }
+        $host = sockHost($resolved);
         $results = []; $socks = [];
         $start = microtime(true);
         foreach ($ports as $port) {

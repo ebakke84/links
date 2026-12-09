@@ -16,6 +16,22 @@ document.addEventListener('submit', (e) => {
   if (msg && !window.confirm(msg)) e.preventDefault();
 });
 
+// Toast-varsler (erstatter alert() og gir myk tilbakemelding)
+function toast(msg, type = 'ok', ms = 2600) {
+  const host = document.getElementById('toasts');
+  if (!host) return;
+  while (host.children.length >= 4) host.firstElementChild.remove();
+  const el = document.createElement('div');
+  el.className = 'toast ' + type;
+  const dot = document.createElement('span');
+  dot.className = 'dot ' + (type === 'err' ? 'down' : type === 'warn' ? 'warn' : 'up');
+  const txt = document.createElement('span');
+  txt.textContent = msg;
+  el.append(dot, txt);
+  host.appendChild(el);
+  setTimeout(() => { el.classList.add('toast-out'); setTimeout(() => el.remove(), 220); }, ms);
+}
+
 const cfgEl = document.getElementById('cfg');
 if (cfgEl) portal(JSON.parse(cfgEl.textContent));
 
@@ -30,6 +46,17 @@ function portal(CFG) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 
+  // Konverterer CSS-farge (#hex eller rgb) til rgba for canvas-gradient
+  function withAlpha(col, a) {
+    if (col.startsWith('#')) {
+      const h = col.length === 4 ? col.slice(1).replace(/./g, (c) => c + c) : col.slice(1, 7);
+      const n = parseInt(h, 16);
+      return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+    }
+    const m = col.match(/\d+/g);
+    return m && m.length >= 3 ? `rgba(${m[0]},${m[1]},${m[2]},${a})` : col;
+  }
+
   // Tillat kjente URL-skjema; blokker javascript:, data: o.l. (også med skjulte tegn)
   const SAFE = /^(https?|ssh|rdp|vnc|smb|telnet|ftp|sftp|winbox|mailto):/i;
   function safeHref(u) {
@@ -39,6 +66,17 @@ function portal(CFG) {
     return u;
   }
   const isHttp = (u) => /^https?:/i.test(String(u ?? '').trim());
+  function protoLabel(u) {
+    const s = String(u ?? '').trim();
+    const m = s.match(/^([a-z][a-z0-9+.\-]*):/i);
+    if (m) return m[1].toUpperCase() === 'MAILTO' ? 'MAIL' : m[1].toUpperCase();
+    return ipRe.test(s) ? 'IP' : '';
+  }
+  function catClass(cat) {
+    let h = 0;
+    for (const c of String(cat || '').trim().toLowerCase()) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+    return 'cat-' + (h % 8);
+  }
 
   // Alle API-kall sender X-Portal (CSRF-sperre på serveren)
   async function api(params, opts = {}) {
@@ -62,11 +100,12 @@ function portal(CFG) {
     ta.remove();
     return ok;
   }
-  function flashBtn(btn, ok) {
+  function flashBtn(btn, ok, msg) {
     const orig = btn.innerHTML;
     btn.innerHTML = icon(ok ? 'check' : 'x') + (btn.dataset.label ? ' ' + esc(btn.dataset.label) : '');
     btn.classList.add(ok ? 'ok-t' : 'err-t');
     setTimeout(() => { btn.innerHTML = orig; btn.classList.remove('ok-t', 'err-t'); }, 1400);
+    if (msg) toast(ok ? msg : 'Kunne ikke kopiere', ok ? 'ok' : 'err', 2000);
   }
   const busy = (form, on) => form?.querySelectorAll('button:not(#scan-stop)').forEach((b) => { b.disabled = on; });
   const errBox = (msg) => `<div class="flash err">${esc(msg)}</div>`;
@@ -96,7 +135,11 @@ function portal(CFG) {
     $('lock').classList.toggle('warn-on', !on);
   }
   setLocked(CFG.lockDefault !== false);
-  $('lock').addEventListener('click', () => setLocked(!body.classList.contains('locked')));
+  $('lock').addEventListener('click', () => {
+    const next = !body.classList.contains('locked');
+    setLocked(next);
+    toast(next ? 'Låst igjen' : 'Ulåst – redigeringsknapper synlige', next ? 'ok' : 'warn', 2000);
+  });
 
   let liveStatus = CFG.liveDefault !== false;
   try { const v = localStorage.getItem('lp-live'); if (v !== null) liveStatus = v === '1'; } catch {}
@@ -105,7 +148,9 @@ function portal(CFG) {
     liveStatus = !liveStatus;
     try { localStorage.setItem('lp-live', liveStatus ? '1' : '0'); } catch {}
     $('live').classList.toggle('on', liveStatus);
+    if (!liveStatus) statusFilter = 'all';
     stopMonitor(); render();
+    toast(liveStatus ? 'Live status på' : 'Live status av', 'ok', 1800);
   });
 
   // -------------------------------------------------------------
@@ -143,6 +188,7 @@ function portal(CFG) {
   //  Lenker
   // -------------------------------------------------------------
   let links = [], loaded = false, rev = '';
+  let statusFilter = 'all';
   const statusCache = {};
   const pingHistory = {};
   let gridQueue = [], monQueue = [];
@@ -154,6 +200,11 @@ function portal(CFG) {
     return /^[a-z][a-z0-9+.\-]*:\/\/[^\/\s]+/i.test(u) || ipRe.test(u);
   }
   const linkIcon = (u) => (/^ssh:/i.test(u) ? 'term' : /^(rdp|vnc):/i.test(u) ? 'desk' : 'link');
+  function linkState(id) {
+    const s = statusCache[String(id)];
+    if (!s) return 'pending';
+    return s.up ? 'up' : s.hostUp ? 'warn' : 'down';
+  }
 
   async function loadLinks() {
     try {
@@ -168,17 +219,18 @@ function portal(CFG) {
     }
     render();
   }
-  async function saveLinks(next) {
+  async function saveLinks(next, okMsg = 'Lagret') {
     try {
       const d = await api({ a: 'links' }, { method: 'POST', body: JSON.stringify({ links: next, rev }) });
-      if (d.conflict) { alert(d.error); await loadLinks(); return false; }
+      if (d.conflict) { toast(d.error, 'warn', 6000); await loadLinks(); return false; }
       if (d.error) throw new Error(d.error);
       links = d.links;
       rev = d.rev || '';
       render();
+      if (okMsg) toast(okMsg, 'ok', 2200);
       return true;
     } catch (e) {
-      alert('Kunne ikke lagre: ' + e.message);
+      toast('Kunne ikke lagre: ' + e.message, 'err', 5000);
       return false;
     }
   }
@@ -186,8 +238,68 @@ function portal(CFG) {
   const has = (v, q) => typeof v === 'string' && v.toLowerCase().includes(q);
   function filteredLinks() {
     const q = $('q').value.trim().toLowerCase();
-    return q ? links.filter((l) => has(l.title, q) || has(l.url, q) || has(l.category, q) || has(l.client, q)) : links;
+    return links.filter((l) => {
+      if (q && !(has(l.title, q) || has(l.url, q) || has(l.category, q) || has(l.client, q))) return false;
+      if (statusFilter !== 'all' && linkState(l.id) !== statusFilter) return false;
+      return true;
+    });
   }
+
+  function updateKpi() {
+    const bar = $('kpi-bar');
+    if (!bar) return;
+    const hosts = links.filter((l) => hasHost(l.url));
+    bar.hidden = !loaded || !hosts.length;
+    if (bar.hidden) return;
+    let up = 0, warn = 0, down = 0, latSum = 0, latN = 0;
+    hosts.forEach((l) => {
+      const s = statusCache[String(l.id)];
+      if (!s) return;
+      if (s.up) { up++; if (s.latency > 0) { latSum += s.latency; latN++; } }
+      else if (s.hostUp) warn++;
+      else down++;
+    });
+    const checked = up + warn + down;
+    $('kpi-up').textContent = String(up);
+    $('kpi-up-sub').textContent = checked ? `av ${hosts.length} · ${Math.round((up / checked) * 100)} %` : (liveStatus ? 'sjekker …' : 'live av');
+    $('kpi-warn').textContent = String(warn);
+    $('kpi-down').textContent = String(down);
+    $('kpi-lat').textContent = latN ? `${Math.round(latSum / latN)} ms` : '–';
+    $('kpi-checked').textContent = liveStatus ? `${checked}/${hosts.length} sjekket` : 'trykk puls-knappen';
+    $('kpi-live-tag').textContent = liveStatus ? `LIVE · ${CFG.gridInterval}s` : 'AV';
+    $('kpi-live-tag').className = 'tag ' + (liveStatus ? 'new' : '');
+
+    bar.querySelectorAll('[data-kfilter]').forEach((b) => b.classList.toggle('active', b.dataset.kfilter === statusFilter));
+    const chip = $('filter-clear');
+    const names = { up: 'Oppe', warn: 'Tjeneste nede', down: 'Helt nede' };
+    chip.hidden = statusFilter === 'all';
+    if (!chip.hidden) chip.textContent = `Filter: ${names[statusFilter]} ×`;
+  }
+
+  function updateGroupHealth() {
+    document.querySelectorAll('#groups .lgroup').forEach((card) => {
+      let up = 0, warn = 0, down = 0;
+      card.querySelectorAll('.lrow').forEach((r) => {
+        const st = linkState(r.dataset.id);
+        if (st === 'down') down++;
+        else if (st === 'warn') warn++;
+        else if (st === 'up') up++;
+      });
+      card.classList.remove('health-up', 'health-warn', 'health-down');
+      if (down) card.classList.add('health-down');
+      else if (warn) card.classList.add('health-warn');
+      else if (up) card.classList.add('health-up');
+    });
+  }
+
+  $('kpi-bar')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-kfilter]');
+    if (!b) return;
+    if (!liveStatus) { toast('Slå på live status for å filtrere på helse', 'warn'); return; }
+    statusFilter = statusFilter === b.dataset.kfilter ? 'all' : b.dataset.kfilter;
+    renderLinks();
+  });
+  $('filter-clear')?.addEventListener('click', () => { statusFilter = 'all'; renderLinks(); });
 
   function renderLinks() {
     if (!loaded) return;
@@ -204,20 +316,28 @@ function portal(CFG) {
           const id = esc(l.id);
           const tgt = isHttp(l.url) ? ' target="_blank" rel="noopener noreferrer"' : '';
           const dot = liveStatus && hasHost(l.url) ? `<span class="dot" id="dot-${id}"></span>` : '';
+          const proto = protoLabel(l.url);
+          const cat = l.category ? `<span class="tag ${catClass(l.category)}">${esc(l.category)}</span>` : '';
           return `<div class="lrow" data-id="${id}">
-            <span class="lmain">${dot}<span class="lic">${icon(linkIcon(l.url))}</span><a class="ltitle" href="${esc(safeHref(l.url))}"${tgt} title="${esc(l.url)}">${esc(l.title)}</a>${l.category ? `<span class="tag">${esc(l.category)}</span>` : ''}</span>
+            <span class="lmain">${dot}<span class="lic">${icon(linkIcon(l.url))}</span><a class="ltitle" href="${esc(safeHref(l.url))}"${tgt} title="${esc(l.url)}">${esc(l.title)}</a>${cat}</span>
+            <span class="lmeta">
+              ${liveStatus && hasHost(l.url) ? `<span class="lms" id="ms-${id}"></span>` : ''}
+              ${proto ? `<span class="proto">${esc(proto)}</span>` : ''}
+            </span>
             <span class="lact">
               <button type="button" data-act="copy" title="${esc(L('links.copy'))}">${icon('copy')}</button>
               <button type="button" data-act="edit" class="edit-only" title="${esc(L('links.edit'))}">${icon('edit')}</button>
               <button type="button" data-act="del" class="edit-only danger" title="${esc(L('links.delete'))}">${icon('trash')}</button>
             </span></div>`;
         }).join('');
-        return `<div class="lgroup"><h2>${esc(g)}<span class="sc">${groups[g].length}</span></h2>${rows}</div>`;
+        return `<div class="lgroup"><h2><span class="gh-dot"></span>${esc(g)}<span class="sc">${groups[g].length}</span></h2>${rows}</div>`;
       }).join('');
     }
 
-    gridQueue = liveStatus ? list.filter((l) => hasHost(l.url)).map((l) => ({ id: String(l.id), url: l.url })) : [];
+    gridQueue = liveStatus ? links.filter((l) => hasHost(l.url)).map((l) => ({ id: String(l.id), url: l.url })) : [];
     gridQueue.forEach((t) => paintDot(t.id));
+    updateGroupHealth();
+    updateKpi();
     if (gridQueue.length) startMonitor();
 
     // Forslag i dialogen
@@ -226,18 +346,18 @@ function portal(CFG) {
     $('dl-cats').innerHTML = uniq('category').map((v) => `<option value="${esc(v)}">`).join('');
   }
 
-  $('q').addEventListener('input', () => { if (view === 'links' || view === 'monitor') render(); });
+  $('q').addEventListener('input', () => { if (view === 'links') render(); });
   $('groups').addEventListener('click', async (e) => {
     const b = e.target.closest('[data-act]');
     if (!b) return;
     const id = b.closest('.lrow').dataset.id;
     const l = links.find((x) => String(x.id) === id);
     if (!l) return;
-    if (b.dataset.act === 'copy') flashBtn(b, await copyText(l.url || ''));
+    if (b.dataset.act === 'copy') flashBtn(b, await copyText(l.url || ''), 'Kopiert: ' + l.url);
     if (body.classList.contains('locked')) return;   // rediger/slett bare når ulåst
     if (b.dataset.act === 'edit') openDialog(l);
     if (b.dataset.act === 'del' && confirm(L('links.confirm').replace('{title}', l.title))) {
-      saveLinks(links.filter((x) => String(x.id) !== id));
+      saveLinks(links.filter((x) => String(x.id) !== id), 'Slettet: ' + l.title);
     }
   });
 
@@ -263,8 +383,9 @@ function portal(CFG) {
       url: $('f-url').value.trim(), category: $('f-cat').value.trim(),
     };
     if (!item.title || !item.url) return;
-    const next = links.some((x) => String(x.id) === item.id) ? links.map((x) => (String(x.id) === item.id ? item : x)) : [...links, item];
-    if (await saveLinks(next)) dlg.close();
+    const isEdit = links.some((x) => String(x.id) === item.id);
+    const next = isEdit ? links.map((x) => (String(x.id) === item.id ? item : x)) : [...links, item];
+    if (await saveLinks(next, isEdit ? 'Oppdatert: ' + item.title : 'Lagt til: ' + item.title)) dlg.close();
   });
 
   // -------------------------------------------------------------
@@ -306,14 +427,24 @@ function portal(CFG) {
     hist.push(up ? latency || 0.1 : 0);
     if (hist.length > 30) hist.shift();
     paintDot(task.id); paintMonRow(task.id);
+    if (view === 'links') { updateGroupHealth(); updateKpi(); }
   }
   function paintDot(id) {
-    const el = $('dot-' + id);
-    if (!el) return;
     const s = statusCache[id];
-    el.className = 'dot' + (s ? (s.up ? ' up' : ' down') : '');
-    el.title = s ? `${statusText(s)} · ${new Date(s.ts).toLocaleTimeString('no')}` : '…';
+    const el = $('dot-' + id);
+    if (el) {
+      el.className = 'dot' + (s ? (s.up ? ' up' : s.hostUp ? ' warn' : ' down') : '');
+      el.title = s ? `${statusText(s)} · ${new Date(s.ts).toLocaleTimeString('no')}` : '…';
+    }
+    const ms = $('ms-' + id);
+    if (ms) {
+      if (!s) { ms.textContent = ''; ms.className = 'lms'; }
+      else if (s.up) { ms.textContent = `${fmtMs(s.latency)} ms`; ms.className = 'lms up'; ms.title = statusText(s); }
+      else if (s.hostUp) { ms.textContent = 'TJENESTE'; ms.className = 'lms warn'; ms.title = statusText(s); }
+      else { ms.textContent = s.err ? 'FEIL' : 'NEDE'; ms.className = 'lms down'; ms.title = statusText(s); }
+    }
   }
+  const fmtMs = (n) => (n < 10 ? String(Math.max(0.1, Math.round(n * 10) / 10)) : String(Math.round(n)));
   function statusText(s) {
     if (s.err) return 'Feil ved sjekk';
     if (s.up) return `Oppe · ${s.latency} ms${s.via === 'ping' ? ' (ping)' : s.port ? ` (port ${s.port})` : ''}`;
@@ -328,18 +459,38 @@ function portal(CFG) {
       b.title = statusText(s);
     }
     if (s && lat) lat.textContent = s.up ? s.latency + ' ms' : '–';
-    drawSpark($('sp-' + id), pingHistory[id] || [], s ? s.up : true);
+    drawSpark($('sp-' + id), pingHistory[id] || [], s ? (s.up ? 'up' : s.hostUp ? 'warn' : 'down') : 'up');
   }
-  function drawSpark(c, data, up) {
+  function drawSpark(c, data, state) {
     if (!c || data.length < 2) return;
     const dpr = window.devicePixelRatio || 1;
-    c.width = c.clientWidth * dpr; c.height = c.clientHeight * dpr;
+    const w = c.clientWidth * dpr, h = c.clientHeight * dpr;
+    if (!w || !h) return;
+    c.width = w; c.height = h;
     const ctx = c.getContext('2d');
-    const max = Math.max(...data, 50), step = c.width / (data.length - 1);
-    ctx.clearRect(0, 0, c.width, c.height);
+    const col = css(state === 'up' ? '--up' : state === 'warn' ? '--wn' : '--dn') || css('--blue');
+    const max = Math.max(...data, 40), step = (w - 4 * dpr) / (data.length - 1);
+    const pts = data.map((v, i) => [2 * dpr + i * step, v === 0 ? h - 2 * dpr : h - 3 * dpr - (v / max) * (h - 7 * dpr)]);
+    ctx.clearRect(0, 0, w, h);
+
+    // Fylt gradient under linjen
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, withAlpha(col, 0.34));
+    grad.addColorStop(1, withAlpha(col, 0.0));
     ctx.beginPath();
-    data.forEach((v, i) => { const x = i * step, y = v === 0 ? c.height : c.height - (v / max) * (c.height - 3 * dpr); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
-    ctx.strokeStyle = up ? css('--blue') : css('--dn'); ctx.lineWidth = 1.5 * dpr; ctx.stroke();
+    pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    ctx.lineTo(pts[pts.length - 1][0], h);
+    ctx.lineTo(pts[0][0], h);
+    ctx.closePath();
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    // Selve graf-linjen + siste punkt
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    ctx.strokeStyle = col; ctx.lineWidth = 1.75 * dpr; ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.stroke();
+    const [lx, ly] = pts[pts.length - 1];
+    ctx.beginPath(); ctx.arc(lx, ly, 2.3 * dpr, 0, Math.PI * 2); ctx.fillStyle = col; ctx.fill();
   }
 
   function renderMonitor() {
@@ -354,7 +505,7 @@ function portal(CFG) {
     tb.innerHTML = rows.length ? rows.map((l) => {
       const id = esc(l.id), tgt = isHttp(l.url) ? ' target="_blank" rel="noopener noreferrer"' : '';
       return `<tr><td><span class="badge" id="st-${id}">…</span></td>
-        <td class="nowrap"><canvas class="spark" id="sp-${id}"></canvas> <span class="small muted" id="lat-${id}"></span></td>
+        <td class="nowrap"><canvas class="spark" id="sp-${id}"></canvas> <span class="small muted mono" id="lat-${id}"></span></td>
         <td>${esc(l.client || '–')}</td><td class="mono">${esc(l.ip)}</td><td>${esc(l.title)}</td>
         <td class="mono small"><a href="${esc(safeHref(l.url))}"${tgt}>${esc(l.url)}</a></td></tr>`;
     }).join('') : `<tr><td colspan="6" class="empty">${esc(L('mon.empty'))}</td></tr>`;
@@ -475,7 +626,7 @@ function portal(CFG) {
       </div>${notes.length ? `<p class="small muted">${notes.map(esc).join('<br>')}</p>` : ''}`;
   }
   ['agg-in', 'agg-ip'].forEach((id) => $(id).addEventListener('input', calcAgg));
-  $('agg-out').addEventListener('click', async (e) => { const b = e.target.closest('#agg-copy'); if (b) flashBtn(b, await copyText(aggResult.join('\n'))); });
+  $('agg-out').addEventListener('click', async (e) => { const b = e.target.closest('#agg-copy'); if (b) flashBtn(b, await copyText(aggResult.join('\n')), 'Kopierte ' + aggResult.length + ' nett'); });
 
   // Maske / wildcard / ACL
   function classify(num, pair) {
@@ -568,7 +719,7 @@ function portal(CFG) {
   }
   $('mac-in').addEventListener('input', calcMac);
   $('mac-fmt').addEventListener('change', calcMac);
-  $('mac-copy').addEventListener('click', async (e) => { if (macRows.length) flashBtn(e.currentTarget, await copyText(macRows.map((r) => r.out).join('\n'))); });
+  $('mac-copy').addEventListener('click', async (e) => { if (macRows.length) flashBtn(e.currentTarget, await copyText(macRows.map((r) => r.out).join('\n')), 'Kopierte ' + macRows.length + ' MAC-adresser'); });
 
   // Passord / PSK
   let pwList = [], pwHex = false;
@@ -605,7 +756,7 @@ function portal(CFG) {
     ({ psk: () => set(24, 1, 1, 1, 0), admin: () => set(32, 1, 1, 1, 1), pin: () => set(8, 0, 0, 1, 0), hex: () => { set(64, 0, 0, 0, 0); pwHex = true; } })[b.dataset.pw]();
     genPw();
   }));
-  $('pw-out').addEventListener('click', async (e) => { const b = e.target.closest('[data-pwcopy]'); if (b) flashBtn(b, await copyText(pwList[+b.dataset.pwcopy] || '')); });
+  $('pw-out').addEventListener('click', async (e) => { const b = e.target.closest('[data-pwcopy]'); if (b) flashBtn(b, await copyText(pwList[+b.dataset.pwcopy] || ''), 'Passord kopiert'); });
 
   // -------------------------------------------------------------
   //  Verktøy
@@ -682,7 +833,7 @@ function portal(CFG) {
       }
     }));
     $('scan-stop').hidden = true;
-    if (scanStopped) out.insertAdjacentHTML('afterbegin', '<p class="small warn-t">Skanningen ble stoppet.</p>');
+    if (scanStopped) { out.insertAdjacentHTML('afterbegin', '<p class="small warn-t">Skanningen ble stoppet.</p>'); toast('Portskanning stoppet', 'warn'); }
   });
   let scanStopped = false;
   $('scan-stop').addEventListener('click', () => { scanStopped = true; });
@@ -885,7 +1036,117 @@ function portal(CFG) {
     if (typeof Diff === 'undefined') return;
     const forti = $('diff-forti').checked;
     const patch = Diff.createTwoFilesPatch('før', 'etter', prep($('diff-a').value, forti), prep($('diff-b').value, forti), '', '', { context: 3 });
-    flashBtn(e.currentTarget, await copyText(patch));
+    flashBtn(e.currentTarget, await copyText(patch), 'Unified diff kopiert');
+  });
+
+  // -------------------------------------------------------------
+  //  Kommandopalett (Ctrl+K / ⌘K)
+  // -------------------------------------------------------------
+  const cmdDlg = $('cmd-dlg'), cmdQ = $('cmd-q'), cmdList = $('cmd-list');
+  const cmdKbd = document.querySelector('#cmd-open kbd');
+  if (cmdKbd && !/mac|iphone|ipad/i.test(navigator.userAgent)) cmdKbd.textContent = 'Ctrl+K';
+
+  let cmdHits = [], cmdIdx = 0;
+  function cmdNavItems() {
+    return [
+      { kind: 'nav', title: L('nav.links'), sub: 'Oversikt over alle lenker', group: 'Visning', run: () => setView('links') },
+      { kind: 'nav', title: L('nav.monitor'), sub: 'Live status og svartidsgraf', group: 'Visning', run: () => setView('monitor') },
+      { kind: 'nav', title: L('calc.vlsm'), sub: 'Subnett og oppdeling', group: L('nav.calc'), run: () => setView('calc', 'vlsm') },
+      { kind: 'nav', title: L('calc.agg'), sub: 'IP-oppslag og CIDR-summering', group: L('nav.calc'), run: () => setView('calc', 'agg') },
+      { kind: 'nav', title: L('calc.mask'), sub: 'Maske, wildcard, Cisco ACL og FortiGate', group: L('nav.calc'), run: () => setView('calc', 'mask') },
+      { kind: 'nav', title: L('calc.mac'), sub: 'MAC-formatering og IEEE OUI', group: L('nav.calc'), run: () => setView('calc', 'mac') },
+      { kind: 'nav', title: L('calc.pw'), sub: 'Passord- og PSK-generator', group: L('nav.calc'), run: () => setView('calc', 'pw') },
+      { kind: 'nav', title: L('tools.scan'), sub: 'Parallell TCP-portskanner', group: L('nav.tools'), run: () => setView('tools', 'scan') },
+      { kind: 'nav', title: L('tools.ping'), sub: 'Ping med pakketap og jitter', group: L('nav.tools'), run: () => setView('tools', 'ping') },
+      { kind: 'nav', title: L('tools.dns'), sub: 'DNS-oppslag (nslookup)', group: L('nav.tools'), run: () => setView('tools', 'dns') },
+      { kind: 'nav', title: L('tools.mail'), sub: 'MX, SPF, DMARC og DKIM', group: L('nav.tools'), run: () => setView('tools', 'mail') },
+      { kind: 'nav', title: L('tools.ssl'), sub: 'Sjekk sertifikat for én vert', group: L('nav.tools'), run: () => setView('tools', 'ssl') },
+      { kind: 'nav', title: L('tools.sslall'), sub: 'Utløpsoversikt for alle HTTPS-lenker', group: L('nav.tools'), run: () => setView('tools', 'sslall') },
+      { kind: 'nav', title: L('nav.diff'), sub: 'Config-diff med FortiOS-filter', group: 'Visning', run: () => setView('diff') },
+      { kind: 'nav', title: L('top.admin'), sub: 'Tekster, innstillinger, backup og intern DNS', group: 'Admin', run: () => { location.href = 'admin.php'; } },
+    ];
+  }
+  function renderCmd() {
+    const q = cmdQ.value.trim().toLowerCase();
+    const linkItems = links
+      .filter((l) => !q || has(l.title, q) || has(l.url, q) || has(l.client, q) || has(l.category, q))
+      .slice(0, q ? 18 : 8)
+      .map((l) => ({ kind: 'link', link: l, title: l.title, sub: l.url, group: l.client || L('links.group') }));
+    const navItems = cmdNavItems()
+      .filter((n) => !q || has(n.title, q) || has(n.sub, q) || has(n.group, q));
+    cmdHits = [...linkItems, ...navItems].slice(0, 20);
+    cmdIdx = Math.min(cmdIdx, Math.max(0, cmdHits.length - 1));
+
+    if (!cmdHits.length) {
+      cmdList.innerHTML = `<div class="cmd-empty">Ingen treff for «${esc(cmdQ.value.trim())}»</div>`;
+      return;
+    }
+    cmdList.innerHTML = cmdHits.map((it, i) => {
+      let lead = `<span class="lic">${icon('go')}</span>`;
+      let meta = '';
+      if (it.kind === 'link') {
+        const s = statusCache[String(it.link.id)];
+        const st = linkState(it.link.id);
+        lead = liveStatus && hasHost(it.link.url)
+          ? `<span class="dot${st !== 'pending' ? ' ' + st : ''}"></span>`
+          : `<span class="lic">${icon(linkIcon(it.link.url))}</span>`;
+        if (s && s.up) meta = `<span class="lms up">${fmtMs(s.latency)} ms</span>`;
+        else if (s && s.hostUp) meta = '<span class="lms warn">TJENESTE</span>';
+        else if (s) meta = '<span class="lms down">NEDE</span>';
+      }
+      return `<button type="button" class="cmd-item${i === cmdIdx ? ' sel' : ''}" data-cidx="${i}" role="option" aria-selected="${i === cmdIdx}">
+        <span class="ci-main">${lead}<span class="ci-title">${esc(it.title)}</span><span class="ci-sub mono">${esc(it.sub)}</span></span>
+        ${meta}<span class="ci-group">${esc(it.group)}</span>
+      </button>`;
+    }).join('');
+  }
+  async function execCmd(i, copyOnly = false) {
+    const it = cmdHits[i];
+    if (!it) return;
+    cmdDlg.close();
+    if (it.kind === 'nav') { it.run(); return; }
+    const url = it.link.url || '';
+    if (copyOnly) { toast((await copyText(url)) ? 'Kopiert: ' + url : 'Kunne ikke kopiere', 'ok', 2200); return; }
+    const href = safeHref(url);
+    if (href === '#') return;
+    if (isHttp(url)) window.open(href, '_blank', 'noopener,noreferrer');
+    else {
+      const a = document.createElement('a');
+      a.href = href; a.className = 'sprite';
+      document.body.appendChild(a); a.click(); a.remove();
+    }
+  }
+  function openCmd() {
+    if (!cmdDlg) return;
+    cmdQ.value = ''; cmdIdx = 0;
+    renderCmd();
+    if (!cmdDlg.open) cmdDlg.showModal();
+    cmdQ.focus();
+  }
+  $('cmd-open')?.addEventListener('click', openCmd);
+  cmdQ?.addEventListener('input', () => { cmdIdx = 0; renderCmd(); });
+  cmdQ?.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!cmdHits.length) return;
+      cmdIdx = (cmdIdx + (e.key === 'ArrowDown' ? 1 : -1) + cmdHits.length) % cmdHits.length;
+      renderCmd();
+      cmdList.querySelector('.cmd-item.sel')?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      execCmd(cmdIdx, e.shiftKey);
+    }
+  });
+  cmdList?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-cidx]');
+    if (b) execCmd(+b.dataset.cidx, e.shiftKey);
+  });
+  cmdDlg?.addEventListener('click', (e) => { if (e.target === cmdDlg) cmdDlg.close(); });
+  window.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      if (cmdDlg?.open) cmdDlg.close(); else openCmd();
+    }
   });
 
   // -------------------------------------------------------------
