@@ -302,6 +302,7 @@ function icon_sprite(): string {
         'x'      => '<path d="M6 6l12 12M18 6L6 18"/>',
         'warn'   => '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.5"/>',
         'info'   => '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
+        'go'     => '<path d="M5 12h14M13 6l6 6-6 6"/>',
     ];
     $out = '<svg class="sprite" aria-hidden="true">';
     foreach ($sym as $id => $paths) {
@@ -342,6 +343,7 @@ function page_head(string $title, string $nav = '', string $right = ''): void {
 
 function page_foot(array $scripts = []): void { ?>
 </main>
+<div id="toasts" class="toasts" aria-live="polite"></div>
 <?php foreach ($scripts as $s): ?><script src="<?= h($s) ?>?v=<?= asset_v($s) ?>"></script>
 <?php endforeach; ?>
 <script src="app.js?v=<?= asset_v('app.js') ?>"></script>
