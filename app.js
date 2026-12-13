@@ -271,9 +271,9 @@ function portal(CFG) {
 
     bar.querySelectorAll('[data-kfilter]').forEach((b) => b.classList.toggle('active', b.dataset.kfilter === statusFilter));
     const chip = $('filter-clear');
-    const names = { up: 'Oppe', warn: 'Tjeneste nede', down: 'Helt nede' };
+    const names = { up: L('kpi.up'), warn: L('kpi.warn'), down: L('kpi.down') };
     chip.hidden = statusFilter === 'all';
-    if (!chip.hidden) chip.textContent = `Filter: ${names[statusFilter]} ×`;
+    if (!chip.hidden) chip.textContent = `${L('kpi.filter')}: ${names[statusFilter]} ×`;
   }
 
   function updateGroupHealth() {
@@ -1064,6 +1064,8 @@ function portal(CFG) {
       { kind: 'nav', title: L('tools.sslall'), sub: 'Utløpsoversikt for alle HTTPS-lenker', group: L('nav.tools'), run: () => setView('tools', 'sslall') },
       { kind: 'nav', title: L('nav.diff'), sub: 'Config-diff med FortiOS-filter', group: 'Visning', run: () => setView('diff') },
       { kind: 'nav', title: L('top.admin'), sub: 'Tekster, innstillinger, backup og intern DNS', group: 'Admin', run: () => { location.href = 'admin.php'; } },
+      { kind: 'nav', title: L('vuln.title'), sub: 'Sårbarhetsskanner – funn, verter og mål', group: 'Admin', run: () => { location.href = 'admin.php?p=scan'; } },
+      { kind: 'nav', title: 'FortiGate', sub: 'SNMPv3-enheter på forsiden', group: 'Admin', run: () => { location.href = 'admin.php?p=fgt'; } },
     ];
   }
   function renderCmd() {
@@ -1135,6 +1137,10 @@ function portal(CFG) {
     } else if (e.key === 'Enter') {
       e.preventDefault();
       execCmd(cmdIdx, e.shiftKey);
+    } else if (e.key === 'Escape') {
+      // type=search tømmer feltet på første Esc i Chrome – lukk paletten med én gang i stedet
+      e.preventDefault();
+      cmdDlg.close();
     }
   });
   cmdList?.addEventListener('click', (e) => {
@@ -1148,6 +1154,94 @@ function portal(CFG) {
       if (cmdDlg?.open) cmdDlg.close(); else openCmd();
     }
   });
+
+  // -------------------------------------------------------------
+  //  Brannmurer: live data fra FortiGate via SNMPv3 (a=fgt)
+  // -------------------------------------------------------------
+  const fwGrid = $('fw-grid');
+  const nf = new Intl.NumberFormat('nb-NO');
+  function fmtBps(b) {
+    if (b == null) return '–';
+    const u = ['bit/s', 'kbit/s', 'Mbit/s', 'Gbit/s'];
+    let i = 0; while (b >= 1000 && i < u.length - 1) { b /= 1000; i++; }
+    return `${b >= 100 || i === 0 ? Math.round(b) : b.toFixed(1).replace('.', ',')} ${u[i]}`;
+  }
+  function fmtUptime(s) {
+    if (!s) return '–';
+    const d = Math.floor(s / 86400), t = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+    return d ? `${d} d ${t} t` : t ? `${t} t ${m} min` : `${m} min`;
+  }
+  const lvl = (v) => (v == null ? '' : v >= 85 ? 'dn' : v >= 65 ? 'wn' : 'ok');
+  function ring(v, label) {
+    const p = v == null ? 0 : Math.max(0, Math.min(100, v));
+    return `<div class="ring ${lvl(v)}"><svg viewBox="0 0 64 64" aria-hidden="true">
+        <circle class="ring-bg" cx="32" cy="32" r="26" pathLength="100"/>
+        <circle class="ring-fg" cx="32" cy="32" r="26" pathLength="100" stroke-dasharray="${p} 100" transform="rotate(-90 32 32)"/></svg>
+      <span class="ring-val">${v == null ? '–' : p}<small>%</small></span><span class="ring-lbl">${esc(label)}</span></div>`;
+  }
+  function spark(hist) {
+    if (!hist || hist.length < 2) return `<div class="fw-spark empty">${esc(L('fgt.traffic'))} – samler data …</div>`;
+    const W = 300, H = 56, max = Math.max(1, ...hist.map((h) => Math.max(h[1], h[2])));
+    const x = (i) => (i / (hist.length - 1)) * W, y = (v) => H - 3 - (v / max) * (H - 8);
+    const line = (k) => hist.map((h, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(h[k]).toFixed(1)}`).join('');
+    const last = hist[hist.length - 1];
+    return `<div class="fw-spark" title="${esc(L('fgt.traffic'))} siste ${Math.round((last[0] - hist[0][0]) / 60)} min · maks ${fmtBps(max)}"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+        <path class="sp-area" d="${line(1)}L${W},${H}L0,${H}Z"/><path class="sp-in" d="${line(1)}"/><path class="sp-out" d="${line(2)}"/></svg>
+      <div class="sp-legend"><span class="sp-k k-in">↓ ${fmtBps(last[1])}</span><span class="sp-k k-out">↑ ${fmtBps(last[2])}</span></div></div>`;
+  }
+  function fwCard(d) {
+    if (!d.ok) {
+      return `<header class="fw-top"><span class="dot down"></span><div class="fw-id"><b>${esc(d.name)}</b><span class="muted small mono">${esc(d.host)}</span></div><span class="tag gone">${esc(L('fgt.offline'))}</span></header>
+        <p class="fw-err small">${esc(d.error || '')}</p>`;
+    }
+    const ha = d.ha_mode > 1 ? `<span class="tag ${d.ha.every((m) => m.sync) ? 'new' : 'warn'}" title="${esc(d.ha.map((m) => `${m.name}: ${m.sync ? 'synk' : 'ikke synk'} · CPU ${m.cpu} % · minne ${m.mem} %`).join('\n'))}">HA ${d.ha_mode === 2 ? 'A-A' : 'A-P'} · ${d.ha.length} ${d.ha.every((m) => m.sync) ? '✓' : '!'}</span>` : '';
+    const vpnState = d.vpn_total ? (d.vpn_down.length ? 'wn' : 'ok') : '';
+    const ifs = d.ifs.map((i) => {
+      const cap = (i.speed || 0) * 1e6;
+      const pin = cap && i.in != null ? Math.min(100, (i.in / cap) * 100) : 0, pout = cap && i.out != null ? Math.min(100, (i.out / cap) * 100) : 0;
+      return `<div class="fw-if${i.up ? '' : ' down'}">
+          <span class="if-name"><span class="dot ${i.up ? 'up' : 'down'}"></span><b>${esc(i.name)}</b>${i.alias ? `<span class="muted"> ${esc(i.alias)}</span>` : ''}</span>
+          <span class="if-rate r-in">↓ ${fmtBps(i.in)}</span><span class="if-rate r-out">↑ ${fmtBps(i.out)}</span>
+          <svg class="if-bar" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="b-bg" width="100" height="6" rx="3"/><rect class="b-in" width="${pin.toFixed(2)}" height="3" rx="1.5"/><rect class="b-out" y="3" width="${pout.toFixed(2)}" height="3" rx="1.5"/></svg>
+        </div>`;
+    }).join('');
+    return `<header class="fw-top"><span class="dot up"></span>
+        <div class="fw-id"><b>${esc(d.name)}</b><span class="muted small">${esc(d.sysname)}${d.version ? ` · <span class="mono">${esc(d.version)}</span>` : ''}</span></div>${ha}</header>
+      <div class="fw-mid">
+        ${ring(d.cpu, L('fgt.cpu'))}${ring(d.mem, L('fgt.mem'))}${spark(d.hist)}
+      </div>
+        <div class="fw-stats">
+          <div><span>${esc(L('fgt.sessions'))}</span><b>${d.sessions == null ? '–' : nf.format(d.sessions)}</b><small>${d.ses_rate == null ? '' : nf.format(d.ses_rate) + '/s'}</small></div>
+          <div class="${vpnState}" title="${esc(d.vpn_down.length ? 'Nede: ' + d.vpn_down.join(', ') : '')}"><span>${esc(L('fgt.vpn'))}</span><b>${d.vpn_up}<small>/${d.vpn_total}</small></b><small>${d.vpn_down.length ? esc(d.vpn_down.slice(0, 2).join(', ')) + (d.vpn_down.length > 2 ? ' …' : '') + ' nede' : d.vpn_total ? 'alle oppe' : 'ingen'}</small></div>
+          <div><span>${esc(L('fgt.uptime'))}</span><b>${fmtUptime(d.uptime)}</b><small>${esc(d.serial || '')}</small></div>
+        </div>
+      <div class="fw-ifs">${ifs}</div>`;
+  }
+  let fwBusy = false;
+  async function pollFw() {
+    if (!fwGrid || fwBusy || document.hidden) return;
+    fwBusy = true;
+    try {
+      const d = await api({ a: 'fgt' });
+      if (d.error) throw new Error(d.error);
+      for (const dev of d.devices) {
+        const el = fwGrid.querySelector(`[data-fw="${CSS.escape(dev.id)}"]`);
+        if (!el) continue;
+        el.className = 'fw-card ' + (dev.ok ? 'st-' + (lvl(Math.max(dev.cpu ?? 0, dev.mem ?? 0)) || 'ok') + (dev.vpn_down?.length ? ' st-vpn' : '') : 'st-down');
+        el.innerHTML = fwCard(dev);
+      }
+      const t = $('fw-live');
+      if (t) { t.textContent = `LIVE · ${CFG.fgt.interval}s`; t.className = 'tag new'; }
+    } catch (e) {
+      const t = $('fw-live');
+      if (t) { t.textContent = 'feil'; t.className = 'tag gone'; t.title = e.message; }
+    } finally { fwBusy = false; }
+  }
+  if (fwGrid && CFG.fgt) {
+    pollFw();
+    setInterval(pollFw, CFG.fgt.interval * 1000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) pollFw(); });
+  }
 
   // -------------------------------------------------------------
   //  Oppstart

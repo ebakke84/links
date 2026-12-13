@@ -1,6 +1,8 @@
 <?php
 // Link Portal – lenker, monitor, kalkulatorer, nettverksverktøy og config-diff
 require __DIR__ . '/lib.php';
+require __DIR__ . '/fortigate.php';
+require __DIR__ . '/scanner.php';
 
 $views = ['links' => 'nav.links', 'monitor' => 'nav.monitor', 'calc' => 'nav.calc', 'tools' => 'nav.tools', 'diff' => 'nav.diff'];
 $nav = '<nav class="seg" id="nav">';
@@ -20,7 +22,12 @@ $jsCfg = [
     'liveDefault'   => (bool)setting('live_default', true),
     'gridInterval'  => max(10, (int)setting('grid_interval', 30)),
     'monInterval'   => max(3, (int)setting('monitor_interval', 5)),
+    'fgt'           => setting('fgt_front', true) && fgt_devices()
+                       ? ['interval' => max(5, (int)setting('fgt_interval', 10)), 'devices' => array_map(fn($d) => ['id' => $d['id'], 'name' => $d['name']], fgt_devices())]
+                       : null,
 ];
+$vuln = scan_summary();
+$showOps = $jsCfg['fgt'] || $vuln;
 
 page_head(t('nav.links'), $nav, $right);
 ?>
@@ -28,21 +35,51 @@ page_head(t('nav.links'), $nav, $right);
 
 <!-- ============ Lenker ============ -->
 <section id="v-links">
+  <?php if ($showOps): ?>
+  <div class="ops" id="ops">
+    <div class="ops-head">
+      <h2><?= icon('pulse') ?> <?= h(t($jsCfg['fgt'] ? 'fgt.title' : 'ops.title')) ?>
+        <?php if ($jsCfg['fgt']): ?><span id="fw-live" class="tag">…</span><?php endif; ?></h2>
+      <?php if ($vuln):
+        $worst = null;
+        foreach (SCAN_SEVERITIES as $sv) if ($vuln['counts'][$sv] > 0) { $worst = $sv; break; } ?>
+      <a class="vuln-chip<?= $worst ? ' sev-' . $worst : ($vuln['finished'] ? ' clean' : '') ?>" href="admin.php?p=scan" title="<?= h(t('vuln.title')) ?> – <?= h(scan_fmt_time($vuln['finished'])) ?>">
+        <svg class="i" viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+        <span class="vc-label"><?= h(t('vuln.title')) ?></span>
+        <?php if ($vuln['running']): ?><span class="vc-pill run"><?= h(t('vuln.running')) ?></span>
+        <?php elseif (!$vuln['finished']): ?><span class="vc-pill"><?= h(t('vuln.never')) ?></span>
+        <?php elseif (!$worst): ?><span class="vc-pill ok"><?= h(t('vuln.none')) ?></span>
+        <?php else: foreach (SCAN_SEVERITIES as $sv): if (!$vuln['counts'][$sv]) continue; ?>
+          <span class="vc-pill sev-<?= $sv ?>"><b><?= (int)$vuln['counts'][$sv] ?></b> <?= h(SCAN_SEV_NO[$sv]) ?></span>
+        <?php endforeach; endif; ?>
+        <?php if ($vuln['new']): ?><span class="vc-pill new">+<?= (int)$vuln['new'] ?> nye</span><?php endif; ?>
+      </a>
+      <?php endif; ?>
+    </div>
+    <?php if ($jsCfg['fgt']): ?>
+    <div id="fw-grid" class="fw-grid">
+      <?php foreach ($jsCfg['fgt']['devices'] as $d): ?>
+      <article class="fw-card loading" data-fw="<?= h($d['id']) ?>"><header class="fw-top"><span class="dot"></span><div class="fw-id"><b><?= h($d['name']) ?></b><span class="muted small">…</span></div></header><div class="fw-skel"></div></article>
+      <?php endforeach; ?>
+    </div>
+    <?php endif; ?>
+  </div>
+  <?php endif; ?>
   <div id="kpi-bar" class="kpi-bar" hidden>
     <button type="button" class="kpi kpi-up" data-kfilter="up">
-      <span class="kpi-head"><span>Oppe</span><span class="dot up"></span></span>
+      <span class="kpi-head"><span><?= h(t('kpi.up')) ?></span><span class="dot up"></span></span>
       <span class="kpi-val"><b id="kpi-up">0</b><span id="kpi-up-sub" class="kpi-sub"></span></span>
     </button>
     <button type="button" class="kpi kpi-warn" data-kfilter="warn">
-      <span class="kpi-head"><span>Tjeneste nede</span><span class="dot warn"></span></span>
-      <span class="kpi-val"><b id="kpi-warn">0</b><span class="kpi-sub">vert svarer ping</span></span>
+      <span class="kpi-head"><span><?= h(t('kpi.warn')) ?></span><span class="dot warn"></span></span>
+      <span class="kpi-val"><b id="kpi-warn">0</b><span class="kpi-sub"><?= h(t('kpi.warn_sub')) ?></span></span>
     </button>
     <button type="button" class="kpi kpi-down" data-kfilter="down">
-      <span class="kpi-head"><span>Helt nede</span><span class="dot down"></span></span>
-      <span class="kpi-val"><b id="kpi-down">0</b><span class="kpi-sub">klikk for filter</span></span>
+      <span class="kpi-head"><span><?= h(t('kpi.down')) ?></span><span class="dot down"></span></span>
+      <span class="kpi-val"><b id="kpi-down">0</b><span class="kpi-sub"><?= h(t('kpi.down_sub')) ?></span></span>
     </button>
     <div class="kpi kpi-lat">
-      <span class="kpi-head"><span>Snitt svartid</span><span id="kpi-live-tag" class="tag chg">LIVE</span></span>
+      <span class="kpi-head"><span><?= h(t('kpi.lat')) ?></span><span id="kpi-live-tag" class="tag chg">LIVE</span></span>
       <span class="kpi-val"><b id="kpi-lat">–</b><span id="kpi-checked" class="kpi-sub"></span></span>
     </div>
   </div>
@@ -252,7 +289,7 @@ page_head(t('nav.links'), $nav, $right);
 <dialog id="cmd-dlg" class="cmd-dlg">
   <div class="cmd-head">
     <?= icon('search') ?>
-    <input type="search" id="cmd-q" placeholder="Søk i kunder, lenker, IP-er eller hopp til verktøy …" autocomplete="off">
+    <input type="search" id="cmd-q" placeholder="<?= h(t('cmd.placeholder')) ?>" autocomplete="off">
     <kbd>ESC</kbd>
   </div>
   <div id="cmd-list" class="cmd-list" role="listbox"></div>
