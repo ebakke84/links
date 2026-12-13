@@ -24,10 +24,13 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `admin.php` | Admin-panel: tekster, innstillinger og data |
 | `lib.php` | Felles funksjoner: sikkerhetsheadere, datafiler, tekster, innlogging og layout |
 | `dns.php` | Intern DNS: soner og poster via PowerDNS-API-et (bare aktiv når DNS er installert) |
+| `fortigate.php` | Live data fra FortiGate via SNMPv3 (CPU, minne, sesjoner, HA, IPsec, trafikk per grensesnitt) |
+| `scanner.php` | Felles funksjoner for sårbarhetsskanneren (mål, tidsplan, resultater) |
 | `config.php` | Stien til datamappen (standard: `/var/lib/linkportal`) |
 | `app.js`, `theme.js`, `style.css` | Frontend |
 | `vendor/diff.min.js` | jsdiff 4.0.4 (BSD-lisens, se `vendor/diff.LICENSE`), brukes av Diff |
 | `bin/set-password.php` | CLI-skript som setter admin-passordet |
+| `bin/scan.php` | Kjører sårbarhetsskanningen (nmap + Nuclei). Startes av systemd, aldri av webserveren |
 | `deploy/` | Maler for PHP-FPM-pool og logrotate, og `linkportal-dns-sync` for intern DNS. nginx-, DNS- og systemd-oppsett genereres av `install.sh`. |
 
 ---
@@ -36,6 +39,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 
 | Fane | Innhold |
 |---|---|
+| **Drift** (øverst på forsiden) | Live kort per FortiGate: CPU og minne, sesjoner, HA-status og synk, IPsec-tunneler (hvilke som er nede), oppetid, trafikk per WAN-grensesnitt og en trafikkgraf. Oppdateres hvert 10. sekund. Ved siden av står en sårbarhetsbrikke med antall funn per alvorlighetsgrad. |
 | **Lenker** | Lenker gruppert per kunde/site, med søk og kategori. Grønn/rød statusprikk per lenke (hvert 30. sekund, kan slås av med puls-knappen). Lenker med tjeneste (`https://`, `ssh://`, `rdp://`, egen port) sjekkes på tjenesteporten, mens rene IP-adresser pinges. |
 | **Monitor** | Alle lenker med IP-adresse i én tabell, med status og svartidsgraf (hvert 5. sekund). «TJENESTE NEDE» betyr at verten svarer på ping, men ikke tjenesten. |
 | **Kalkulatorer** | VLSM · IP-oppslag og summering av nett · maske/wildcard/ACL (Cisco og FortiGate) · MAC-formatering og produsent · passord/PSK |
@@ -56,6 +60,8 @@ Hengelåsen øverst bestemmer om lenkene kan endres. Er den låst, vises verken 
 
 - **Tekster:** alle menyer, knapper og overskrifter kan få egen tekst. Tomt felt gir standardteksten.
 - **Innstillinger:** sidetittel og undertittel, intervall for statussjekk, om siden er låst og om live status er på når den åpnes, og bytte av admin-passord.
+- **FortiGate:** legg til brannmurer med SNMPv3-bruker (authPriv: SHA256/SHA512 + AES), test tilkoblingen og velg hvilke grensesnitt som vises. Siden viser også FortiOS-kommandoene som trengs. Passordene lagres bare på serveren (`fortigate.json`, 600) og sendes aldri til nettleseren.
+- **Sårbarheter** (når skanneren er installert): velg nett som skal skannes og unntak, tidsplan (hver natt, ukentlig eller bare manuelt) og «Skann nå». Viser funn sortert etter alvorlighet med CVE-lenker og tiltak, verter og åpne porter med versjoner, og hva som er endret siden forrige skanning. Se [Sårbarhetsskanner](#sårbarhetsskanner).
 - **DNS** (når intern DNS er installert): legg til og slett soner, legg inn A- og CNAME-poster, og test oppslag mot DNS-serveren. Se [Intern DNS](#intern-dns).
 - **Data:** eksport og import av lenker (lim inn JSON, også fra den gamle portalen), gjenoppretting fra backup og oppdatering av MAC-produsentlisten.
 
@@ -146,6 +152,7 @@ Bak proxy hentes ekte klient-IP fra proxyen, og trafikk som går utenom proxyen,
 | `--insecure-http` | Tillat `--tls none` uten proxy (kun test) |
 | `--import-links FIL` | Importer `links.json` fra den gamle portalen ved første installasjon |
 | `--no-oui` | Ikke last ned MAC-produsentlisten |
+| `--scanner` / `--no-scanner` | Installer / fjern sårbarhetsskanneren |
 | `--reconfigure` | Endre lagrede valg |
 | `--reset-passwords` | Sett nytt basic auth- og admin-passord |
 | `--uninstall [--purge]` | Fjern appen (`--purge`: også lenker/data, logger, systembruker) |
@@ -247,6 +254,79 @@ DNS kan også legges til på en eksisterende installasjon med `sudo ./install.sh
 - **SSL for interne navn:** Let's Encrypt via HTTP virker ikke, fordi navnene ikke kan nås utenfra. Bruk et wildcard-sertifikat (DNS-01, f.eks. via Cloudflare) med `--tls custom`.
 - **Avinstallering:** `--no-dns` eller `--uninstall` fjerner tjenester og oppsett, men beholder sonene i `/var/lib/powerdns/linkportal.sqlite3` (`--purge` sletter dem). Pakkene avinstalleres ikke.
 - **Test i en VM først**, for eksempel en ren Ubuntu i Proxmox med en VPN-klient, før du tar det i bruk på den delte serveren.
+
+---
+
+## FortiGate via SNMPv3
+
+Portalen henter data direkte fra FortiGate med SNMPv3 (bare lesing). `install.sh` installerer `php-snmp` for PHP-versjonen portalen bruker.
+
+På FortiGate (vises også i **Admin → FortiGate**):
+
+```
+config system snmp sysinfo
+    set status enable
+end
+config system snmp user
+    edit "linkportal"
+        set queries enable
+        set security-level auth-priv
+        set auth-proto sha256
+        set auth-pwd <autentiseringspassord>
+        set priv-proto aes
+        set priv-pwd <krypteringspassord>
+    next
+end
+config system interface
+    edit "internal"
+        append allowaccess snmp
+    next
+end
+```
+
+Tillat SNMP bare på grensesnittet portalserveren når FortiGate gjennom. Begrens gjerne med en local-in-policy til portalserverens IP. Svarene caches i 8 sekunder, så flere åpne faner gir ikke mer SNMP-trafikk. En enhet som ikke svarer, vises med rødt kort og feilmelding.
+
+Hentes: sysName, FortiOS-versjon, serienummer, oppetid, CPU, minne, disk, sesjoner og sesjoner/s, HA-modus og medlemmer med synkstatus, IPsec-tunneler (fase 1, oppe/nede) og 64-bits trafikktellere per grensesnitt (`ifHCInOctets`/`ifHCOutOctets`). Uten valg i admin vises alle `wan*`-grensesnitt.
+
+---
+
+## Sårbarhetsskanner
+
+Valgfritt. Installeres med `sudo ./install.sh --scanner` (eller svar ja under installasjonen).
+
+- **nmap** finner verter, åpne porter (de 1000 eller 100 vanligste) og versjoner.
+- **[Nuclei](https://github.com/projectdiscovery/nuclei)** sjekker det som svarer mot tusenvis av maler for kjente sårbarheter (CVE), feilkonfigurasjon, eksponerte paneler og utdatert programvare. **Malene oppdateres automatisk før hver skanning**, så nye CVE-er kommer med uten at du gjør noe.
+
+Nett, unntak og tidsplan velges i **Admin → Sårbarheter**. Maks /20 (4096 adresser) per mål, så legg inn flere mål for større nett.
+
+### Skånsom som standard
+
+- Ingen maler merket `dos`, `fuzz`, `intrusive` eller `bruteforce`. Test av standardpassord (`default-login`) er av, fordi det kan låse kontoer. Det kan slås på i admin.
+- Nuclei kjører med `-ni`: ingen tilbakekall til eksterne OAST-tjenester (interactsh). Ingenting om nettet ditt sendes ut.
+- Hastigheten er begrenset (standard 300 pakker/s i nmap, maks 150 forespørsler/s i Nuclei).
+- Skanningen kjører med `nice` og idle-I/O, og har et minnetak på 1,5 GB.
+
+### Hva skriptet setter opp
+
+| Hva | Detaljer |
+|---|---|
+| `nmap`, `unzip` | fra apt |
+| `/usr/local/lib/linkportal/bin/nuclei` | lastes ned fra GitHub, SHA256-sjekksummen kontrolleres. Ny versjon: kjør `install.sh` på nytt |
+| Systembruker `linkportal-scan` | ingen innlogging. Får `CAP_NET_RAW`/`CAP_NET_ADMIN` bare mens skanne-tjenesten kjører (ingen setuid) |
+| `/var/lib/linkportal-scan` | resultater (`latest.json`, de 20 siste kjøringene i `runs/`), Nuclei-maler og logg. Portalen leser via gruppa `linkportal` |
+| `linkportal-scan.service` | kjører `bin/scan.php` med `ProtectSystem=strict`, `NoNewPrivileges` og egen `/tmp` |
+| `linkportal-scan.timer` | hvert 15. min: skanner bare hvis tidsplanen sier det. Ingen cron |
+| `linkportal-scan-now.path` | «Skann nå» i admin skriver en trigger-fil som starter skanningen |
+
+PHP-FPM får aldri kjøre nmap eller Nuclei. Portalen leser bare resultatfilene. Resultatene vises bare i admin. Forsiden viser kun antall funn.
+
+```bash
+journalctl -u linkportal-scan -f        # følg en skanning
+sudo -u linkportal touch /var/lib/linkportal/scan-now.trigger   # skann nå (samme som knappen)
+sudo ./install.sh --no-scanner          # fjern (resultatene beholdes)
+```
+
+> Skann bare nett du selv har ansvar for.
 
 ---
 

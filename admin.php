@@ -2,6 +2,8 @@
 // Link Portal – admin: tekster, innstillinger, data og passord
 require __DIR__ . '/lib.php';
 require __DIR__ . '/dns.php';
+require __DIR__ . '/fortigate.php';
+require __DIR__ . '/scanner.php';
 admin_session_start();
 
 $hash   = (string)setting('admin_hash', '');
@@ -172,6 +174,77 @@ if ($a !== '') {
                 if (!dns_valid_zone($zone)) throw new RuntimeException('Ugyldig sone.');
                 $_SESSION['dns_test'] = ['name' => (string)($_POST['name'] ?? ''), 'out' => dns_test((string)($_POST['name'] ?? ''), $zone)];
                 break;
+
+            // ---------- FortiGate (SNMPv3) ----------
+            case 'fgt_save':
+                $devs = fgt_devices();
+                $id = (string)($_POST['id'] ?? '');
+                $idx = null;
+                foreach ($devs as $i => $d) if ($d['id'] === $id) $idx = $i;
+                $dev = fgt_clean($_POST, $idx !== null ? $devs[$idx] : null);
+                if ($idx !== null) $devs[$idx] = $dev; else $devs[] = $dev;
+                fgt_save_devices($devs);
+                @unlink(data_file('fgt-cache-' . $dev['id'] . '.json'));
+                flash("«{$dev['name']}» er lagret." . (isset($_POST['test']) ? ' Test: ' . fgt_test($dev) : ''));
+                $back = 'admin.php?p=fgt';
+                break;
+
+            case 'fgt_delete':
+                $id = (string)($_POST['id'] ?? '');
+                fgt_save_devices(array_values(array_filter(fgt_devices(), fn($d) => $d['id'] !== $id)));
+                @unlink(data_file('fgt-cache-' . preg_replace('/[^a-z0-9]/', '', $id) . '.json'));
+                flash('Enheten er fjernet.');
+                break;
+
+            case 'fgt_test':
+                $id = (string)($_POST['id'] ?? '');
+                foreach (fgt_devices() as $d) if ($d['id'] === $id) { flash('Svar fra ' . $d['name'] . ': ' . fgt_test($d)); break 2; }
+                throw new RuntimeException('Fant ikke enheten.');
+
+            case 'fgt_settings':
+                save_settings(['fgt_front' => isset($_POST['fgt_front']), 'fgt_interval' => max(5, min(300, (int)($_POST['fgt_interval'] ?? 10)))]);
+                flash('Lagret.');
+                break;
+
+            // ---------- Sårbarhetsskanner ----------
+            case 'scan_target_add':
+                $c = scan_config();
+                $t = scan_clean_target($_POST + ['enabled' => 1]);
+                foreach ($c['targets'] as $x) if ($x['cidr'] === $t['cidr']) throw new RuntimeException("{$t['cidr']} er allerede et mål.");
+                $c['targets'][] = $t;
+                scan_save_config($c);
+                flash("{$t['name']} ({$t['cidr']}) er lagt til.");
+                break;
+
+            case 'scan_target_toggle':
+            case 'scan_target_delete':
+                $c = scan_config();
+                $id = (string)($_POST['id'] ?? '');
+                $c['targets'] = array_values(array_filter(array_map(function ($t) use ($id, $a) {
+                    if ($t['id'] !== $id) return $t;
+                    return $a === 'scan_target_delete' ? null : array_merge($t, ['enabled' => empty($t['enabled'])]);
+                }, $c['targets'])));
+                scan_save_config($c);
+                break;
+
+            case 'scan_schedule':
+                $c = scan_config();
+                $mode = in_array($_POST['mode'] ?? '', ['off', 'daily', 'weekly'], true) ? $_POST['mode'] : 'daily';
+                $c['schedule'] = ['mode' => $mode, 'hour' => max(0, min(23, (int)($_POST['hour'] ?? 2))),
+                                  'weekday' => max(1, min(7, (int)($_POST['weekday'] ?? 7))), 'set_at' => time()];
+                $c['options'] = ['rate' => max(50, min(2000, (int)($_POST['rate'] ?? 300))),
+                                 'top_ports' => (int)($_POST['top_ports'] ?? 1000) === 100 ? 100 : 1000,
+                                 'default_login' => isset($_POST['default_login'])];
+                scan_save_config($c);
+                flash('Tidsplan og valg er lagret.');
+                break;
+
+            case 'scan_now':
+                if (!scan_enabled()) throw new RuntimeException('Skanneren er ikke installert.');
+                if (!array_filter(scan_config()['targets'], fn($t) => !empty($t['enabled']))) throw new RuntimeException('Legg til minst ett aktivt mål først.');
+                scan_trigger();
+                flash('Skanningen starter om noen sekunder.');
+                break;
         }
     } catch (Throwable $e) {
         flash($e instanceof RuntimeException ? $e->getMessage() : 'Feil: ' . $e->getMessage(), 'err');
@@ -191,6 +264,8 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     <a href="?p=settings" class="<?= $p === 'settings' ? 'on' : '' ?>">Innstillinger</a>
     <a href="?p=data" class="<?= $p === 'data' ? 'on' : '' ?>">Data</a>
     <?php if (dns_enabled()): ?><a href="?p=dns" class="<?= $p === 'dns' ? 'on' : '' ?>">DNS</a><?php endif; ?>
+    <a href="?p=fgt" class="<?= $p === 'fgt' ? 'on' : '' ?>">FortiGate</a>
+    <a href="?p=scan" class="<?= $p === 'scan' ? 'on' : '' ?>">Sårbarheter</a>
   </nav>
 </div>
 
@@ -407,6 +482,243 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     <input name="confirm_zone" placeholder="Skriv <?= h($z) ?>" autocomplete="off" required>
     <button class="btn danger">Slett sone</button>
   </form>
+</div>
+<?php endif; ?>
+<?php elseif ($p === 'fgt'):
+    $devs = fgt_devices();
+    $edit = null;
+    foreach ($devs as $d) if ($d['id'] === ($_GET['id'] ?? '')) $edit = $d;
+    $snmpOk = extension_loaded('snmp') || fgt_mock(); ?>
+<?php if (!$snmpOk): ?><div class="flash warn">PHP-utvidelsen <code>snmp</code> mangler. Kjør <code>sudo ./install.sh</code> på nytt (den installerer php-snmp).</div><?php endif; ?>
+<div class="card">
+  <h2>FortiGate-enheter <span class="muted">– live data via SNMPv3 på forsiden</span></h2>
+  <?php if (!$devs): ?><p class="muted small">Ingen enheter ennå. Legg til en under.</p><?php else: ?>
+  <table class="list admin">
+    <thead><tr><th>Navn</th><th>Adresse</th><th>Bruker</th><th>Sikkerhet</th><th>Grensesnitt</th><th></th></tr></thead>
+    <tbody>
+    <?php foreach ($devs as $d): ?>
+      <tr><td><strong><?= h($d['name']) ?></strong></td>
+        <td class="mono small"><?= h($d['host']) ?><?= $d['port'] !== 161 ? ':' . (int)$d['port'] : '' ?></td>
+        <td class="mono small"><?= h($d['user']) ?></td>
+        <td class="small"><?= h($d['auth_proto']) ?> / <?= h($d['priv_proto']) ?></td>
+        <td class="mono small"><?= h($d['interfaces'] ?: 'wan*') ?></td>
+        <td class="r nowrap">
+          <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="fgt_test"><input type="hidden" name="p" value="fgt"><input type="hidden" name="id" value="<?= h($d['id']) ?>"><button class="btn small">Test</button></form>
+          <a class="btn small" href="?p=fgt&amp;id=<?= h($d['id']) ?>">Endre</a>
+          <form method="post" class="inline" data-confirm="Fjerne <?= h($d['name']) ?>?"><?= csrf_field() ?><input type="hidden" name="a" value="fgt_delete"><input type="hidden" name="p" value="fgt"><input type="hidden" name="id" value="<?= h($d['id']) ?>"><button class="btn small danger">Fjern</button></form>
+        </td></tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+  <?php endif; ?>
+</div>
+
+<div class="card">
+  <h2><?= $edit ? 'Endre ' . h($edit['name']) : 'Legg til FortiGate' ?></h2>
+  <form method="post" class="grid" autocomplete="off">
+    <?= csrf_field() ?><input type="hidden" name="a" value="fgt_save"><input type="hidden" name="p" value="fgt"><input type="hidden" name="id" value="<?= h($edit['id'] ?? '') ?>">
+    <label>Navn<input name="name" value="<?= h($edit['name'] ?? '') ?>" placeholder="FGT-Hovedkontor"></label>
+    <label>Adresse (IP eller FQDN)<input name="host" required class="mono" value="<?= h($edit['host'] ?? '') ?>" placeholder="192.168.10.1"></label>
+    <label>UDP-port<input type="number" name="port" min="1" max="65535" value="<?= (int)($edit['port'] ?? 161) ?>"></label>
+    <label>SNMPv3-bruker<input name="user" required class="mono" value="<?= h($edit['user'] ?? '') ?>" placeholder="linkportal"></label>
+    <label>Autentisering<select name="auth_proto"><?php foreach (FGT_AUTH_PROTOS as $x): ?><option <?= ($edit['auth_proto'] ?? 'SHA256') === $x ? 'selected' : '' ?>><?= $x ?></option><?php endforeach; ?></select></label>
+    <label>Autentiseringspassord<input type="password" name="auth_pass" minlength="8" <?= $edit ? '' : 'required' ?> placeholder="<?= $edit ? 'uendret' : 'minst 8 tegn' ?>" autocomplete="new-password"></label>
+    <label>Kryptering<select name="priv_proto"><?php foreach (FGT_PRIV_PROTOS as $x): ?><option <?= ($edit['priv_proto'] ?? 'AES128') === $x ? 'selected' : '' ?>><?= $x ?></option><?php endforeach; ?></select></label>
+    <label>Krypteringspassord<input type="password" name="priv_pass" minlength="8" <?= $edit ? '' : 'required' ?> placeholder="<?= $edit ? 'uendret' : 'minst 8 tegn' ?>" autocomplete="new-password"></label>
+    <label class="wide">Grensesnitt som vises <span class="muted">(kommaseparert, f.eks. wan1, wan2, internal – tomt = alle wan*)</span><input name="interfaces" class="mono" value="<?= h($edit['interfaces'] ?? '') ?>"></label>
+    <div class="wide row">
+      <button class="btn primary">Lagre</button>
+      <button class="btn" name="test" value="1">Lagre og test</button>
+      <?php if ($edit): ?><a class="btn ghost" href="?p=fgt">Avbryt</a><?php endif; ?>
+    </div>
+  </form>
+  <p class="muted small">Passordene lagres bare på serveren (i <code>fortigate.json</code> i datamappa) og sendes aldri til nettleseren. Bruk en egen SNMP-bruker som bare kan lese.</p>
+</div>
+
+<div class="card">
+  <h2>Oppsett på FortiGate</h2>
+  <p class="muted small">Kjør i FortiOS-CLI (bytt brukernavn og passord). <code>aes</code> i FortiOS er AES128. Husk å tillate SNMP på grensesnittet som portalserveren når FortiGate gjennom, og gjerne en local-in-policy som bare slipper inn portalserverens IP.</p>
+  <pre class="mono small code">config system snmp sysinfo
+    set status enable
+end
+config system snmp user
+    edit "linkportal"
+        set queries enable
+        set query-port 161
+        set security-level auth-priv
+        set auth-proto sha256
+        set auth-pwd &lt;autentiseringspassord&gt;
+        set priv-proto aes
+        set priv-pwd &lt;krypteringspassord&gt;
+    next
+end
+config system interface
+    edit "internal"
+        append allowaccess snmp
+    next
+end</pre>
+</div>
+
+<div class="card">
+  <h2>Visning</h2>
+  <form method="post" class="grid">
+    <?= csrf_field() ?><input type="hidden" name="a" value="fgt_settings"><input type="hidden" name="p" value="fgt">
+    <label>Oppdater hvert (sek)<input type="number" name="fgt_interval" min="5" max="300" value="<?= (int)setting('fgt_interval', 10) ?>"></label>
+    <label class="check"><input type="checkbox" name="fgt_front" <?= setting('fgt_front', true) ? 'checked' : '' ?>> Vis brannmurene på forsiden</label>
+    <div class="wide"><button class="btn primary">Lagre</button></div>
+  </form>
+</div>
+
+<?php elseif ($p === 'scan'):
+    $scfg = scan_config();
+    $st  = scan_read('status.json') ?? [];
+    $l   = scan_read('latest.json');
+    $running = ($st['state'] ?? '') === 'running';
+    $sch = $scfg['schedule'];
+    $next = scan_next_slot($sch, time());
+    $counts = array_merge(array_fill_keys(SCAN_SEVERITIES, 0), (array)($l['counts'] ?? []));
+    $ch = $l['changes'] ?? [];
+    $newKeys = array_flip($ch['new_findings'] ?? []);
+    $sevF = in_array($_GET['sev'] ?? '', SCAN_SEVERITIES, true) ? $_GET['sev'] : ''; ?>
+<?php if (!scan_enabled()): ?>
+<div class="card">
+  <h2>Sårbarhetsskanneren er ikke installert</h2>
+  <p class="muted small">Den installeres med <code>sudo ./install.sh --scanner</code>. Da kommer <strong>nmap</strong> og <strong>Nuclei</strong> på plass, sammen med en egen systembruker og en systemd-timer.
+  Skanningen kjører utenfor webserveren, og malene med kjente sårbarheter oppdateres automatisk før hver kjøring.</p>
+</div>
+<?php else: ?>
+<div class="scan-head card<?= $running ? ' running' : '' ?>" id="scan-status" data-running="<?= $running ? 1 : 0 ?>">
+  <div class="scan-state">
+    <span class="dot <?= $running ? 'wn pulse' : ($l ? 'up' : '') ?>"></span>
+    <div>
+      <strong><?= $running ? h($st['phase'] ?: 'Skanner') : ($l ? 'Klar' : 'Ikke skannet ennå') ?></strong>
+      <div class="muted small">
+        <?php if ($running): ?>Startet <?= h(scan_fmt_time($st['started'] ?? null)) ?><?= ($st['targets'] ?? 0) > 1 ? ' · mål ' . (int)$st['target'] . ' av ' . (int)$st['targets'] : '' ?>
+        <?php else: ?>Sist: <?= h(scan_fmt_time($l['finished'] ?? null)) ?><?= $l ? ' (' . h(scan_fmt_dur((int)$l['duration'])) . ')' : '' ?> · Neste: <?= $sch['mode'] === 'off' ? 'bare manuelt' : h(scan_fmt_time($next)) ?><?php endif; ?>
+      </div>
+    </div>
+  </div>
+  <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="scan_now"><input type="hidden" name="p" value="scan">
+    <button class="btn primary" <?= $running ? 'disabled' : '' ?>><svg class="i"><use href="#i-go"/></svg> Skann nå</button></form>
+</div>
+<?php if (!empty($st['message']) && !$running): ?><div class="flash warn">Siste kjøring: <?= h($st['message']) ?></div><?php endif; ?>
+
+<?php if ($l): ?>
+<div class="sev-tiles">
+  <?php foreach (SCAN_SEVERITIES as $s): ?>
+  <a class="sev-tile sev-<?= $s ?><?= $sevF === $s ? ' on' : '' ?>" href="?p=scan<?= $sevF === $s ? '' : '&amp;sev=' . $s ?>#funn"><b><?= (int)$counts[$s] ?></b><span><?= SCAN_SEV_NO[$s] ?></span></a>
+  <?php endforeach; ?>
+  <div class="sev-tile"><b><?= count($l['hosts']) ?></b><span>Verter</span></div>
+  <div class="sev-tile"><b><?= (int)$l['ports'] ?></b><span>Åpne porter</span></div>
+</div>
+
+<?php if (empty($ch['first'])):
+    $chg = array_filter(['Nye funn' => count($ch['new_findings'] ?? []), 'Løst' => count($ch['resolved'] ?? []), 'Nye verter' => count($ch['new_hosts'] ?? []),
+                         'Borte' => count($ch['gone_hosts'] ?? []), 'Nye porter' => count($ch['new_ports'] ?? []), 'Lukkede porter' => count($ch['closed_ports'] ?? [])]); ?>
+<div class="card">
+  <h2>Endringer siden forrige skanning</h2>
+  <?php if (!$chg): ?><p class="muted small">Ingen endringer.</p><?php else: ?>
+  <div class="chg-list">
+    <?php foreach ($ch['new_hosts'] ?? [] as $x): ?><span class="tag new">+ vert <?= h($x) ?></span><?php endforeach; ?>
+    <?php foreach ($ch['gone_hosts'] ?? [] as $x): ?><span class="tag gone">− vert <?= h($x) ?></span><?php endforeach; ?>
+    <?php foreach ($ch['new_ports'] ?? [] as $x): ?><span class="tag warn">+ port <?= h($x) ?></span><?php endforeach; ?>
+    <?php foreach ($ch['closed_ports'] ?? [] as $x): ?><span class="tag">− port <?= h($x) ?></span><?php endforeach; ?>
+    <?php foreach ($ch['resolved'] ?? [] as $x): ?><span class="tag new">✓ løst: <?= h($x['name']) ?> (<?= h($x['matched']) ?>)</span><?php endforeach; ?>
+  </div>
+  <?php endif; ?>
+</div>
+<?php endif; ?>
+
+<div class="card" id="funn">
+  <h2>Funn<?= $sevF ? ' – ' . SCAN_SEV_NO[$sevF] : '' ?> <span class="muted">– Nuclei <?= h($l['nuclei'] ?: '') ?>, maler <?= h($l['templates'] ?: '') ?></span></h2>
+  <?php $list = array_filter($l['findings'], fn($f) => !$sevF || $f['severity'] === $sevF);
+  if (!$list): ?><p class="muted small">Ingen funn<?= $sevF ? ' med denne alvorlighetsgraden' : '' ?>. 👍</p><?php else: ?>
+  <div class="findings">
+  <?php foreach ($list as $f): ?>
+    <details class="finding sev-<?= h($f['severity']) ?>">
+      <summary>
+        <span class="sev-pill sev-<?= h($f['severity']) ?>"><?= SCAN_SEV_NO[$f['severity']] ?? h($f['severity']) ?></span>
+        <span class="f-name"><?= h($f['name']) ?><?= isset($newKeys[$f['key']]) ? ' <span class="tag new">ny</span>' : '' ?></span>
+        <span class="mono small f-where"><?= h($f['matched']) ?></span>
+      </summary>
+      <div class="f-body">
+        <?php if ($f['cve'] || $f['cvss']): ?><p class="small">
+          <?php foreach ($f['cve'] as $c): ?><a class="tag chg" href="https://nvd.nist.gov/vuln/detail/<?= h(rawurlencode($c)) ?>" target="_blank" rel="noopener noreferrer"><?= h($c) ?></a><?php endforeach; ?>
+          <?php if ($f['cvss']): ?><span class="tag">CVSS <?= h((string)$f['cvss']) ?></span><?php endif; ?></p><?php endif; ?>
+        <?php if ($f['description']): ?><p class="small"><?= nl2br(h($f['description'])) ?></p><?php endif; ?>
+        <?php if ($f['remediation']): ?><p class="small"><strong>Tiltak:</strong> <?= nl2br(h($f['remediation'])) ?></p><?php endif; ?>
+        <?php if ($f['extracted']): ?><p class="small mono"><?= h(implode(', ', array_map('strval', $f['extracted']))) ?></p><?php endif; ?>
+        <p class="small muted">Mal: <span class="mono"><?= h($f['id']) ?></span>
+        <?php foreach ($f['refs'] as $r): if (!preg_match('#^https?://#i', $r)) continue; ?> · <a href="<?= h($r) ?>" target="_blank" rel="noopener noreferrer"><?= h(parse_url($r, PHP_URL_HOST) ?: $r) ?></a><?php endforeach; ?></p>
+      </div>
+    </details>
+  <?php endforeach; ?>
+  </div>
+  <?php endif; ?>
+</div>
+
+<div class="card">
+  <h2>Verter og åpne porter</h2>
+  <?php if (!$l['hosts']): ?><p class="muted small">Fant ingen verter som svarte.</p><?php else: ?>
+  <table class="list admin">
+    <thead><tr><th>IP</th><th>Navn</th><th>Nett</th><th>Åpne porter</th></tr></thead>
+    <tbody>
+    <?php foreach ($l['hosts'] as $ip => $hh): ?>
+      <tr><td class="mono"><?= h((string)$ip) ?><?= in_array((string)$ip, $ch['new_hosts'] ?? [], true) ? ' <span class="tag new">ny</span>' : '' ?></td>
+        <td class="small"><?= h($hh['name']) ?></td><td class="small muted"><?= h($hh['target']) ?></td>
+        <td class="ports"><?php foreach ($hh['ports'] as $pp): ?><span class="port" title="<?= h(trim($pp['service'] . ' ' . $pp['version'])) ?>"><b><?= (int)$pp['port'] ?></b> <?= h($pp['service']) ?><?= $pp['version'] !== '' ? ' <i>' . h($pp['version']) . '</i>' : '' ?></span><?php endforeach; ?><?= !$hh['ports'] ? '<span class="muted small">–</span>' : '' ?></td></tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+  <?php endif; ?>
+</div>
+<?php endif; ?>
+
+<div class="card">
+  <h2>Mål <span class="muted">– nett som skannes (maks /20 per mål)</span></h2>
+  <?php if ($scfg['targets']): ?>
+  <table class="list admin">
+    <thead><tr><th>Navn</th><th>Nett</th><th>Unntak</th><th></th></tr></thead>
+    <tbody>
+    <?php foreach ($scfg['targets'] as $t): ?>
+      <tr class="<?= empty($t['enabled']) ? 'off' : '' ?>"><td><strong><?= h($t['name']) ?></strong><?= empty($t['enabled']) ? ' <span class="tag">av</span>' : '' ?></td>
+        <td class="mono small"><?= h($t['cidr']) ?></td><td class="mono small"><?= h($t['exclude'] ?: '–') ?></td>
+        <td class="r nowrap">
+          <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="scan_target_toggle"><input type="hidden" name="p" value="scan"><input type="hidden" name="id" value="<?= h($t['id']) ?>"><button class="btn small"><?= empty($t['enabled']) ? 'Slå på' : 'Slå av' ?></button></form>
+          <form method="post" class="inline" data-confirm="Fjerne <?= h($t['cidr']) ?>?"><?= csrf_field() ?><input type="hidden" name="a" value="scan_target_delete"><input type="hidden" name="p" value="scan"><input type="hidden" name="id" value="<?= h($t['id']) ?>"><button class="btn small danger">Fjern</button></form>
+        </td></tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+  <?php else: ?><p class="muted small">Ingen mål ennå.</p><?php endif; ?>
+  <h3>Nytt mål</h3>
+  <form method="post" class="grid" autocomplete="off">
+    <?= csrf_field() ?><input type="hidden" name="a" value="scan_target_add"><input type="hidden" name="p" value="scan">
+    <label>Navn<input name="name" placeholder="Kontor-LAN"></label>
+    <label>Nett (CIDR)<input name="cidr" required class="mono" placeholder="192.168.10.0/24"></label>
+    <label class="wide">Unntak <span class="muted">(valgfritt – IP-er eller nett som ikke skal røres, kommaseparert)</span><input name="exclude" class="mono" placeholder="192.168.10.1, 192.168.10.200/29"></label>
+    <div class="wide"><button class="btn primary">Legg til</button></div>
+  </form>
+</div>
+
+<div class="card">
+  <h2>Tidsplan og valg</h2>
+  <form method="post" class="grid">
+    <?= csrf_field() ?><input type="hidden" name="a" value="scan_schedule"><input type="hidden" name="p" value="scan">
+    <label>Kjør<select name="mode">
+      <option value="daily" <?= $sch['mode'] === 'daily' ? 'selected' : '' ?>>Hver natt</option>
+      <option value="weekly" <?= $sch['mode'] === 'weekly' ? 'selected' : '' ?>>Én gang i uka</option>
+      <option value="off" <?= $sch['mode'] === 'off' ? 'selected' : '' ?>>Bare manuelt</option></select></label>
+    <label>Ukedag (ukentlig)<select name="weekday"><?php foreach (SCAN_WEEKDAYS as $n => $wd): ?><option value="<?= $n ?>" <?= (int)$sch['weekday'] === $n ? 'selected' : '' ?>><?= $wd ?></option><?php endforeach; ?></select></label>
+    <label>Klokkeslett<select name="hour"><?php for ($hr = 0; $hr < 24; $hr++): ?><option value="<?= $hr ?>" <?= (int)$sch['hour'] === $hr ? 'selected' : '' ?>><?= sprintf('%02d:00', $hr) ?></option><?php endfor; ?></select></label>
+    <label>Porter per vert<select name="top_ports">
+      <option value="1000" <?= (int)$scfg['options']['top_ports'] === 1000 ? 'selected' : '' ?>>1000 vanligste</option>
+      <option value="100" <?= (int)$scfg['options']['top_ports'] === 100 ? 'selected' : '' ?>>100 vanligste (raskt)</option></select></label>
+    <label>Maks pakker per sekund<input type="number" name="rate" min="50" max="2000" value="<?= (int)$scfg['options']['rate'] ?>"></label>
+    <label class="check wide"><input type="checkbox" name="default_login" <?= !empty($scfg['options']['default_login']) ? 'checked' : '' ?>> Test standardpassord <span class="muted">(prøver innlogging – kan låse kontoer)</span></label>
+    <div class="wide"><button class="btn primary">Lagre</button></div>
+  </form>
+  <p class="muted small">Skanningen er laget for å være skånsom: ingen DoS-, fuzzing- eller inntrengende maler, og ingen tilbakekall til eksterne tjenester (Nuclei kjører med <code>-ni</code>). Den sjekker kjente sårbarheter (CVE), feilkonfigurasjon, utdaterte versjoner og eksponerte paneler.</p>
 </div>
 <?php endif; ?>
 <?php endif;

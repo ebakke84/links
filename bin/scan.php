@@ -1,0 +1,211 @@
+<?php
+// Link Portal – kjører sårbarhetsskanningen (nmap + Nuclei).
+// Startes av systemd (linkportal-scan.service) hvert 15. minutt og når admin trykker «Skann nå».
+// Skanner bare når tidsplanen sier det, eller når admin har bedt om det. --now tvinger en kjøring.
+//
+// Kjører som egen bruker (linkportal-scan) med CAP_NET_RAW, aldri i PHP-FPM.
+declare(strict_types=1);
+
+if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
+require __DIR__ . '/../lib.php';
+require __DIR__ . '/../scanner.php';
+
+$inst = scan_install();
+if (!$inst) { fwrite(STDERR, "Skanneren er ikke installert (scanner.json mangler).\n"); exit(0); }
+$dir    = scan_dir();
+$nmap   = (string)($inst['nmap'] ?? '/usr/bin/nmap');
+$nuclei = (string)($inst['nuclei'] ?? '/usr/local/lib/linkportal/bin/nuclei');
+$force  = in_array('--now', $argv, true);
+umask(027);
+
+// ---------- Hjelpere ----------
+function sw(string $file, array $data): void {   // atomisk skriving i resultatmappa
+    global $dir;
+    $tmp = "$dir/$file.tmp." . getmypid();
+    file_put_contents($tmp, json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+    rename($tmp, "$dir/$file");
+}
+function logln(string $msg): void {
+    global $dir;
+    file_put_contents("$dir/scan.log", '[' . date('Y-m-d H:i:s') . "] $msg\n", FILE_APPEND);
+}
+function status(array $s): void {
+    static $base = [];
+    $base = array_merge($base, $s);
+    sw('status.json', $base);
+}
+/** Kjør kommando uten skall; returnerer [exit-kode, stdout+stderr] */
+function run(array $cmd, int $timeout = 0): array {
+    $p = proc_open($cmd, [1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes);
+    if (!is_resource($p)) return [127, 'kunne ikke starte ' . $cmd[0]];
+    stream_set_blocking($pipes[1], false);
+    $out = ''; $start = time();
+    while (true) {
+        $chunk = stream_get_contents($pipes[1]);
+        if ($chunk !== false && $chunk !== '') $out .= $chunk;
+        $st = proc_get_status($p);
+        if (!$st['running']) { $out .= (string)stream_get_contents($pipes[1]); break; }
+        if ($timeout && time() - $start > $timeout) { proc_terminate($p); $out .= "\n[avbrutt etter {$timeout} s]"; break; }
+        usleep(200000);
+    }
+    fclose($pipes[1]);
+    $code = proc_close($p);
+    return [$st['running'] ? 124 : (int)($st['exitcode'] ?? $code), $out];
+}
+
+// ---------- Skal vi kjøre? ----------
+$lock = fopen("$dir/run.lock", 'c');
+if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) exit(0);   // kjører allerede
+
+$scfg     = scan_config();
+$prevSt  = scan_read('status.json') ?? [];
+$trigger = data_file('scan-now.trigger');
+$manual  = is_file($trigger) && filemtime($trigger) > (int)($prevSt['started'] ?? 0);
+$due     = scan_is_due($scfg, (int)($prevSt['started'] ?? 0), time());
+if (!$force && !$manual && !$due) exit(0);
+
+$targets = array_values(array_filter($scfg['targets'], fn($t) => !empty($t['enabled'])));
+$started = time();
+file_put_contents("$dir/scan.log", '');
+status(['state' => 'running', 'phase' => 'Starter', 'started' => $started, 'reason' => $manual || $force ? 'manuell' : 'tidsplan',
+        'target' => 0, 'targets' => count($targets), 'finished' => $prevSt['finished'] ?? null, 'message' => '']);
+logln('Start (' . ($manual || $force ? 'manuell' : 'tidsplan') . '), ' . count($targets) . ' mål');
+
+if (!$targets) {
+    status(['state' => 'idle', 'phase' => '', 'finished' => time(), 'message' => 'Ingen aktive mål – legg til nett under Mål.']);
+    exit(0);
+}
+
+$opt  = $scfg['options'];
+$rate = max(50, min(2000, (int)$opt['rate']));
+$top  = in_array((int)$opt['top_ports'], [100, 1000], true) ? (int)$opt['top_ports'] : 1000;
+
+// ---------- 1. Oppdater Nuclei-malene ----------
+status(['phase' => 'Oppdaterer sårbarhetsmaler']);
+[$rc, $o] = run([$nuclei, '-update-templates', '-duc', '-silent', '-nc'], 600);
+logln("nuclei -update-templates: exit $rc " . trim(substr($o, -300)));
+[, $o] = run([$nuclei, '-version', '-duc', '-nc'], 60);
+$nucleiVer = preg_match('/Nuclei Engine Version:\s*(v[\d.]+)/i', $o, $m) ? $m[1] : '';
+$tplVer    = preg_match('/Templates Version:\s*(v[\d.]+)/i', $o, $m) ? $m[1] : '';
+
+// ---------- 2. nmap: verter, åpne porter og versjoner ----------
+$hosts = []; $errors = [];
+foreach ($targets as $i => $t) {
+    status(['phase' => "Finner verter og porter i {$t['name']} ({$t['cidr']})", 'target' => $i + 1]);
+    $gnmap = "$dir/nmap-{$t['id']}.gnmap";
+    @unlink($gnmap);
+    $args = ['-sV', '--version-light', '-T4', '--top-ports', (string)$top, '--open', '--max-retries', '2',
+             '--host-timeout', '10m', '--max-rate', (string)$rate, '-oG', $gnmap];
+    if ($t['exclude'] !== '') array_push($args, '--exclude', $t['exclude']);
+    // SYN-skann med CAP_NET_RAW; faller tilbake til vanlig TCP-tilkobling uten
+    [$rc, $o] = run(array_merge([$nmap, '--privileged', '-sS', '-PE', '-PS22,80,443,3389,8080', '-PA80,443'], $args, [$t['cidr']]), 5400);
+    if ($rc !== 0 && !is_file($gnmap)) {
+        logln("nmap --privileged feilet (exit $rc), prøver uten: " . trim(substr($o, -200)));
+        [$rc, $o] = run(array_merge([$nmap, '-sT', '-PS22,80,443,3389,8080'], $args, [$t['cidr']]), 5400);
+    }
+    if ($rc !== 0) { $errors[] = "{$t['name']}: nmap exit $rc"; logln("nmap feilet for {$t['cidr']}: " . trim(substr($o, -300))); }
+    foreach (is_file($gnmap) ? file($gnmap, FILE_IGNORE_NEW_LINES) : [] as $line) {
+        if (!preg_match('/^Host: (\S+) \(([^)]*)\)\t(.*)$/', $line, $m)) continue;
+        $ip = $m[1];
+        $hosts[$ip] ??= ['name' => $m[2], 'target' => $t['name'], 'ports' => []];
+        if ($m[2] !== '') $hosts[$ip]['name'] = $m[2];
+        if (preg_match('/Ports: (.*?)(\t|$)/', $m[3], $pm)) {
+            foreach (explode(', ', $pm[1]) as $p) {
+                $f = explode('/', $p);
+                if (($f[1] ?? '') !== 'open') continue;
+                $hosts[$ip]['ports'][(int)$f[0]] = ['port' => (int)$f[0], 'proto' => $f[2] ?? 'tcp', 'service' => str_replace('|', '/', $f[4] ?? ''),
+                    'version' => trim(str_replace('|', '/', $f[6] ?? ''))];
+            }
+        }
+    }
+    @unlink($gnmap);
+    logln("{$t['cidr']}: ferdig");
+}
+foreach ($hosts as &$h) { ksort($h['ports']); $h['ports'] = array_values($h['ports']); }
+unset($h);
+uksort($hosts, fn($a, $b) => ip2long($a) <=> ip2long($b));
+$nPorts = array_sum(array_map(fn($h) => count($h['ports']), $hosts));
+logln(count($hosts) . " verter, $nPorts åpne porter");
+
+// ---------- 3. Nuclei mot det som er funnet ----------
+$findings = [];
+if ($nPorts) {
+    status(['phase' => "Ser etter sårbarheter på $nPorts åpne porter", 'target' => count($targets)]);
+    $list = "$dir/nuclei-targets.txt"; $outF = "$dir/nuclei-out.jsonl";
+    $lines = [];
+    foreach ($hosts as $ip => $h) foreach ($h['ports'] as $p) $lines[] = "$ip:{$p['port']}";
+    file_put_contents($list, implode("\n", $lines) . "\n");
+    @unlink($outF);
+    $etags = 'dos,fuzz,intrusive,bruteforce' . (!empty($opt['default_login']) ? '' : ',default-login');
+    [$rc, $o] = run([$nuclei, '-l', $list, '-jsonl', '-o', $outF, '-silent', '-nc', '-duc',
+        '-ni',                                   // ingen interactsh: ingenting sendes til eksterne OAST-tjenester
+        '-severity', implode(',', SCAN_SEVERITIES), '-etags', $etags,
+        '-rl', (string)min(150, $rate), '-c', '15', '-bs', '15', '-timeout', '5', '-retries', '1', '-mhe', '5'], 14400);
+    if ($rc !== 0) { $errors[] = "nuclei exit $rc"; logln('nuclei: ' . trim(substr($o, -300))); }
+    foreach (is_file($outF) ? file($outF, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : [] as $line) {
+        $j = json_decode($line, true);
+        if (!is_array($j)) continue;
+        $info = $j['info'] ?? [];
+        $sev = strtolower((string)($info['severity'] ?? ''));
+        if (!in_array($sev, SCAN_SEVERITIES, true)) continue;
+        $matched = (string)($j['matched-at'] ?? $j['host'] ?? '');
+        $key = ($j['template-id'] ?? '') . '|' . $matched;
+        $cves = array_values(array_filter((array)($info['classification']['cve-id'] ?? []), 'is_string'));
+        $findings[$key] = [
+            'key' => $key, 'id' => (string)($j['template-id'] ?? ''), 'name' => (string)($info['name'] ?? ''), 'severity' => $sev,
+            'cve' => array_map('strtoupper', $cves), 'cvss' => $info['classification']['cvss-score'] ?? null,
+            'ip' => (string)($j['ip'] ?? ''), 'port' => (string)($j['port'] ?? ''), 'matched' => $matched,
+            'description' => trim((string)($info['description'] ?? '')), 'remediation' => trim((string)($info['remediation'] ?? '')),
+            'refs' => array_slice(array_values(array_filter((array)($info['reference'] ?? []), 'is_string')), 0, 5),
+            'extracted' => array_slice(array_values((array)($j['extracted-results'] ?? [])), 0, 5),
+        ];
+    }
+    @unlink($list); @unlink($outF);
+}
+$order = array_flip(SCAN_SEVERITIES);
+uasort($findings, fn($a, $b) => [$order[$a['severity']], $a['matched']] <=> [$order[$b['severity']], $b['matched']]);
+$counts = array_fill_keys(SCAN_SEVERITIES, 0);
+foreach ($findings as $f) $counts[$f['severity']]++;
+
+// ---------- 4. Endringer siden forrige kjøring ----------
+$prev = scan_read('latest.json');
+$changes = ['first' => $prev === null, 'new_hosts' => [], 'gone_hosts' => [], 'new_ports' => [], 'closed_ports' => [], 'new_findings' => [], 'resolved' => []];
+if ($prev) {
+    // Bare sammenlign adresser som ble skannet begge gangene (et nytt mål gir ikke «nye verter»)
+    $ranges = fn(array $ts) => array_filter(array_map(fn($t) => scan_cidr_range((string)($t['cidr'] ?? '')), $ts));
+    $nowR = $ranges($targets); $prevR = $ranges((array)($prev['targets'] ?? []));
+    $in = function (int $n, array $rs): bool { foreach ($rs as $r) if ($n >= $r[0] && $n <= $r[1]) return true; return false; };
+    $inScope = fn(string $ip) => ($n = ip2long($ip)) !== false && $in($n, $nowR) && $in($n, $prevR);
+    $ph = array_filter((array)($prev['hosts'] ?? []), fn($ip) => $inScope((string)$ip), ARRAY_FILTER_USE_KEY);
+    $portKeys = fn($hs) => array_merge([], ...array_map(fn($ip, $h) => array_map(fn($p) => "$ip:{$p['port']}", $h['ports']), array_keys($hs), array_values($hs)));
+    $hs = array_filter($hosts, fn($ip) => $inScope((string)$ip), ARRAY_FILTER_USE_KEY);
+    $changes['new_hosts']    = array_values(array_diff(array_keys($hs), array_keys($ph)));
+    $changes['gone_hosts']   = array_values(array_diff(array_keys($ph), array_keys($hosts)));
+    $nowPorts = $portKeys($hs); $oldPorts = $portKeys($ph);
+    $changes['new_ports']    = array_values(array_diff($nowPorts, $oldPorts));
+    $changes['closed_ports'] = array_values(array_diff($oldPorts, $nowPorts));
+    $pf = [];
+    foreach ((array)($prev['findings'] ?? []) as $f) if ($inScope((string)($f['ip'] ?? ''))) $pf[$f['key']] = $f;
+    $nf = array_filter($findings, fn($f) => $inScope($f['ip']));
+    $changes['new_findings'] = array_values(array_diff(array_keys($nf), array_keys($pf)));
+    foreach (array_diff_key($pf, $nf) as $f) $changes['resolved'][] = ['name' => $f['name'], 'severity' => $f['severity'], 'matched' => $f['matched']];
+}
+
+// ---------- 5. Lagre ----------
+$finished = time();
+$result = [
+    'started' => $started, 'finished' => $finished, 'duration' => $finished - $started,
+    'targets' => array_map(fn($t) => ['name' => $t['name'], 'cidr' => $t['cidr']], $targets),
+    'hosts' => $hosts, 'findings' => array_values($findings), 'counts' => $counts, 'ports' => $nPorts,
+    'changes' => $changes, 'errors' => $errors, 'nuclei' => $nucleiVer, 'templates' => $tplVer,
+];
+@mkdir("$dir/runs", 0750);
+sw('runs/' . date('Ymd-His', $started) . '.json', $result);
+sw('latest.json', $result);
+$runs = glob("$dir/runs/*.json") ?: [];
+sort($runs);
+foreach (array_slice($runs, 0, max(0, count($runs) - SCAN_KEEP_RUNS)) as $f) @unlink($f);
+
+status(['state' => 'idle', 'phase' => '', 'finished' => $finished, 'message' => $errors ? implode('; ', $errors) : '']);
+logln("Ferdig på " . scan_fmt_dur($finished - $started) . ': ' . count($findings) . ' funn (' .
+      implode(', ', array_map(fn($s) => "$s {$counts[$s]}", SCAN_SEVERITIES)) . ')');

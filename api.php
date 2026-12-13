@@ -116,6 +116,15 @@ if ($api === 'links') {
 }
 
 // ---------------------------------------------------------------------
+//  FortiGate (SNMPv3) – live status til forsiden
+// ---------------------------------------------------------------------
+if ($api === 'fgt') {
+    require __DIR__ . '/fortigate.php';
+    $devs = fgt_devices();
+    out(['devices' => array_map('fgt_status', $devs), 'interval' => max(5, (int)setting('fgt_interval', 10))]);
+}
+
+// ---------------------------------------------------------------------
 //  Nettverksverktøy
 // ---------------------------------------------------------------------
 if ($api === 'tools') {

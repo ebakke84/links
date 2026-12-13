@@ -1,0 +1,110 @@
+<?php
+// Link Portal – sårbarhetsskanner: felles for admin (PHP-FPM) og kjøringen (bin/scan.php).
+// Skanningen kjører ALDRI i PHP-FPM: admin skriver bare oppsett og en trigger-fil, og en egen
+// systemd-tjeneste (linkportal-scan) med egen bruker gjør jobben med nmap og Nuclei.
+declare(strict_types=1);
+
+const SCAN_SEVERITIES  = ['critical', 'high', 'medium', 'low'];
+const SCAN_MAX_ADDRS   = 4096;      // største mål: /20
+const SCAN_KEEP_RUNS   = 20;
+const SCAN_SEV_NO      = ['critical' => 'Kritisk', 'high' => 'Høy', 'medium' => 'Middels', 'low' => 'Lav'];
+const SCAN_WEEKDAYS    = [1 => 'mandag', 2 => 'tirsdag', 3 => 'onsdag', 4 => 'torsdag', 5 => 'fredag', 6 => 'lørdag', 7 => 'søndag'];
+
+/** Oppsett skrevet av install.sh (finnes bare når skanneren er installert) */
+function scan_install(): ?array {
+    $c = read_json('scanner.json', []);
+    return empty($c['dir']) ? null : $c;
+}
+function scan_enabled(): bool { return scan_install() !== null; }
+function scan_dir(): string { return rtrim((string)(scan_install()['dir'] ?? '/var/lib/linkportal-scan'), '/'); }
+
+function scan_read(string $file): ?array {
+    $f = scan_dir() . '/' . $file;
+    if (!is_file($f)) return null;
+    $d = json_decode((string)@file_get_contents($f), true);
+    return is_array($d) ? $d : null;
+}
+
+function scan_config(): array {
+    $c = read_json('scan.json', []);
+    return [
+        'targets'  => array_values(array_filter($c['targets'] ?? [], 'is_array')),
+        'schedule' => array_merge(['mode' => 'daily', 'hour' => 2, 'weekday' => 7, 'set_at' => time()], (array)($c['schedule'] ?? [])),
+        'options'  => array_merge(['rate' => 300, 'top_ports' => 1000, 'default_login' => false], (array)($c['options'] ?? [])),
+    ];
+}
+function scan_save_config(array $c): void { write_json('scan.json', $c); }
+function scan_trigger(): void { @file_put_contents(data_file('scan-now.trigger'), date('c') . "\n"); }
+
+/** IPv4 CIDR → [start, slutt] som heltall */
+function scan_cidr_range(string $cidr): ?array {
+    if (!preg_match('#^(\d{1,3}(?:\.\d{1,3}){3})(?:/(\d{1,2}))?$#', trim($cidr), $m)) return null;
+    $ip = ip2long($m[1]);
+    $p = isset($m[2]) && $m[2] !== '' ? (int)$m[2] : 32;
+    if ($ip === false || $p > 32) return null;
+    $size = 2 ** (32 - $p);
+    $start = intdiv($ip, $size) * $size;
+    return [$start, $start + $size - 1];
+}
+
+function scan_clean_target(array $in): array {
+    $name = str_cut(trim((string)($in['name'] ?? '')), 60);
+    $cidr = trim((string)($in['cidr'] ?? ''));
+    $r = scan_cidr_range($cidr);
+    if ($r === null) throw new RuntimeException('Skriv nettet som IPv4-CIDR, f.eks. 192.168.10.0/24.');
+    if ($r[1] - $r[0] + 1 > SCAN_MAX_ADDRS) throw new RuntimeException('Nettet er for stort (maks /20 = 4 096 adresser per mål). Del det opp.');
+    [$s] = $r;
+    $p = (int)(explode('/', $cidr)[1] ?? 32);
+    $cidr = long2ip($s) . '/' . $p;
+    $ex = [];
+    foreach (preg_split('/[\s,]+/', trim((string)($in['exclude'] ?? ''))) ?: [] as $x) {
+        if ($x === '') continue;
+        if (scan_cidr_range($x) === null) throw new RuntimeException("Ugyldig unntak: «{$x}». Bruk IP eller CIDR.");
+        $ex[] = $x;
+    }
+    return ['id' => $in['id'] ?? bin2hex(random_bytes(4)), 'name' => $name !== '' ? $name : $cidr, 'cidr' => $cidr,
+            'exclude' => implode(',', $ex), 'enabled' => !empty($in['enabled'])];
+}
+
+/** Siste planlagte tidspunkt (≤ nå) for tidsplanen, eller null hvis av */
+function scan_last_slot(array $sch, int $now): ?int {
+    if (($sch['mode'] ?? 'off') === 'off') return null;
+    $slot = (int)strtotime(date('Y-m-d', $now) . sprintf(' %02d:00:00', (int)$sch['hour']));
+    if ($sch['mode'] === 'weekly') $slot = (int)strtotime(sprintf('%+d days', (int)$sch['weekday'] - (int)date('N', $now)), $slot);
+    if ($slot > $now) $slot = (int)strtotime($sch['mode'] === 'weekly' ? '-7 days' : '-1 day', $slot);
+    return $slot;
+}
+function scan_next_slot(array $sch, int $now): ?int {
+    $last = scan_last_slot($sch, $now);
+    if ($last === null) return null;
+    return (int)strtotime($sch['mode'] === 'weekly' ? '+7 days' : '+1 day', $last);
+}
+/** Skal tidsplanen starte en skanning nå? (aldri før første tidspunkt etter at planen ble satt) */
+function scan_is_due(array $cfg, int $lastStart, int $now): bool {
+    $slot = scan_last_slot($cfg['schedule'], $now);
+    return $slot !== null && max($lastStart, (int)$cfg['schedule']['set_at']) < $slot;
+}
+
+function scan_fmt_time(?int $ts): string {
+    if (!$ts) return '–';
+    $d = date('Y-m-d', $ts);
+    $day = $d === date('Y-m-d') ? 'i dag' : ($d === date('Y-m-d', strtotime('-1 day')) ? 'i går' : ($d === date('Y-m-d', strtotime('+1 day')) ? 'i morgen' : date('d.m.Y', $ts)));
+    return $day . ' ' . date('H:i', $ts);
+}
+function scan_fmt_dur(int $s): string {
+    return $s < 60 ? "{$s} s" : ($s < 3600 ? intdiv($s, 60) . ' min ' . ($s % 60) . ' s' : intdiv($s, 3600) . ' t ' . intdiv($s % 3600, 60) . ' min');
+}
+
+/** Kort sammendrag til forsiden */
+function scan_summary(): ?array {
+    if (!scan_enabled()) return null;
+    $l = scan_read('latest.json');
+    $st = scan_read('status.json') ?? [];
+    return [
+        'running'  => ($st['state'] ?? '') === 'running',
+        'finished' => $l['finished'] ?? null,
+        'counts'   => array_merge(array_fill_keys(SCAN_SEVERITIES, 0), (array)($l['counts'] ?? [])),
+        'hosts'    => isset($l['hosts']) ? count($l['hosts']) : null,
+        'new'      => count($l['changes']['new_findings'] ?? []),
+    ];
+}
