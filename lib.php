@@ -138,6 +138,22 @@ function settings(bool $reload = false): array {
     return $s;
 }
 function setting(string $k, $default = null) { return settings()[$k] ?? $default; }
+
+/** Forsidens widget-oppsett: rekkefølge, bredde (av 12), kompakt og skjult. null = standardoppsett. */
+const DASH_WIDTHS = [3, 4, 6, 8, 12];
+function dash_clean($in): ?array {
+    if (!is_array($in) || !isset($in['items']) || !is_array($in['items'])) return null;
+    $out = []; $seen = [];
+    foreach (array_slice($in['items'], 0, 300) as $it) {
+        if (!is_array($it) || !is_string($it['id'] ?? null)) continue;
+        $id = str_cut(trim($it['id']), 160);
+        if ($id === '' || isset($seen[$id]) || !preg_match('/^(fgt|grp|status|vuln)(:|$)/', $id)) continue;
+        $seen[$id] = true;
+        $out[] = ['id' => $id, 'w' => in_array((int)($it['w'] ?? 0), DASH_WIDTHS, true) ? (int)$it['w'] : 6,
+                  'c' => !empty($it['c']), 'h' => !empty($it['h'])];
+    }
+    return ['items' => $out];
+}
 function save_settings(array $changes): void {
     update_json('settings.json', fn($s) => array_merge($s, $changes));
 }
@@ -177,15 +193,19 @@ function label_groups(): array {
             'btn.cancel'       => 'Avbryt',
         ],
         'Forside: status og brannmurer' => [
+            'dash.edit'        => 'Tilpass',
+            'dash.done'        => 'Ferdig',
+            'dash.reset'       => 'Tilbakestill',
+            'dash.hidden'      => 'Skjulte widgets',
+            'dash.hint'        => 'Dra kortene for å flytte dem. Velg bredde, kompakt visning eller skjul.',
+            'status.title'     => 'Tjenester',
             'kpi.up'           => 'Oppe',
             'kpi.warn'         => 'Tjeneste nede',
             'kpi.warn_sub'     => 'vert svarer ping',
             'kpi.down'         => 'Helt nede',
             'kpi.down_sub'     => 'klikk for filter',
-            'kpi.lat'          => 'Snitt svartid',
+            'kpi.lat'          => 'Svartid',
             'kpi.filter'       => 'Filter',
-            'ops.title'        => 'Drift',
-            'fgt.title'        => 'Brannmurer',
             'fgt.cpu'          => 'CPU',
             'fgt.mem'          => 'Minne',
             'fgt.sessions'     => 'Sesjoner',
@@ -197,6 +217,7 @@ function label_groups(): array {
             'vuln.none'        => 'Ingen funn',
             'vuln.running'     => 'Skanner …',
             'vuln.never'       => 'Ikke skannet ennå',
+            'vuln.open'        => 'Åpne',
             'cmd.placeholder'  => 'Søk i kunder, lenker, IP-er eller hopp til verktøy …',
         ],
         'Monitor' => [
@@ -326,6 +347,14 @@ function icon_sprite(): string {
         'warn'   => '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.5"/>',
         'info'   => '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
         'go'     => '<path d="M5 12h14M13 6l6 6-6 6"/>',
+        'grid'   => '<rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="5" rx="2"/><rect x="13" y="10" width="8" height="11" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/>',
+        'grip'   => '<circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/>',
+        'eyeoff' => '<path d="M3 3l18 18"/><path d="M10.6 6.1A9.8 9.8 0 0 1 12 6c5 0 9 6 9 6a17 17 0 0 1-2.8 3.3M6.6 7.6C4.4 9.1 3 12 3 12s4 6 9 6a8.8 8.8 0 0 0 4.4-1.2"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+        'left'   => '<path d="M15 6l-6 6 6 6"/>',
+        'right'  => '<path d="M9 6l6 6-6 6"/>',
+        'shrink' => '<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>',
+        'expand' => '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
+        'shield' => '<path d="M12 3 4 6v6c0 5 3.4 8.6 8 10 4.6-1.4 8-5 8-10V6z"/>',
     ];
     $out = '<svg class="sprite" aria-hidden="true">';
     foreach ($sym as $id => $paths) {

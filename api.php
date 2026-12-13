@@ -116,6 +116,22 @@ if ($api === 'links') {
 }
 
 // ---------------------------------------------------------------------
+//  Oppsett av forsiden (widgets)
+// ---------------------------------------------------------------------
+if ($api === 'layout') {
+    if ($method === 'GET') out(['layout' => setting('dashboard')]);
+    if ($method !== 'POST') fail(405, 'Bare GET og POST');
+    $raw = (string)file_get_contents('php://input');
+    if (strlen($raw) > 65536) fail(413, 'For mye data');
+    $in = json_decode($raw, true);
+    if (!is_array($in) || !array_key_exists('layout', $in)) fail(400, 'Ugyldig format');
+    $layout = $in['layout'] === null ? null : dash_clean($in['layout']);
+    if ($in['layout'] !== null && $layout === null) fail(400, 'Ugyldig oppsett');
+    try { save_settings(['dashboard' => $layout]); } catch (RuntimeException $e) { fail(500, $e->getMessage()); }
+    out(['status' => 'ok', 'layout' => $layout]);
+}
+
+// ---------------------------------------------------------------------
 //  FortiGate (SNMPv3) – live status til forsiden
 // ---------------------------------------------------------------------
 if ($api === 'fgt') {

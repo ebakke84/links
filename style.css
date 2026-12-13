@@ -210,11 +210,10 @@ label.check input { width:auto; margin:0; accent-color:var(--blue); }
 .bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:14px 0 10px; }
 footer { color:var(--mut); font-size:12px; margin-top:14px; }
 
-/* Mission Control KPI-linje */
-.kpi-bar {
-  display:grid; grid-template-columns:repeat(4, minmax(0, 1fr));
-  gap:10px; margin-bottom:14px;
-}
+/* Status-widget: fire KPI-fliser (2×2 når smal, på rad når bred) */
+.kpi-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; flex:1; }
+.kpi-grid .kpi { box-shadow:none; background:var(--hov); backdrop-filter:none; -webkit-backdrop-filter:none; padding:10px 12px; justify-content:space-between; }
+@container (min-width:620px) { .kpi-grid { grid-template-columns:repeat(4, minmax(0, 1fr)); } }
 .kpi {
   display:flex; flex-direction:column; gap:6px; text-align:left;
   padding:12px 14px; border-radius:14px;
@@ -322,7 +321,86 @@ body:not(.locked) #lock .when-unlocked { display:flex; }
 .search input { padding-left:34px; }
 
 /* Lenker gruppert per kunde med helse-aksent */
-.groups { display:grid; grid-template-columns:repeat(auto-fill,minmax(420px,1fr)); gap:14px; align-items:start; }
+/* ============ Forsiden som widget-rutenett (12 kolonner) ============ */
+.dash { display:grid; grid-template-columns:repeat(12, minmax(0, 1fr)); column-gap:14px; row-gap:0; grid-auto-rows:4px; grid-auto-flow:row dense; align-items:start; }
+.dash > * { margin-bottom:14px; }
+.dash > .w { grid-column:span 6; min-width:0; position:relative; container-type:inline-size; }
+.dash > .span-3 { grid-column:span 3; }
+.dash > .span-4 { grid-column:span 4; }
+.dash > .span-6 { grid-column:span 6; }
+.dash > .span-8 { grid-column:span 8; }
+.dash > .span-12 { grid-column:span 12; }
+.dash > .w-off { display:none; }
+.dash > .w-msg { grid-column:1 / -1; }
+@media (max-width:1180px) {
+  .dash > .span-3 { grid-column:span 6; }
+  .dash > .span-4, .dash > .span-8 { grid-column:span 12; }
+}
+@media (max-width:760px) { .dash > .w { grid-column:1 / -1 !important; } }
+
+.w-status, .w-vuln {
+  display:flex; flex-direction:column; gap:10px; padding:14px 16px; border-radius:16px;
+  background:var(--card); backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px);
+  border:1px solid var(--line); box-shadow:var(--shadow), inset 0 1px 0 var(--hi);
+}
+.w-head { display:flex; align-items:center; justify-content:space-between; gap:10px; min-width:0; }
+.w-title { display:flex; align-items:center; gap:8px; font-size:12px; font-weight:650; letter-spacing:.07em; text-transform:uppercase; color:var(--mut); white-space:nowrap; }
+.w-title svg.i { color:var(--blue); }
+.w-head > .muted { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.w-go { display:inline-flex; align-items:center; gap:2px; font-size:12.5px; font-weight:600; white-space:nowrap; }
+.w-go svg.i { width:14px; height:14px; }
+.w-compact .kpi-sub { display:none; }
+.w-compact.w-status .kpi { padding:8px 10px; }
+
+/* Sårbarhets-widget */
+.vuln-tiles { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; flex:1; }
+@container (min-width:520px) { .vuln-tiles { grid-template-columns:repeat(4, minmax(0, 1fr)); } }
+.vt { display:flex; flex-direction:column; justify-content:space-between; gap:2px; padding:9px 12px; border-radius:12px; text-decoration:none; color:var(--fg);
+  background:var(--sevb); border:1px solid transparent; transition:border-color .15s ease, transform .15s ease; }
+.vt:hover { text-decoration:none; border-color:var(--sev); transform:translateY(-1px); }
+.vt b { font-size:24px; font-weight:750; line-height:1.1; color:var(--sev); font-variant-numeric:tabular-nums; letter-spacing:-.02em; }
+.vt span { font-size:11.5px; color:var(--mut); }
+.vt.zero { background:var(--hov); border-color:var(--line); }
+.vt.zero b { color:var(--mut); opacity:.6; }
+.vuln-empty { margin:0; flex:1; display:grid; place-items:center; }
+.vuln-foot { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; color:var(--mut); font-size:12px; }
+.vf-ok { display:inline-flex; align-items:center; gap:4px; color:var(--up); font-weight:600; }
+.vf-ok svg.i { width:14px; height:14px; }
+.vf-run { display:inline-flex; align-items:center; gap:8px; color:var(--fg); }
+.w-vuln.worst-critical { border-color:rgba(225,29,72,.45); box-shadow:0 0 0 3px rgba(225,29,72,.10), var(--shadow), inset 0 1px 0 var(--hi); }
+.w-vuln.worst-high { border-color:rgba(234,88,12,.40); }
+
+/* Verktøylinje: høyre side med LIVE og Tilpass */
+.tb-right { margin-left:auto; display:flex; align-items:center; gap:8px; }
+.live-pill { display:inline-flex; align-items:center; gap:7px; padding:4px 11px; border-radius:999px; font-size:11.5px; font-weight:700; letter-spacing:.06em;
+  color:var(--up); background:var(--upb); cursor:default; }
+.live-pill .lp-dot { width:7px; height:7px; border-radius:50%; background:currentColor; box-shadow:0 0 0 0 currentColor; animation:lp-ping 2s ease-out infinite; }
+.live-pill.err { color:var(--dn); background:var(--dnb); }
+@keyframes lp-ping { 0% { box-shadow:0 0 0 0 color-mix(in srgb, currentColor 60%, transparent); } 70%, 100% { box-shadow:0 0 0 7px transparent; } }
+#dash-edit.on { border-color:var(--blue); color:var(--blue); }
+
+/* Redigeringsmodus */
+.dash-bar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; padding:10px 12px; margin-bottom:14px; border-radius:14px;
+  border:1px dashed var(--blue); background:var(--chgb); }
+.db-hint { display:inline-flex; align-items:center; gap:8px; font-size:13px; font-weight:550; }
+.db-hint svg.i { color:var(--blue); }
+.db-hidden { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-left:auto; }
+.db-hidden button { display:inline-flex; align-items:center; gap:4px; }
+.dash-edit .dash > .w { outline:1.5px dashed var(--line-hi); outline-offset:3px; cursor:grab; min-height:96px; }
+.dash-edit .dash > .w > :not(.w-ctl) { opacity:.42; pointer-events:none; filter:saturate(.5); transition:opacity .15s ease; }
+.dash-edit .dash > .w.dragging { opacity:.4; outline-color:var(--blue); }
+.w-ctl {
+  position:absolute; z-index:6; top:8px; left:8px; right:8px; display:flex; flex-wrap:wrap; align-items:center; gap:4px;
+  padding:5px 6px; border-radius:12px; background:var(--card-solid); border:1px solid var(--line-hi);
+  box-shadow:0 8px 24px -8px rgba(0,0,0,.45); backdrop-filter:blur(18px); -webkit-backdrop-filter:blur(18px);
+}
+.w-ctl button { min-width:28px; height:28px; padding:0 7px; font-size:12px; font-weight:650; border-radius:8px; display:inline-grid; place-items:center; }
+.w-ctl button svg.i { width:15px; height:15px; }
+.w-ctl .w-grip { display:grid; place-items:center; width:20px; color:var(--mut); cursor:grab; }
+.w-ctl .w-name { flex:1; min-width:60px; font-size:12.5px; font-weight:650; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.w-sizes { display:inline-flex; padding:2px; gap:2px; border-radius:9px; background:var(--hov); border:1px solid var(--line); }
+.w-sizes button { height:24px; min-width:28px; border:0; background:transparent; }
+.w-sizes button.on { background:var(--blue); color:#fff; }
 .lgroup {
   background:var(--card);
   backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
@@ -553,39 +631,17 @@ details summary { cursor:pointer; color:var(--mut); font-size:12.5px; margin-top
 }
 .empty { text-align:center; color:var(--mut); padding:16px; }
 
-@media (max-width:860px) {
-  .kpi-bar { grid-template-columns:repeat(2, minmax(0, 1fr)); }
-}
+
 @media (max-width:760px) {
   main { padding:16px 12px 36px; }
   .top { flex-wrap:wrap; }
   .top .grow { flex-basis:calc(100% - 54px); }
   .cols { grid-template-columns:1fr; }
-  .groups { grid-template-columns:1fr; }
   .proto { display:none; }
 }
 .row label.check input { flex:none; }
 
 /* ============ Drift: brannmurer (FortiGate SNMPv3) og sårbarheter ============ */
-.ops { margin-bottom:16px; }
-.ops-head { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin:2px 2px 10px; }
-.ops-head h2 { display:flex; align-items:center; gap:8px; margin:0; font-size:13px; font-weight:650; letter-spacing:.08em; text-transform:uppercase; color:var(--mut); }
-.ops-head h2 svg.i { color:var(--blue); }
-.ops-head h2 .tag { letter-spacing:0; text-transform:none; margin-left:2px; }
-
-.vuln-chip {
-  display:inline-flex; align-items:center; gap:7px; padding:5px 6px 5px 11px; border-radius:999px; text-decoration:none; color:var(--fg);
-  background:var(--card); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
-  border:1px solid var(--line); box-shadow:var(--shadow), inset 0 1px 0 var(--hi); font-size:12.5px;
-  transition:border-color .18s ease, transform .15s ease;
-}
-.vuln-chip:hover { border-color:var(--line-hi); transform:translateY(-1px); text-decoration:none; }
-.vuln-chip svg.i { color:var(--mut); }
-.vuln-chip.clean svg.i { color:var(--up); }
-.vuln-chip.sev-critical svg.i, .vuln-chip.sev-high svg.i { color:var(--dn); }
-.vuln-chip.sev-medium svg.i { color:var(--wn); }
-.vuln-chip.sev-critical { border-color:rgba(244,63,94,.45); box-shadow:0 0 0 3px var(--dnb), var(--shadow); }
-.vc-label { font-weight:600; margin-right:2px; }
 .vc-pill { padding:2px 9px; border-radius:999px; font-size:11.5px; font-weight:600; color:var(--gr); background:var(--grb); font-variant-numeric:tabular-nums; }
 .vc-pill b { font-weight:750; }
 .vc-pill.ok, .vc-pill.new { color:var(--up); background:var(--upb); }
@@ -598,7 +654,6 @@ details summary { cursor:pointer; color:var(--mut); font-size:12.5px; margin-top
 .sev-low      { --sev:#2563eb; --sevb:rgba(37,99,235,.12); }
 .vc-pill.sev-critical, .vc-pill.sev-high, .vc-pill.sev-medium, .vc-pill.sev-low { color:var(--sev); background:var(--sevb); }
 
-.fw-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(380px, 1fr)); gap:12px; }
 .fw-card {
   position:relative; overflow:hidden; padding:14px 16px 12px; border-radius:16px;
   background:var(--card); backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px);
@@ -621,7 +676,21 @@ details summary { cursor:pointer; color:var(--mut); font-size:12.5px; margin-top
 .fw-id .muted { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .fw-err { margin:10px 0 0; color:var(--dn); word-break:break-word; }
 
+.fw-body { display:flex; flex-direction:column; height:100%; }
+.fw-main { display:flex; flex-direction:column; flex:1; }
 .fw-mid { display:flex; align-items:center; gap:12px; margin:12px 0 10px; }
+.fw-stats.two { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+/* Bred brannmur-widget: nøkkeltall til venstre, grensesnitt til høyre */
+@container (min-width:760px) {
+  .fw-main { display:grid; grid-template-columns:minmax(0, 1.15fr) minmax(0, 1fr); gap:20px; }
+  .fw-main .fw-ifs { border-top:0; padding-top:12px; padding-left:20px; border-left:1px solid var(--line); justify-content:center; }
+  .fw-main .fw-stats { margin-bottom:0; }
+}
+/* Kompakt: bare ringer og nøkkeltall */
+.w-compact .fw-spark, .w-compact .fw-ifs { display:none; }
+.w-compact .fw-main { display:flex; flex-direction:column; }
+.w-compact .fw-stats { margin-bottom:0; }
+.w-compact .fw-stats > div > small { display:none; }
 .ring { position:relative; width:72px; height:72px; flex:none; display:grid; place-items:center; }
 .ring svg { position:absolute; inset:0; width:100%; height:100%; }
 .ring circle { fill:none; stroke-width:6; }
@@ -711,10 +780,13 @@ pre.code { white-space:pre; line-height:1.55; }
 
 @media (max-width:860px) {
   .sev-tiles { grid-template-columns:repeat(3, minmax(0, 1fr)); }
-  .fw-grid { grid-template-columns:1fr; }
-}
+  }
 @media (max-width:480px) {
   .fw-mid { flex-wrap:wrap; }
   .fw-spark { flex-basis:100%; }
-  .fw-grid { grid-template-columns:1fr; }
+}
+@container (min-width:560px) {
+  .w-compact .fw-left { display:flex; align-items:center; gap:14px; }
+  .w-compact .fw-left .fw-mid { margin:8px 0 0; flex:none; }
+  .w-compact .fw-left .fw-stats { flex:1; margin-top:8px; }
 }

@@ -106,5 +106,8 @@ function scan_summary(): ?array {
         'counts'   => array_merge(array_fill_keys(SCAN_SEVERITIES, 0), (array)($l['counts'] ?? [])),
         'hosts'    => isset($l['hosts']) ? count($l['hosts']) : null,
         'new'      => count($l['changes']['new_findings'] ?? []),
+        'ports'    => $l['ports'] ?? null,
+        'phase'    => (string)($st['phase'] ?? ''),
+        'next'     => scan_config()['schedule']['mode'] === 'off' ? null : scan_next_slot(scan_config()['schedule'], time()),
     ];
 }

@@ -131,6 +131,7 @@ function portal(CFG) {
   const body = document.body;
   function setLocked(on) {
     body.classList.toggle('locked', on);
+    if (on && body.classList.contains('dash-edit')) $('dash-done').click();
     $('lock').title = L(on ? 'top.locked' : 'top.unlocked');
     $('lock').classList.toggle('warn-on', !on);
   }
@@ -214,7 +215,7 @@ function portal(CFG) {
       rev = d.rev || '';
       loaded = true;
     } catch (e) {
-      $('groups').innerHTML = errBox('Kunne ikke laste lenker: ' + e.message);
+      setGroups(`<div class="w-msg">${errBox('Kunne ikke laste lenker: ' + e.message)}</div>`);
       return;
     }
     render();
@@ -245,12 +246,250 @@ function portal(CFG) {
     });
   }
 
+  // -------------------------------------------------------------
+  //  Forsiden som widgets: rekkefølge, bredde, kompakt og skjult.
+  //  Oppsettet lagres på serveren (a=layout), så det er likt på alle enheter.
+  // -------------------------------------------------------------
+  const Dash = (() => {
+    const grid = $('groups');
+    const WIDTHS = [3, 4, 6, 8, 12];
+    const WLABEL = { 3: '¼', 4: '⅓', 6: '½', 8: '⅔', 12: '1/1' };
+    const COMPACTABLE = (id) => id.startsWith('fgt:') || id === 'status';
+    let state = CFG.dashboard && Array.isArray(CFG.dashboard.items) ? CFG.dashboard.items.map((x) => ({ ...x })) : null;
+    let editing = false, dragEl = null, saveTimer = null, knownGroups = null;
+
+    const els = () => [...grid.querySelectorAll(':scope > .w')];
+    const present = (el) => !el.hidden;
+    function nameOf(id) {
+      if (id === 'status') return L('status.title');
+      if (id === 'vuln') return L('vuln.title');
+      if (id.startsWith('grp:')) return id.slice(4);
+      const d = (CFG.fgt?.devices || []).find((x) => 'fgt:' + x.id === id);
+      return d ? d.name : id;
+    }
+    // Standardoppsett: brannmurer på halv bredde, status og sårbarheter fyller resten av raden, lenkegrupper i to kolonner
+    function defaults(ids) {
+      const m = {}, fgt = ids.filter((i) => i.startsWith('fgt:'));
+      fgt.forEach((i) => { m[i] = 6; });
+      const rest = fgt.length % 2 ? 6 : 12;
+      const st = ids.includes('status') && present(grid.querySelector('[data-w="status"]')), vu = ids.includes('vuln');
+      if (st && vu) { m.status = rest === 6 ? 3 : 8; m.vuln = rest === 6 ? 3 : 4; }
+      else if (st) m.status = rest;
+      else if (vu) m.vuln = rest === 6 ? 6 : 4;
+      if (!st && ids.includes('status')) m.status = rest === 6 ? 3 : 8;
+      ids.filter((i) => i.startsWith('grp:')).forEach((i) => { m[i] = 6; });
+      return m;
+    }
+    function items() {
+      const ids = els().map((e) => e.dataset.w);
+      const def = defaults(ids);
+      if (!state) return ids.map((id) => ({ id, w: def[id] || 6, c: false, h: false }));
+      // Rydd bort det som ikke finnes lenger (slettet brannmur, kunde uten lenker), legg nye bakerst
+      const alive = (id) => (id.startsWith('grp:') ? (knownGroups ? knownGroups.has(id) : true)
+        : id.startsWith('fgt:') ? (CFG.fgt?.devices || []).some((d) => 'fgt:' + d.id === id) : ids.includes(id));
+      state = state.filter((it) => alive(it.id));
+      ids.forEach((id) => { if (!state.some((it) => it.id === id)) state.push({ id, w: def[id] || 6, c: false, h: false }); });
+      return state;
+    }
+    function apply(groupIds) {
+      if (groupIds) knownGroups = new Set(groupIds);
+      const byId = new Map(els().map((e) => [e.dataset.w, e]));
+      items().forEach((it) => {
+        const el = byId.get(it.id);
+        if (!el) return;
+        grid.appendChild(el);   // rekkefølge
+        WIDTHS.forEach((w) => el.classList.toggle('span-' + w, it.w === w));
+        el.classList.toggle('w-compact', !!it.c);
+        el.classList.toggle('w-off', !!it.h);
+        if (editing) decorate(el, it);
+      });
+      grid.querySelectorAll(':scope > .w-msg').forEach((m) => grid.appendChild(m));
+      if (editing) renderHidden();
+      els().forEach((el) => ro?.observe(el));
+      pack();
+    }
+
+    // Murstein-pakking: rutenettet har 4 px høye rader, og hver widget får så mange rader som den er høy.
+    // Da fyller korte kort hullene under andre i stedet for at hele raden blir like høy.
+    // Brannmur-, status- og sårbarhetskort som står på samme rad, gjøres like høye.
+    const ROW = 4, GAP = 14;
+    let packing = false, packQueued = false;
+    function pack() {
+      if (packing) return;
+      packing = true;
+      const list = [...grid.querySelectorAll(':scope > .w, :scope > .w-msg')].filter((e) => !e.hidden && !e.classList.contains('w-off'));
+      list.forEach((el) => { el.style.minHeight = ''; });
+      const hs = list.map((el) => el.getBoundingClientRect().height);
+      list.forEach((el, i) => { el.style.gridRowEnd = 'span ' + Math.max(1, Math.ceil((hs[i] + GAP) / ROW)); });
+      const rows = new Map();
+      list.forEach((el, i) => {
+        if (!el.matches('.fw-card, .w-status, .w-vuln')) return;
+        const k = el.offsetTop;
+        if (!rows.has(k)) rows.set(k, []);
+        rows.get(k).push(i);
+      });
+      rows.forEach((idx) => {
+        if (idx.length < 2) return;
+        const max = Math.max(...idx.map((i) => hs[i]));
+        idx.forEach((i) => {
+          list[i].style.minHeight = max + 'px';
+          list[i].style.gridRowEnd = 'span ' + Math.ceil((max + GAP) / ROW);
+        });
+      });
+      packing = false;
+    }
+    const ro = 'ResizeObserver' in window ? new ResizeObserver(() => {
+      if (packing || packQueued) return;
+      packQueued = true;
+      requestAnimationFrame(() => { packQueued = false; pack(); });
+    }) : null;
+    window.addEventListener('resize', () => requestAnimationFrame(pack));
+    function decorate(el, it) {
+      el.draggable = true;
+      let c = el.querySelector(':scope > .w-ctl');
+      if (!c) { c = document.createElement('div'); c.className = 'w-ctl'; el.prepend(c); }
+      c.innerHTML = `<span class="w-grip" title="Dra for å flytte">${icon('grip')}</span>
+        <span class="w-name">${esc(nameOf(it.id))}</span>
+        <button type="button" data-dmove="-1" title="Flytt bakover">${icon('left')}</button>
+        <button type="button" data-dmove="1" title="Flytt fremover">${icon('right')}</button>
+        <span class="w-sizes">${WIDTHS.map((w) => `<button type="button" data-dw="${w}" class="${it.w === w ? 'on' : ''}" title="Bredde ${WLABEL[w]}">${WLABEL[w]}</button>`).join('')}</span>
+        ${COMPACTABLE(it.id) ? `<button type="button" data-dc title="${it.c ? 'Utvidet visning' : 'Kompakt visning'}">${icon(it.c ? 'expand' : 'shrink')}</button>` : ''}
+        <button type="button" data-dh title="Skjul">${icon('eyeoff')}</button>`;
+    }
+    function renderHidden() {
+      const off = items().filter((it) => it.h && grid.querySelector(`[data-w="${CSS.escape(it.id)}"]`));
+      $('dash-hidden').innerHTML = off.length
+        ? `<span class="muted small">${esc(L('dash.hidden'))}:</span>` + off.map((it) => `<button type="button" class="small" data-dshow="${esc(it.id)}">${icon('plus')} ${esc(nameOf(it.id))}</button>`).join('')
+        : '';
+    }
+    function save() {
+      clearTimeout(saveTimer);
+      $('dash-saved').textContent = 'lagrer …';
+      saveTimer = setTimeout(async () => {
+        try {
+          const r = await api({ a: 'layout' }, { method: 'POST', body: JSON.stringify({ layout: state ? { items: state } : null }) });
+          if (r.error) throw new Error(r.error);
+          $('dash-saved').textContent = 'lagret ✓';
+        } catch (e) {
+          $('dash-saved').textContent = '';
+          toast('Kunne ikke lagre oppsettet: ' + e.message, 'err', 4000);
+        }
+      }, 350);
+    }
+    function change(fn) {
+      state = items().map((x) => ({ ...x }));   // fra standard til eget oppsett ved første endring
+      fn(state);
+      apply();
+      save();
+    }
+    function setEditing(on) {
+      editing = on;
+      body.classList.toggle('dash-edit', on);
+      $('dash-bar').hidden = !on;
+      $('dash-edit').classList.toggle('on', on);
+      if (!on) {
+        els().forEach((el) => { el.draggable = false; el.querySelector(':scope > .w-ctl')?.remove(); });
+        $('dash-saved').textContent = '';
+      }
+      apply();
+    }
+
+    $('dash-edit').addEventListener('click', () => setEditing(!editing));
+    $('dash-done').addEventListener('click', () => setEditing(false));
+    $('dash-reset').addEventListener('click', () => {
+      if (!confirm('Tilbakestille forsiden til standardoppsettet?')) return;
+      state = null; apply(); save();
+    });
+    $('dash-hidden').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-dshow]');
+      if (b) change((s) => { const it = s.find((x) => x.id === b.dataset.dshow); if (it) it.h = false; });
+    });
+    grid.addEventListener('click', (e) => {
+      if (!editing) return;
+      const b = e.target.closest('.w-ctl button');
+      if (!b) return;
+      e.preventDefault(); e.stopPropagation();
+      const id = b.closest('.w').dataset.w;
+      change((s) => {
+        const i = s.findIndex((x) => x.id === id);
+        if (i < 0) return;
+        if (b.dataset.dw) s[i].w = +b.dataset.dw;
+        else if ('dc' in b.dataset) s[i].c = !s[i].c;
+        else if ('dh' in b.dataset) s[i].h = true;
+        else if (b.dataset.dmove) {
+          // hopp over skjulte og widgets som ikke vises nå
+          const vis = (x) => !x.h && grid.querySelector(`[data-w="${CSS.escape(x.id)}"]:not([hidden])`);
+          let j = i;
+          do { j += +b.dataset.dmove; } while (j >= 0 && j < s.length && !vis(s[j]));
+          if (j < 0 || j >= s.length) return;
+          const [it] = s.splice(i, 1); s.splice(j, 0, it);
+        }
+      });
+    }, true);
+
+    // Dra og slipp (mus/styreflate). På mobil brukes pilene.
+    grid.addEventListener('dragstart', (e) => {
+      const w = e.target.closest?.('.w');
+      if (!editing || !w) return;
+      dragEl = w; w.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', w.dataset.w);
+    });
+    grid.addEventListener('dragover', (e) => {
+      if (!dragEl) return;
+      e.preventDefault();
+      const t = e.target.closest('.w');
+      if (!t || t === dragEl || t.parentNode !== grid) return;
+      const r = t.getBoundingClientRect();
+      const before = e.clientY < r.top + r.height * 0.25 || (e.clientY < r.bottom - r.height * 0.25 && e.clientX < r.left + r.width / 2);
+      const ref = before ? t : t.nextSibling;
+      if (ref !== dragEl && ref !== dragEl.nextSibling) grid.insertBefore(dragEl, ref);
+    });
+    grid.addEventListener('drop', (e) => { if (dragEl) e.preventDefault(); });
+    grid.addEventListener('dragend', () => {
+      if (!dragEl) return;
+      dragEl.classList.remove('dragging'); dragEl = null;
+      const order = els().map((e) => e.dataset.w);
+      change((s) => s.sort((a, b) => {
+        const ia = order.indexOf(a.id), ib = order.indexOf(b.id);
+        return (ia < 0 ? 1e6 : ia) - (ib < 0 ? 1e6 : ib);
+      }));
+    });
+
+    return { apply, setEditing, get editing() { return editing; } };
+  })();
+
+  // Grupper og meldinger byttes ut uten å røre brannmur-, status- og sårbarhetswidgets
+  function setGroups(html, groupIds) {
+    const grid = $('groups');
+    grid.querySelectorAll(':scope > .w-grp, :scope > .w-msg').forEach((e) => e.remove());
+    grid.insertAdjacentHTML('beforeend', html);
+    Dash.apply(groupIds);
+  }
+
+  // Én felles «LIVE»-indikator for lenkestatus og brannmurer
+  let fwState = 'off';
+  function updateLivePill() {
+    const pill = $('live-pill');
+    if (!pill) return;
+    const parts = [];
+    if (liveStatus) parts.push(`lenkestatus hvert ${CFG.gridInterval} s`);
+    if (CFG.fgt) parts.push(fwState === 'err' ? 'brannmurer: feil ved henting' : `brannmurer hvert ${CFG.fgt.interval} s`);
+    pill.hidden = !parts.length;
+    pill.classList.toggle('err', fwState === 'err');
+    pill.title = 'Oppdateres automatisk: ' + parts.join(' · ');
+    $('live-pill-txt').textContent = fwState === 'err' ? 'LIVE · feil' : 'LIVE';
+  }
+
   function updateKpi() {
     const bar = $('kpi-bar');
     if (!bar) return;
     const hosts = links.filter((l) => hasHost(l.url));
-    bar.hidden = !loaded || !hosts.length;
-    if (bar.hidden) return;
+    const wasHidden = $('w-status').hidden;
+    $('w-status').hidden = !loaded || !hosts.length;
+    if (wasHidden !== $('w-status').hidden) Dash.apply();
+    updateLivePill();
+    if ($('w-status').hidden) return;
     let up = 0, warn = 0, down = 0, latSum = 0, latN = 0;
     hosts.forEach((l) => {
       const s = statusCache[String(l.id)];
@@ -265,9 +504,7 @@ function portal(CFG) {
     $('kpi-warn').textContent = String(warn);
     $('kpi-down').textContent = String(down);
     $('kpi-lat').textContent = latN ? `${Math.round(latSum / latN)} ms` : '–';
-    $('kpi-checked').textContent = liveStatus ? `${checked}/${hosts.length} sjekket` : 'trykk puls-knappen';
-    $('kpi-live-tag').textContent = liveStatus ? `LIVE · ${CFG.gridInterval}s` : 'AV';
-    $('kpi-live-tag').className = 'tag ' + (liveStatus ? 'new' : '');
+    $('kpi-checked').textContent = liveStatus ? `${checked}/${hosts.length} sjekket` : 'live status er av';
 
     bar.querySelectorAll('[data-kfilter]').forEach((b) => b.classList.toggle('active', b.dataset.kfilter === statusFilter));
     const chip = $('filter-clear');
@@ -308,10 +545,11 @@ function portal(CFG) {
     list.forEach((l) => { const c = (l.client || '').trim() || L('links.group'); (groups[c] ||= []).push(l); });
     $('link-count').textContent = list.length === links.length ? `${links.length}` : `${list.length} / ${links.length}`;
 
+    const allGroups = [...new Set(links.map((l) => 'grp:' + ((l.client || '').trim() || L('links.group'))))];
     if (!list.length) {
-      $('groups').innerHTML = `<div class="card"><p class="empty">${esc(links.length ? L('links.nohits') : L('links.empty'))}</p></div>`;
+      setGroups(`<div class="w-msg card"><p class="empty">${esc(links.length ? L('links.nohits') : L('links.empty'))}</p></div>`, allGroups);
     } else {
-      $('groups').innerHTML = Object.keys(groups).sort((a, b) => a.localeCompare(b, 'no')).map((g) => {
+      setGroups(Object.keys(groups).sort((a, b) => a.localeCompare(b, 'no')).map((g) => {
         const rows = groups[g].sort((a, b) => (a.category || '').localeCompare(b.category || '', 'no') || (a.title || '').localeCompare(b.title || '', 'no')).map((l) => {
           const id = esc(l.id);
           const tgt = isHttp(l.url) ? ' target="_blank" rel="noopener noreferrer"' : '';
@@ -330,8 +568,8 @@ function portal(CFG) {
               <button type="button" data-act="del" class="edit-only danger" title="${esc(L('links.delete'))}">${icon('trash')}</button>
             </span></div>`;
         }).join('');
-        return `<div class="lgroup"><h2><span class="gh-dot"></span>${esc(g)}<span class="sc">${groups[g].length}</span></h2>${rows}</div>`;
-      }).join('');
+        return `<div class="w w-grp lgroup" data-w="grp:${esc(g)}"><h2><span class="gh-dot"></span>${esc(g)}<span class="sc">${groups[g].length}</span></h2>${rows}</div>`;
+      }).join(''), allGroups);
     }
 
     gridQueue = liveStatus ? links.filter((l) => hasHost(l.url)).map((l) => ({ id: String(l.id), url: l.url })) : [];
@@ -1158,7 +1396,6 @@ function portal(CFG) {
   // -------------------------------------------------------------
   //  Brannmurer: live data fra FortiGate via SNMPv3 (a=fgt)
   // -------------------------------------------------------------
-  const fwGrid = $('fw-grid');
   const nf = new Intl.NumberFormat('nb-NO');
   function fmtBps(b) {
     if (b == null) return '–';
@@ -1170,6 +1407,16 @@ function portal(CFG) {
     if (!s) return '–';
     const d = Math.floor(s / 86400), t = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
     return d ? `${d} d ${t} t` : t ? `${t} t ${m} min` : `${m} min`;
+  }
+  // «v7.6.9,build3752,261124 (GA.M)» → «FortiOS 7.6.9 · build 3752»
+  function fmtVer(v) {
+    const m = /v?(\d+\.\d+\.\d+)(?:,build0*(\d+))?/.exec(v || '');
+    return m ? `FortiOS ${m[1]}${m[2] ? ` · build ${m[2]}` : ''}` : (v || '');
+  }
+  // Serienummer FGT60FTK… → «FortiGate 60F»
+  function fmtModel(serial) {
+    const m = /^FG(?:T|R)?(\d{2,4}[A-Z]?)/.exec(serial || '') || /^(FGVM)/.exec(serial || '');
+    return m ? (m[1] === 'FGVM' ? 'FortiGate-VM' : `FortiGate ${m[1]}`) : '';
   }
   const lvl = (v) => (v == null ? '' : v >= 85 ? 'dn' : v >= 65 ? 'wn' : 'ok');
   function ring(v, label) {
@@ -1185,59 +1432,78 @@ function portal(CFG) {
     const x = (i) => (i / (hist.length - 1)) * W, y = (v) => H - 3 - (v / max) * (H - 8);
     const line = (k) => hist.map((h, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(h[k]).toFixed(1)}`).join('');
     const last = hist[hist.length - 1];
-    return `<div class="fw-spark" title="${esc(L('fgt.traffic'))} siste ${Math.round((last[0] - hist[0][0]) / 60)} min · maks ${fmtBps(max)}"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+    const mins = Math.max(1, Math.round((last[0] - hist[0][0]) / 60));
+    return `<div class="fw-spark" title="${esc(L('fgt.traffic'))} siste ${mins} min · maks ${fmtBps(max)}"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
         <path class="sp-area" d="${line(1)}L${W},${H}L0,${H}Z"/><path class="sp-in" d="${line(1)}"/><path class="sp-out" d="${line(2)}"/></svg>
-      <div class="sp-legend"><span class="sp-k k-in">↓ ${fmtBps(last[1])}</span><span class="sp-k k-out">↑ ${fmtBps(last[2])}</span></div></div>`;
+      <div class="sp-legend"><span class="sp-k k-in">↓ ${fmtBps(last[1])}</span><span class="sp-k k-out">↑ ${fmtBps(last[2])}</span><span class="muted">${mins} min</span></div></div>`;
+  }
+  // Stolpene viser trafikk i forhold til toppen siden siden ble åpnet (synker sakte), ikke linkhastigheten –
+  // ellers er de tomme ved vanlig trafikk på en gigabit-link
+  const ifPeak = new Map();
+  function peakOf(key, a, b) {
+    const p = Math.max((ifPeak.get(key) || 0) * 0.985, a || 0, b || 0, 8000);
+    ifPeak.set(key, p);
+    return p;
   }
   function fwCard(d) {
     if (!d.ok) {
       return `<header class="fw-top"><span class="dot down"></span><div class="fw-id"><b>${esc(d.name)}</b><span class="muted small mono">${esc(d.host)}</span></div><span class="tag gone">${esc(L('fgt.offline'))}</span></header>
         <p class="fw-err small">${esc(d.error || '')}</p>`;
     }
-    const ha = d.ha_mode > 1 ? `<span class="tag ${d.ha.every((m) => m.sync) ? 'new' : 'warn'}" title="${esc(d.ha.map((m) => `${m.name}: ${m.sync ? 'synk' : 'ikke synk'} · CPU ${m.cpu} % · minne ${m.mem} %`).join('\n'))}">HA ${d.ha_mode === 2 ? 'A-A' : 'A-P'} · ${d.ha.length} ${d.ha.every((m) => m.sync) ? '✓' : '!'}</span>` : '';
-    const vpnState = d.vpn_total ? (d.vpn_down.length ? 'wn' : 'ok') : '';
+    const allSync = d.ha.every((m) => m.sync);
+    const ha = d.ha_mode > 1 ? `<span class="tag ${allSync ? 'new' : 'warn'}" title="${esc(d.ha.map((m) => `${m.name}: ${m.sync ? 'synk' : 'ikke synk'} · CPU ${m.cpu} % · minne ${m.mem} %`).join('\n'))}">HA ${d.ha_mode === 2 ? 'A-A' : 'A-P'} · ${d.ha.length} ${allSync ? '✓' : '!'}</span>` : '';
+    const sub = [fmtModel(d.serial), fmtVer(d.version)].filter(Boolean).join(' · ');
+    const tip = [d.sysname && `Vertsnavn: ${d.sysname}`, d.serial && `Serienr: ${d.serial}`, d.host].filter(Boolean).join('\n');
+    const since = d.uptime ? new Date(Date.now() - d.uptime * 1000).toLocaleDateString('nb-NO', { day: 'numeric', month: 'short' }) : '';
+    const vpn = d.vpn_total
+      ? `<div class="${d.vpn_down.length ? 'wn' : 'ok'}" title="${esc(d.vpn_down.length ? 'Nede: ' + d.vpn_down.join(', ') : 'Alle tunneler oppe')}"><span>${esc(L('fgt.vpn'))}</span><b>${d.vpn_up}<small>/${d.vpn_total}</small></b><small>${d.vpn_down.length ? esc(d.vpn_down.slice(0, 2).join(', ')) + (d.vpn_down.length > 2 ? ' …' : '') + ' nede' : 'alle oppe'}</small></div>`
+      : '';
     const ifs = d.ifs.map((i) => {
-      const cap = (i.speed || 0) * 1e6;
-      const pin = cap && i.in != null ? Math.min(100, (i.in / cap) * 100) : 0, pout = cap && i.out != null ? Math.min(100, (i.out / cap) * 100) : 0;
+      const peak = peakOf(d.id + '|' + i.name, i.in, i.out);
+      const pin = i.in != null ? Math.min(100, (i.in / peak) * 100) : 0, pout = i.out != null ? Math.min(100, (i.out / peak) * 100) : 0;
       return `<div class="fw-if${i.up ? '' : ' down'}">
           <span class="if-name"><span class="dot ${i.up ? 'up' : 'down'}"></span><b>${esc(i.name)}</b>${i.alias ? `<span class="muted"> ${esc(i.alias)}</span>` : ''}</span>
           <span class="if-rate r-in">↓ ${fmtBps(i.in)}</span><span class="if-rate r-out">↑ ${fmtBps(i.out)}</span>
-          <svg class="if-bar" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="b-bg" width="100" height="6" rx="3"/><rect class="b-in" width="${pin.toFixed(2)}" height="3" rx="1.5"/><rect class="b-out" y="3" width="${pout.toFixed(2)}" height="3" rx="1.5"/></svg>
+          <svg class="if-bar" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><title>I forhold til toppen siste minutter</title><rect class="b-bg" width="100" height="6" rx="3"/><rect class="b-in" width="${pin.toFixed(2)}" height="3" rx="1.5"/><rect class="b-out" y="3" width="${pout.toFixed(2)}" height="3" rx="1.5"/></svg>
         </div>`;
     }).join('');
     return `<header class="fw-top"><span class="dot up"></span>
-        <div class="fw-id"><b>${esc(d.name)}</b><span class="muted small">${esc(d.sysname)}${d.version ? ` · <span class="mono">${esc(d.version)}</span>` : ''}</span></div>${ha}</header>
-      <div class="fw-mid">
-        ${ring(d.cpu, L('fgt.cpu'))}${ring(d.mem, L('fgt.mem'))}${spark(d.hist)}
-      </div>
-        <div class="fw-stats">
-          <div><span>${esc(L('fgt.sessions'))}</span><b>${d.sessions == null ? '–' : nf.format(d.sessions)}</b><small>${d.ses_rate == null ? '' : nf.format(d.ses_rate) + '/s'}</small></div>
-          <div class="${vpnState}" title="${esc(d.vpn_down.length ? 'Nede: ' + d.vpn_down.join(', ') : '')}"><span>${esc(L('fgt.vpn'))}</span><b>${d.vpn_up}<small>/${d.vpn_total}</small></b><small>${d.vpn_down.length ? esc(d.vpn_down.slice(0, 2).join(', ')) + (d.vpn_down.length > 2 ? ' …' : '') + ' nede' : d.vpn_total ? 'alle oppe' : 'ingen'}</small></div>
-          <div><span>${esc(L('fgt.uptime'))}</span><b>${fmtUptime(d.uptime)}</b><small>${esc(d.serial || '')}</small></div>
+        <div class="fw-id" title="${esc(tip)}"><b>${esc(d.name)}</b><span class="muted small">${esc(sub)}</span></div>${ha}</header>
+      <div class="fw-main">
+        <div class="fw-left">
+          <div class="fw-mid">${ring(d.cpu, L('fgt.cpu'))}${ring(d.mem, L('fgt.mem'))}${spark(d.hist)}</div>
+          <div class="fw-stats${vpn ? '' : ' two'}">
+            <div><span>${esc(L('fgt.sessions'))}</span><b>${d.sessions == null ? '–' : nf.format(d.sessions)}</b><small>${d.ses_rate == null ? '' : nf.format(d.ses_rate) + ' nye/s'}</small></div>
+            ${vpn}
+            <div><span>${esc(L('fgt.uptime'))}</span><b>${fmtUptime(d.uptime)}</b><small>${since ? 'siden ' + esc(since) : ''}</small></div>
+          </div>
         </div>
-      <div class="fw-ifs">${ifs}</div>`;
+        ${ifs ? `<div class="fw-ifs">${ifs}</div>` : ''}
+      </div>`;
   }
   let fwBusy = false;
   async function pollFw() {
-    if (!fwGrid || fwBusy || document.hidden) return;
+    if (!CFG.fgt || fwBusy || document.hidden) return;
     fwBusy = true;
     try {
       const d = await api({ a: 'fgt' });
       if (d.error) throw new Error(d.error);
       for (const dev of d.devices) {
-        const el = fwGrid.querySelector(`[data-fw="${CSS.escape(dev.id)}"]`);
+        const el = document.querySelector(`.fw-card[data-fw="${CSS.escape(dev.id)}"]`);
         if (!el) continue;
-        el.className = 'fw-card ' + (dev.ok ? 'st-' + (lvl(Math.max(dev.cpu ?? 0, dev.mem ?? 0)) || 'ok') + (dev.vpn_down?.length ? ' st-vpn' : '') : 'st-down');
-        el.innerHTML = fwCard(dev);
+        el.classList.remove('loading', 'st-ok', 'st-wn', 'st-dn', 'st-vpn', 'st-down');
+        if (dev.ok) {
+          el.classList.add('st-' + (lvl(Math.max(dev.cpu ?? 0, dev.mem ?? 0)) || 'ok'));
+          if (dev.vpn_down?.length) el.classList.add('st-vpn');
+        } else el.classList.add('st-down');
+        el.querySelector('.fw-body').innerHTML = fwCard(dev);
       }
-      const t = $('fw-live');
-      if (t) { t.textContent = `LIVE · ${CFG.fgt.interval}s`; t.className = 'tag new'; }
+      fwState = 'ok';
     } catch (e) {
-      const t = $('fw-live');
-      if (t) { t.textContent = 'feil'; t.className = 'tag gone'; t.title = e.message; }
-    } finally { fwBusy = false; }
+      fwState = 'err';
+    } finally { fwBusy = false; updateLivePill(); }
   }
-  if (fwGrid && CFG.fgt) {
+  if (CFG.fgt) {
     pollFw();
     setInterval(pollFw, CFG.fgt.interval * 1000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) pollFw(); });
