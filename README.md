@@ -39,8 +39,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 
 | Fane | Innhold |
 |---|---|
-| **Drift** (øverst på forsiden) | Live kort per FortiGate: CPU og minne, sesjoner, HA-status og synk, IPsec-tunneler (hvilke som er nede), oppetid, trafikk per WAN-grensesnitt og en trafikkgraf. Oppdateres hvert 10. sekund. Ved siden av står en sårbarhetsbrikke med antall funn per alvorlighetsgrad. |
-| **Lenker** | Lenker gruppert per kunde/site, med søk og kategori. Grønn/rød statusprikk per lenke (hvert 30. sekund, kan slås av med puls-knappen). Lenker med tjeneste (`https://`, `ssh://`, `rdp://`, egen port) sjekkes på tjenesteporten, mens rene IP-adresser pinges. |
+| **Lenker** (forsiden) | Widgets i et rutenett: ett kort per FortiGate (CPU, minne, sesjoner, HA og synk, IPsec-tunneler, oppetid, trafikkgraf og trafikk per WAN-grensesnitt, oppdateres hvert 10. sekund), **Tjenester** (oppe / tjeneste nede / helt nede / svartid – klikk for filter), **Sårbarheter** (funn per alvorlighetsgrad, siste og neste skanning) og én widget per kunde/site med lenkene. Se [Tilpasse forsiden](#tilpasse-forsiden). Lenker gruppert per kunde/site, med søk og kategori. Grønn/rød statusprikk per lenke (hvert 30. sekund, kan slås av med puls-knappen). Lenker med tjeneste (`https://`, `ssh://`, `rdp://`, egen port) sjekkes på tjenesteporten, mens rene IP-adresser pinges. |
 | **Monitor** | Alle lenker med IP-adresse i én tabell, med status og svartidsgraf (hvert 5. sekund). «TJENESTE NEDE» betyr at verten svarer på ping, men ikke tjenesten. |
 | **Kalkulatorer** | VLSM · IP-oppslag og summering av nett · maske/wildcard/ACL (Cisco og FortiGate) · MAC-formatering og produsent · passord/PSK |
 | **Verktøy** | Portskanner (CIDR og område) · ping med tap og jitter · DNS · e-postsjekk (MX, SPF med telling av oppslag, DMARC, DKIM) · SSL for én vert · SSL-oversikt over alle https-lenker |
@@ -49,6 +48,18 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 Lagring er beskyttet mot samtidige endringer: har lista blitt endret i en annen fane eller av en annen bruker, avvises lagringen. Lista lastes da på nytt, og ingenting overskrives.
 
 Kalkulatorene og verktøyene har hver sin undermeny, slik at bare ett verktøy vises om gangen. Valgt fane står i adressen (f.eks. `#tools/ping`), så den beholdes når du laster siden på nytt.
+
+### Tilpasse forsiden
+
+Lås opp (hengelåsen) og trykk **Tilpass**:
+
+- **Flytt:** dra et kort dit du vil ha det, eller bruk pilene ‹ › (fungerer også på mobil).
+- **Bredde:** ¼, ⅓, ½, ⅔ eller hel bredde. På smale skjermer legger kortene seg automatisk under hverandre.
+- **Kompakt:** brannmur- og tjenestekortene kan vises uten graf og grensesnitt.
+- **Skjul:** skjulte kort ligger i linja øverst og kan hentes fram igjen.
+- **Tilbakestill** går tilbake til standardoppsettet.
+
+Kortene pakkes som murstein, så korte kort fyller hullene under lange. Brannmur-, tjeneste- og sårbarhetskort på samme rad blir like høye. Oppsettet lagres på serveren (`settings.json`), så det er likt på alle enheter og kommer med i backupen. Nye kunder og brannmurer legges til bakerst.
 
 ### Lås
 

@@ -27,7 +27,7 @@ $jsCfg = [
                        : null,
 ];
 $vuln = scan_summary();
-$showOps = $jsCfg['fgt'] || $vuln;
+$jsCfg['dashboard'] = setting('dashboard');
 
 page_head(t('nav.links'), $nav, $right);
 ?>
@@ -35,61 +35,82 @@ page_head(t('nav.links'), $nav, $right);
 
 <!-- ============ Lenker ============ -->
 <section id="v-links">
-  <?php if ($showOps): ?>
-  <div class="ops" id="ops">
-    <div class="ops-head">
-      <h2><?= icon('pulse') ?> <?= h(t($jsCfg['fgt'] ? 'fgt.title' : 'ops.title')) ?>
-        <?php if ($jsCfg['fgt']): ?><span id="fw-live" class="tag">…</span><?php endif; ?></h2>
-      <?php if ($vuln):
-        $worst = null;
-        foreach (SCAN_SEVERITIES as $sv) if ($vuln['counts'][$sv] > 0) { $worst = $sv; break; } ?>
-      <a class="vuln-chip<?= $worst ? ' sev-' . $worst : ($vuln['finished'] ? ' clean' : '') ?>" href="admin.php?p=scan" title="<?= h(t('vuln.title')) ?> – <?= h(scan_fmt_time($vuln['finished'])) ?>">
-        <svg class="i" viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
-        <span class="vc-label"><?= h(t('vuln.title')) ?></span>
-        <?php if ($vuln['running']): ?><span class="vc-pill run"><?= h(t('vuln.running')) ?></span>
-        <?php elseif (!$vuln['finished']): ?><span class="vc-pill"><?= h(t('vuln.never')) ?></span>
-        <?php elseif (!$worst): ?><span class="vc-pill ok"><?= h(t('vuln.none')) ?></span>
-        <?php else: foreach (SCAN_SEVERITIES as $sv): if (!$vuln['counts'][$sv]) continue; ?>
-          <span class="vc-pill sev-<?= $sv ?>"><b><?= (int)$vuln['counts'][$sv] ?></b> <?= h(SCAN_SEV_NO[$sv]) ?></span>
-        <?php endforeach; endif; ?>
-        <?php if ($vuln['new']): ?><span class="vc-pill new">+<?= (int)$vuln['new'] ?> nye</span><?php endif; ?>
-      </a>
-      <?php endif; ?>
-    </div>
-    <?php if ($jsCfg['fgt']): ?>
-    <div id="fw-grid" class="fw-grid">
-      <?php foreach ($jsCfg['fgt']['devices'] as $d): ?>
-      <article class="fw-card loading" data-fw="<?= h($d['id']) ?>"><header class="fw-top"><span class="dot"></span><div class="fw-id"><b><?= h($d['name']) ?></b><span class="muted small">…</span></div></header><div class="fw-skel"></div></article>
-      <?php endforeach; ?>
-    </div>
-    <?php endif; ?>
-  </div>
-  <?php endif; ?>
-  <div id="kpi-bar" class="kpi-bar" hidden>
-    <button type="button" class="kpi kpi-up" data-kfilter="up">
-      <span class="kpi-head"><span><?= h(t('kpi.up')) ?></span><span class="dot up"></span></span>
-      <span class="kpi-val"><b id="kpi-up">0</b><span id="kpi-up-sub" class="kpi-sub"></span></span>
-    </button>
-    <button type="button" class="kpi kpi-warn" data-kfilter="warn">
-      <span class="kpi-head"><span><?= h(t('kpi.warn')) ?></span><span class="dot warn"></span></span>
-      <span class="kpi-val"><b id="kpi-warn">0</b><span class="kpi-sub"><?= h(t('kpi.warn_sub')) ?></span></span>
-    </button>
-    <button type="button" class="kpi kpi-down" data-kfilter="down">
-      <span class="kpi-head"><span><?= h(t('kpi.down')) ?></span><span class="dot down"></span></span>
-      <span class="kpi-val"><b id="kpi-down">0</b><span class="kpi-sub"><?= h(t('kpi.down_sub')) ?></span></span>
-    </button>
-    <div class="kpi kpi-lat">
-      <span class="kpi-head"><span><?= h(t('kpi.lat')) ?></span><span id="kpi-live-tag" class="tag chg">LIVE</span></span>
-      <span class="kpi-val"><b id="kpi-lat">–</b><span id="kpi-checked" class="kpi-sub"></span></span>
-    </div>
-  </div>
   <div class="toolbar">
     <div class="search"><?= icon('search') ?><input type="search" id="q" placeholder="<?= h(t('links.search')) ?>" autocomplete="off"></div>
     <button type="button" id="add-link" class="primary edit-only"><?= icon('plus') ?> <?= h(t('links.add')) ?></button>
     <button type="button" id="filter-clear" class="filter-chip" hidden></button>
     <span id="link-count" class="muted small"></span>
+    <span class="tb-right">
+      <span id="live-pill" class="live-pill" hidden><span class="lp-dot"></span><span id="live-pill-txt">LIVE</span></span>
+      <button type="button" id="dash-edit" class="edit-only" title="<?= h(t('dash.hint')) ?>"><?= icon('grid') ?> <?= h(t('dash.edit')) ?></button>
+    </span>
   </div>
-  <div id="groups" class="groups"></div>
+  <div id="dash-bar" class="dash-bar" hidden>
+    <span class="db-hint"><?= icon('grid') ?> <?= h(t('dash.hint')) ?></span>
+    <span id="dash-hidden" class="db-hidden"></span>
+    <span id="dash-saved" class="muted small"></span>
+    <button type="button" id="dash-reset" class="ghost"><?= h(t('dash.reset')) ?></button>
+    <button type="button" id="dash-done" class="primary"><?= icon('check') ?> <?= h(t('dash.done')) ?></button>
+  </div>
+  <div id="groups" class="dash">
+    <?php foreach ($jsCfg['fgt']['devices'] ?? [] as $d): ?>
+    <article class="w fw-card loading" data-w="fgt:<?= h($d['id']) ?>" data-fw="<?= h($d['id']) ?>">
+      <div class="fw-body"><header class="fw-top"><span class="dot"></span><div class="fw-id"><b><?= h($d['name']) ?></b><span class="muted small">…</span></div></header><div class="fw-skel"></div></div>
+    </article>
+    <?php endforeach; ?>
+
+    <div class="w w-status" data-w="status" id="w-status" hidden>
+      <div class="w-head"><span class="w-title"><?= icon('pulse') ?> <?= h(t('status.title')) ?></span><span id="kpi-checked" class="muted small"></span></div>
+      <div id="kpi-bar" class="kpi-grid">
+        <button type="button" class="kpi kpi-up" data-kfilter="up">
+          <span class="kpi-head"><span><?= h(t('kpi.up')) ?></span><span class="dot up"></span></span>
+          <span class="kpi-val"><b id="kpi-up">0</b><span id="kpi-up-sub" class="kpi-sub"></span></span>
+        </button>
+        <button type="button" class="kpi kpi-warn" data-kfilter="warn">
+          <span class="kpi-head"><span><?= h(t('kpi.warn')) ?></span><span class="dot warn"></span></span>
+          <span class="kpi-val"><b id="kpi-warn">0</b><span class="kpi-sub"><?= h(t('kpi.warn_sub')) ?></span></span>
+        </button>
+        <button type="button" class="kpi kpi-down" data-kfilter="down">
+          <span class="kpi-head"><span><?= h(t('kpi.down')) ?></span><span class="dot down"></span></span>
+          <span class="kpi-val"><b id="kpi-down">0</b><span class="kpi-sub"><?= h(t('kpi.down_sub')) ?></span></span>
+        </button>
+        <div class="kpi kpi-lat">
+          <span class="kpi-head"><span><?= h(t('kpi.lat')) ?></span></span>
+          <span class="kpi-val"><b id="kpi-lat">–</b><span class="kpi-sub">snitt</span></span>
+        </div>
+      </div>
+    </div>
+
+    <?php if ($vuln):
+      $worst = null;
+      foreach (SCAN_SEVERITIES as $sv) if ($vuln['counts'][$sv] > 0) { $worst = $sv; break; } ?>
+    <div class="w w-vuln<?= $worst ? ' worst-' . $worst : '' ?>" data-w="vuln">
+      <div class="w-head">
+        <span class="w-title"><?= icon('shield') ?> <?= h(t('vuln.title')) ?></span>
+        <a class="w-go" href="admin.php?p=scan"><?= h(t('vuln.open')) ?> <?= icon('right') ?></a>
+      </div>
+      <?php if (!$vuln['finished'] && !$vuln['running']): ?>
+        <p class="vuln-empty muted small"><?= h(t('vuln.never')) ?></p>
+      <?php else: ?>
+      <div class="vuln-tiles">
+        <?php foreach (SCAN_SEVERITIES as $sv): ?>
+        <a class="vt sev-<?= $sv ?><?= $vuln['counts'][$sv] ? '' : ' zero' ?>" href="admin.php?p=scan&amp;sev=<?= $sv ?>#funn"><b><?= (int)$vuln['counts'][$sv] ?></b><span><?= h(SCAN_SEV_NO[$sv]) ?></span></a>
+        <?php endforeach; ?>
+      </div>
+      <?php endif; ?>
+      <div class="vuln-foot small">
+        <?php if ($vuln['running']): ?>
+          <span class="vf-run"><span class="dot wn pulse"></span><?= h($vuln['phase'] ?: t('vuln.running')) ?></span>
+        <?php else: ?>
+          <?php if (!$worst && $vuln['finished']): ?><span class="vf-ok"><?= icon('check') ?> <?= h(t('vuln.none')) ?></span><?php endif; ?>
+          <?php if ($vuln['new']): ?><span class="vc-pill new">+<?= (int)$vuln['new'] ?> nye</span><?php endif; ?>
+          <span class="muted">Sist <?= h(scan_fmt_time($vuln['finished'])) ?><?= $vuln['hosts'] !== null ? ' · ' . (int)$vuln['hosts'] . ' verter' : '' ?></span>
+          <?php if ($vuln['next']): ?><span class="muted">Neste <?= h(scan_fmt_time($vuln['next'])) ?></span><?php endif; ?>
+        <?php endif; ?>
+      </div>
+    </div>
+    <?php endif; ?>
+  </div>
 </section>
 
 <!-- ============ Monitor ============ -->
