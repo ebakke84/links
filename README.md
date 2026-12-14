@@ -19,6 +19,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | Fil / mappe | Innhold |
 |---|---|
 | `install.sh` | Installerer og oppdaterer alt på Ubuntu/Debian med nginx |
+| `CHANGELOG.md` | Hva er nytt – oppdateres for hver versjon og vises i Admin → Hva er nytt |
 | `index.php` | Portalen (lenker, monitor, kalkulatorer, verktøy, diff) |
 | `api.php` | JSON-API for lenker, statussjekk og nettverksverktøy |
 | `admin.php` | Admin-panel: tekster, innstillinger, data, DNS og FortiGate |
@@ -75,6 +76,9 @@ Hengelåsen øverst bestemmer om lenkene kan endres. Er den låst, vises verken 
 - **Tekster:** alle menyer, knapper og overskrifter kan få egen tekst. Tomt felt gir standardteksten.
 - **Innstillinger:** sidetittel og undertittel, intervall for statussjekk, om siden er låst og om live status er på når den åpnes, og bytte av admin-passord.
 - **FortiGate:** legg til brannmurer med SNMPv3-bruker (authPriv: SHA256/SHA512 + AES), test tilkoblingen og velg hvilke grensesnitt som vises. Siden viser også FortiOS-kommandoene som trengs. Passordene lagres bare på serveren (`fortigate.json`, 600) og sendes aldri til nettleseren.
+- **Systemlogg:** endringer gjort i admin og Sikkerhet (med IP), innlogginger og feilede forsøk, og meldinger fra jobbene: nettverksskann, agentrapporter og avviste agenter, FortiGate-hendelser (SD-WAN, VPN, HA, Starlink, svarer ikke), synk/KEV/EPSS/varsler fra Sikkerhet og installasjoner. Filtrer på kilde, nivå, periode og tekst; nye linjer dukker opp av seg selv. Lagres som én JSON-linje per hendelse i `/var/lib/linkportal/log/` (skanneren i `/var/lib/linkportal-scan/log/`) og ryddes etter 30 dager. Passord, nøkler og notater skrives aldri til loggen.
+- **Hva er nytt:** endringene i grove trekk, fra `CHANGELOG.md`. En rød prikk på Admin-knappen og i menyen viser at det har kommet en ny versjon siden du så sist.
+- **Hjelp:** små **?**-knapper ved valg og knapper som ikke sier seg selv – klikk for forklaring.
 - **Sårbarheter** har flyttet til egen side: **Sikkerhet** i toppmenyen. Se [Sikkerhet-siden](#sikkerhet-siden).
 - **DNS** (når intern DNS er installert): legg til og slett soner, legg inn A- og CNAME-poster, og test oppslag mot DNS-serveren. Se [Intern DNS](#intern-dns).
 - **Data:** eksport og import av lenker (lim inn JSON, også fra den gamle portalen), gjenoppretting fra backup og oppdatering av MAC-produsentlisten.

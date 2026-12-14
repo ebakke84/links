@@ -14,20 +14,31 @@ $nav = '<nav class="seg"><a href="index.php">Portal</a><a href="security.php">Si
 // ---------- Innlogging ----------
 if ($a === 'login' && $hash !== '') {
     csrf_check();
-    if (login_blocked()) { flash('For mange feilede forsøk. Prøv igjen om 15 minutter.', 'err'); redirect('admin.php'); }
+    if (login_blocked()) { lplog('admin', 'warn', 'Innlogging blokkert – for mange feilede forsøk'); flash('For mange feilede forsøk. Prøv igjen om 15 minutter.', 'err'); redirect('admin.php'); }
     if (password_verify((string)($_POST['pw'] ?? ''), $hash)) {
         login_reset();
         if (password_needs_rehash($hash, PASSWORD_DEFAULT)) save_settings(['admin_hash' => password_hash((string)$_POST['pw'], PASSWORD_DEFAULT)]);
         session_regenerate_id(true);
         $_SESSION['admin'] = true;
+        lplog('admin', 'info', 'Logget inn');
         $next = (string)($_POST['next'] ?? '');
         redirect(preg_match('#^security\.php(\?[\w=&%.\-:]*)?$#', $next) ? $next : 'admin.php');
     }
-    login_failed(); usleep(800000); flash('Feil passord.', 'err'); redirect('admin.php');
+    login_failed(); lplog('admin', 'warn', 'Feil passord ved innlogging'); usleep(800000); flash('Feil passord.', 'err'); redirect('admin.php');
 }
-if ($a === 'logout') { csrf_check(); $_SESSION = []; session_destroy(); session_start(); redirect('admin.php'); }
+if ($a === 'logout') { csrf_check(); lplog('admin', 'info', 'Logget ut'); $_SESSION = []; session_destroy(); session_start(); redirect('admin.php'); }
 
 // Sikkerhet har flyttet til egen side
+// Systemlogg live (JSON, krever innlogging)
+if (($_GET['json'] ?? '') === 'log') {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    if (!$authed) { http_response_code(401); echo '{"error":"logg inn"}'; exit; }
+    session_write_close();
+    $rows = lplog_read(log_filter_from($_GET) + ['since' => max(time() - 3600, (int)($_GET['since'] ?? 0) + 1)], 200);
+    echo json_encode(['now' => time(), 'rows' => array_map('log_row_json', $rows)], JSON_UNESCAPED_UNICODE);
+    exit;
+}
 if (in_array($_GET['p'] ?? '', ['scan', 'agents'], true) || isset($_GET['json'])) {
     $q = ($_GET['p'] ?? '') === 'agents' ? 't=agents' . (preg_match('/^[a-f0-9]{12}$/', (string)($_GET['id'] ?? '')) ? '&id=' . $_GET['id'] : '') : 't=net';
     if (isset($_GET['json'])) $q = 'json=' . rawurlencode((string)$_GET['json']) . (isset($_GET['id']) ? '&id=' . rawurlencode((string)$_GET['id']) : '');
@@ -232,8 +243,10 @@ if ($a !== '') {
                 break;
 
         }
+        lplog_action('admin', $a);
     } catch (Throwable $e) {
         flash($e instanceof RuntimeException ? $e->getMessage() : 'Feil: ' . $e->getMessage(), 'err');
+        lplog_action('admin', $a, $e);
     }
     redirect($back);
 }
@@ -251,6 +264,8 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     <a href="?p=data" class="<?= $p === 'data' ? 'on' : '' ?>">Data</a>
     <?php if (dns_enabled()): ?><a href="?p=dns" class="<?= $p === 'dns' ? 'on' : '' ?>">DNS</a><?php endif; ?>
     <a href="?p=fgt" class="<?= $p === 'fgt' ? 'on' : '' ?>">FortiGate</a>
+    <a href="?p=log" class="<?= $p === 'log' ? 'on' : '' ?>">Systemlogg</a>
+    <a href="?p=news" class="<?= $p === 'news' ? 'on' : '' ?>">Hva er nytt<?= news_unseen() ? ' <span class="nb-dot" title="Nytt siden sist"></span>' : '' ?></a>
   </nav>
 </div>
 
@@ -333,7 +348,7 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
 </div>
 
 <div class="card">
-  <h2>Backup <span class="muted">– tas automatisk ved hver endring</span></h2>
+  <h2>Backup <span class="muted">– tas automatisk ved hver endring</span> <?= help('Før hver endring av lenkene lagres en kopi. De 10 siste beholdes. Ta med /var/lib/linkportal i den vanlige backupen for kopi utenfor serveren.') ?></h2>
   <?php if (!$backups): ?><p class="muted small">Ingen backups ennå.</p><?php else: ?>
   <table class="list admin">
     <thead><tr><th>Tidspunkt</th><th class="r">Lenker</th><th></th></tr></thead>
@@ -353,7 +368,7 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
 </div>
 
 <div class="card">
-  <h2>MAC-produsenter (IEEE OUI)</h2>
+  <h2>MAC-produsenter (IEEE OUI) <?= help('Listen over hvilken produsent som eier en MAC-adresse, brukt av MAC-oppslaget i verktøyene. Hentes fra IEEE.') ?></h2>
   <p class="muted small">
     <?php if (is_file($oui)): ?>Lastet ned <?= date('d.m.Y', (int)filemtime($oui)) ?> (<?= number_format(filesize($oui) / 1048576, 1, ',', ' ') ?> MB).
     <?php else: ?>Ikke lastet ned – MAC-verktøyet viser da ikke produsent.<?php endif; ?>
@@ -469,6 +484,43 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
   </form>
 </div>
 <?php endif; ?>
+<?php elseif ($p === 'log'):
+    $lf = log_filter_from($_GET);
+    $days = in_array((int)($_GET['days'] ?? 1), [1, 7, 30], true) ? (int)($_GET['days'] ?? 1) : 1;
+    $rows = lplog_read($lf + ['since' => time() - $days * 86400], 500); ?>
+<form method="get" class="card sec-filter">
+  <input type="hidden" name="p" value="log">
+  <select name="src"><option value="">Alle kilder</option><?php foreach (LOG_SOURCES as $k => $v): ?><option value="<?= $k ?>" <?= ($lf['src'] ?? '') === $k ? 'selected' : '' ?>><?= h($v) ?></option><?php endforeach; ?></select>
+  <select name="lvl"><option value="">Alle nivåer</option><option value="warn" <?= ($lf['lvl'] ?? '') === 'warn' ? 'selected' : '' ?>>Advarsler og feil</option><option value="err" <?= ($lf['lvl'] ?? '') === 'err' ? 'selected' : '' ?>>Bare feil</option></select>
+  <select name="days"><option value="1" <?= $days === 1 ? 'selected' : '' ?>>Siste døgn</option><option value="7" <?= $days === 7 ? 'selected' : '' ?>>Siste uke</option><option value="30" <?= $days === 30 ? 'selected' : '' ?>>Siste 30 dager</option></select>
+  <input name="q" value="<?= h($lf['q'] ?? '') ?>" placeholder="Søk i meldinger …">
+  <button class="btn small primary">Filtrer</button>
+  <label class="check small" title="Nye linjer dukker opp øverst av seg selv"><input type="checkbox" id="log-live" checked> Live</label>
+  <?= help('Systemloggen viser endringer gjort i admin og Sikkerhet, og meldinger fra jobbene som går av seg selv: nettverksskann, agentrapporter, FortiGate-hendelser (SD-WAN, VPN, HA, Starlink) og timen-jobben for Sikkerhet. Linjene beholdes i ' . LOG_KEEP_DAYS . ' dager. Passord, nøkler og notater skrives aldri til loggen.') ?>
+</form>
+<div class="card">
+  <h2>Systemlogg <span class="muted">– <?= count($rows) ?><?= count($rows) >= 500 ? '+ (viser de 500 nyeste)' : '' ?> linjer</span></h2>
+  <table class="list admin log-tbl" id="log-tbl" data-live-log data-since="<?= time() ?>" data-q="<?= h(http_build_query($lf)) ?>">
+    <thead><tr><th>Tid</th><th>Nivå</th><th>Kilde</th><th>Melding</th></tr></thead>
+    <tbody>
+    <?php foreach ($rows as $r): $j = log_row_json($r); ?>
+      <tr class="lv-<?= h($j['lvl']) ?>"><td class="mono small nowrap" title="<?= h(date('d.m.Y H:i:s', $r['t'])) ?>"><?= h($j['time']) ?></td>
+        <td><span class="lvl lvl-<?= h($j['lvl']) ?>"><?= h($j['lvl_no']) ?></span></td>
+        <td class="small nowrap"><?= h($j['src_no']) ?></td>
+        <td class="small"><?= h($j['msg']) ?><?php if ($j['ctx'] !== ''): ?><div class="muted mono log-ctx"><?= h($j['ctx']) ?></div><?php endif; ?></td></tr>
+    <?php endforeach; ?>
+    <?php if (!$rows): ?><tr class="log-empty"><td colspan="4" class="muted small">Ingen linjer med dette filteret.</td></tr><?php endif; ?>
+    </tbody>
+  </table>
+</div>
+
+<?php elseif ($p === 'news'):
+    if (news_unseen()) save_settings(['news_seen' => news_latest()]); ?>
+<div class="card changelog">
+  <div class="card-head"><h2>Hva er nytt</h2><span class="muted small">Versjon <?= h(news_latest() ?: '–') ?><?= is_dir(__DIR__ . '/.git') ? '' : '' ?></span></div>
+  <?= md_lite(news_text()) ?>
+</div>
+
 <?php elseif ($p === 'fgt'):
     $devs = fgt_devices();
     $edit = null;
@@ -531,7 +583,7 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
 </div>
 
 <div class="card">
-  <h2>Oppsett på FortiGate</h2>
+  <h2>Oppsett på FortiGate <?= help('Portalen leser bare (SNMPv3 authPriv). Kommandoene lager en SNMP-bruker med SHA256/SHA512 og AES som bare portalens IP kan spørre fra.') ?></h2>
   <p class="muted small">Kjør i FortiOS-CLI (bytt brukernavn og passord). <code>aes</code> i FortiOS er AES128. Husk å tillate SNMP på grensesnittet som portalserveren når FortiGate gjennom, og gjerne en local-in-policy som bare slipper inn portalserverens IP.</p>
   <pre class="mono small code">config system snmp sysinfo
     set status enable

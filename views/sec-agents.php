@@ -36,7 +36,7 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Enhet
     <div class="ah-check" data-live="agent" data-id="<?= h($aid) ?>" data-since="<?= (int)($d['received'] ?? 0) ?>" data-pending="<?= $pend ? 1 : 0 ?>">
       <?php if ($pend): ?><span class="dot wn pulse"></span><span id="agent-live" class="small">Venter på agenten …</span>
       <?php else: ?><form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="agent_check"><input type="hidden" name="t" value="agents"><?= $hid ?>
-        <button class="btn small primary" title="Agenten sender ny rapport innen 1–2 minutter">⟳ Sjekk nå</button></form><?php endif; ?>
+        <button class="btn small primary" title="Agenten sender ny rapport innen 1–2 minutter">⟳ Sjekk nå</button></form><?= help('Ber agenten sende en ny rapport med en gang, i stedet for å vente på neste time. Nyttig rett etter at du har oppdatert maskinen. Agenten spør portalen hvert minutt (Windows: hvert 2. minutt), så det tar 1–2 minutter. Siden oppdateres av seg selv.') ?><?php endif; ?>
     </div>
   </div>
   <?php if ($av < AGENT_LATEST): ?><p class="flash warn small">Agenten er v<?= $av ?> og kan ikke «Sjekk nå» eller oppdatere seg selv. Kjør installasjonskommandoen (Legg til agent) én gang på maskinen – etter det oppdaterer den seg selv.</p><?php endif; ?>
@@ -208,7 +208,7 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Enhet
   <div class="card-head">
     <h2>Maskiner <span class="muted">– <?= count($list) ?></span></h2>
     <a class="muted small" href="?t=agents&amp;add=1#allow" title="Hvilke nett agentene kan rapportere fra">Tillatte nett: <?= $allowNow ? h(implode(', ', array_slice($allowNow, 0, 3)) . (count($allowNow) > 3 ? ' …' : '')) : 'alle' ?></a>
-    <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="agent_check"><input type="hidden" name="t" value="agents"><input type="hidden" name="id" value="all"><button class="btn small" title="Alle agenter (v2+) sender ny rapport innen 1–2 minutter">⟳ Sjekk alle</button></form>
+    <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="agent_check"><input type="hidden" name="t" value="agents"><input type="hidden" name="id" value="all"><button class="btn small" title="Alle agenter (v2+) sender ny rapport innen 1–2 minutter">⟳ Sjekk alle</button></form><?= help('Ber alle agenter (v2 og nyere) sende ny rapport innen et par minutter.') ?>
     <?php if (!$adding): ?><a class="btn primary small" href="?t=agents&amp;add=1"><svg class="i"><use href="#i-plus"/></svg> Legg til agent</a><?php endif; ?>
   </div>
   <table class="list admin agents">
@@ -244,11 +244,11 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Enhet
 powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url <?= h($base) ?> -Key <?= h($key) ?></pre>
   <p class="muted small">Selvsignert sertifikat? Legg til <code>--insecure</code> / <code>-Insecure</code>. Står maskinene i andre nett enn de som har tilgang til portalen, må de slippes inn med <code>sudo ./install.sh --agent-allow 10.0.0.0/8,…</code>.
   Samme vertsnavn registreres som samme agent ved reinstallasjon.</p>
-  <form method="post" class="inline" data-confirm="Lage ny registreringsnøkkel? Agenter som alt er installert, fortsetter å virke."><?= csrf_field() ?><input type="hidden" name="a" value="agent_rotate"><input type="hidden" name="t" value="agents"><button class="btn small">Lag ny registreringsnøkkel</button></form>
+  <form method="post" class="inline" data-confirm="Lage ny registreringsnøkkel? Agenter som alt er installert, fortsetter å virke."><?= csrf_field() ?><input type="hidden" name="a" value="agent_rotate"><input type="hidden" name="t" value="agents"><button class="btn small">Lag ny registreringsnøkkel</button></form><?= help('Registreringsnøkkelen brukes bare når en ny maskin installerer agenten. Hver agent får deretter sin egen token. Lag ny nøkkel hvis den gamle kan ha kommet på avveie – agentene som alt er installert, virker som før.') ?>
 </div>
 
 <div class="card" id="allow">
-  <h2>Tillatte nett <span class="muted">– hvor agentene kan rapportere fra</span></h2>
+  <h2>Tillatte nett <span class="muted">– hvor agentene kan rapportere fra</span> <?= help('Med nett i listen godtar portalen bare registrering og rapporter fra disse adressene (403 ellers). Tom liste = alle som når agent.php, men de trenger fortsatt gyldig token.') ?></h2>
   <?php $allow = agents_conf()['allow']; $me = (string)($_SERVER['REMOTE_ADDR'] ?? ''); ?>
   <p class="muted small">Tomt = alle maskiner som når <code>agent.php</code> (de trenger fortsatt gyldig token).
   Med nett i listen avvises rapporter og registrering fra andre adresser med 403. Gjelder med en gang – ingen omstart.

@@ -484,6 +484,7 @@ function fgt_collect(array $d): array {
     }
     if (!$old) $log('info', 'Historikk startet');
     if ($ev) file_put_contents($dir . '/events.jsonl', implode("\n", array_map('json_encode', $ev)) . "\n", FILE_APPEND | LOCK_EX);
+    foreach ($ev as $e) lplog('fortigate', ['ok' => 'ok', 'dn' => 'err', 'wn' => 'warn'][$e['l']] ?? 'info', $d['name'] . ': ' . $e['m'], ['enhet' => $d['id']]);
     file_put_contents($sf, json_encode($new));
     return $ev;
 }

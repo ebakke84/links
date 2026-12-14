@@ -35,6 +35,64 @@ function toast(msg, type = 'ok', ms = 2600) {
 // ---------------------------------------------------------------
 //  Admin: live status for nettverksskanning og «Sjekk nå» på agenter
 // ---------------------------------------------------------------
+// Hjelp: ?-knapper med forklaring (data-help), og systemloggen live
+(function helpAndLog() {
+  let pop = null, owner = null;
+  const close = () => { if (pop) { pop.remove(); pop = null; owner = null; } };
+  const open = (btn) => {
+    close();
+    pop = document.createElement('div');
+    pop.className = 'help-pop';
+    pop.setAttribute('role', 'tooltip');
+    pop.textContent = btn.dataset.help;
+    document.body.appendChild(pop);
+    const r = btn.getBoundingClientRect();
+    const w = pop.offsetWidth;
+    let left = r.left + r.width / 2 - w / 2 + window.scrollX;
+    left = Math.max(8 + window.scrollX, Math.min(left, window.scrollX + document.documentElement.clientWidth - w - 8));
+    pop.style.left = left + 'px';
+    const below = r.bottom + 8 + pop.offsetHeight < window.innerHeight;
+    pop.style.top = (below ? r.bottom + 8 : r.top - pop.offsetHeight - 8) + window.scrollY + 'px';
+    owner = btn;
+  };
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('.help-q');
+    if (b) { e.preventDefault(); e.stopPropagation(); owner === b ? close() : open(b); return; }
+    if (!e.target.closest('.help-pop')) close();
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+  window.addEventListener('scroll', close, { passive: true });
+
+  const tbl = document.querySelector('[data-live-log]');
+  if (!tbl) return;
+  const live = document.getElementById('log-live');
+  const body = tbl.tBodies[0];
+  let since = +tbl.dataset.since;
+  const td = (cls, txt) => { const c = document.createElement('td'); if (cls) c.className = cls; c.textContent = txt; return c; };
+  const tick = async () => {
+    if (!live || !live.checked || document.hidden) return;
+    try {
+      const r = await fetch('admin.php?json=log&since=' + since + '&' + tbl.dataset.q, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+      if (!r.ok) return;
+      const j = await r.json();
+      const rows = (j.rows || []).filter((x) => x.t > since);
+      if (rows.length) body.querySelector('.log-empty')?.remove();
+      rows.reverse().forEach((x) => {
+        const tr = document.createElement('tr');
+        tr.className = 'lv-' + x.lvl + ' log-new';
+        const lv = document.createElement('td');
+        const sp = document.createElement('span'); sp.className = 'lvl lvl-' + x.lvl; sp.textContent = x.lvl_no; lv.appendChild(sp);
+        const m = td('small', x.msg);
+        if (x.ctx) { const d = document.createElement('div'); d.className = 'muted mono log-ctx'; d.textContent = x.ctx; m.appendChild(d); }
+        tr.append(td('mono small nowrap', x.time), lv, td('small nowrap', x.src_no), m);
+        body.insertBefore(tr, body.firstChild);
+      });
+      since = Math.max(since, ...rows.map((x) => x.t), since);
+    } catch (_) { /* prøver igjen */ }
+  };
+  setInterval(tick, 4000);
+})();
+
 // Sikkerhet: velg flere funn, skriv ut rapport
 (function secPage() {
   const bulk = document.getElementById('bulk');

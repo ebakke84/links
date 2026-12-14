@@ -1068,3 +1068,23 @@ svg.trend .tr-low, .tr-k.tr-low::before { stroke:#2563eb; background:#2563eb; }
   .report tr { break-inside:avoid; }
   a { color:inherit; text-decoration:none; }
 }
+
+/* ================= Hjelp, systemlogg og Hva er nytt ================= */
+.help-q { display:inline-grid; place-items:center; width:18px; height:18px; padding:0; margin:0 2px; border-radius:50%; border:1px solid var(--line); background:var(--hov); color:var(--mut); font-size:11px; font-weight:700; line-height:1; cursor:help; vertical-align:middle; flex:none; }
+.help-q:hover, .help-q:focus-visible { color:var(--blue); border-color:var(--line-hi); }
+.help-pop { position:absolute; z-index:1000; max-width:340px; padding:10px 12px; border-radius:10px; background:var(--card-solid); color:var(--fg); border:1px solid var(--line-hi); box-shadow:var(--shadow); font-size:13px; line-height:1.45; white-space:pre-line; }
+.nb-dot { display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--dn); vertical-align:2px; margin-left:3px; box-shadow:0 0 0 2px var(--dnb); }
+.btn.icon { position:relative; }
+.btn.icon .nb-dot { position:absolute; top:4px; right:4px; margin:0; }
+.lvl { font-size:11px; font-weight:650; padding:1px 7px; border-radius:5px; background:var(--grb); color:var(--gr); }
+.lvl-ok { background:var(--upb); color:var(--up); }
+.lvl-warn { background:var(--wnb); color:var(--wn); }
+.lvl-err { background:var(--dnb); color:var(--dn); }
+.log-tbl td { vertical-align:top; }
+.log-ctx { font-size:11px; margin-top:2px; word-break:break-word; }
+tr.log-new { animation:lognew 2.5s ease-out; }
+@keyframes lognew { from { background:var(--chgb); } to { background:transparent; } }
+.changelog h2 { margin-top:0; }
+.changelog h3 { margin:22px 0 6px; padding-top:14px; border-top:1px solid var(--line); }
+.changelog ul { margin:4px 0 8px; padding-left:20px; }
+.changelog li { margin:3px 0; line-height:1.5; }

@@ -181,7 +181,13 @@ function sec_sync(?string $srcId = null, ?string $only = null, bool $force = fal
         if (!$force && $only === null && $ver && $ver === (int)($state['versions'][$id] ?? -1)) continue;   // ingenting nytt
         $res = ($src['collect'])($only);
         if (!$res) continue;
-        $events = array_merge($events, sec_apply($id, $res));
+        $evs = sec_apply($id, $res);
+        $events = array_merge($events, $evs);
+        $cnt = array_count_values(array_column($evs, 'type'));
+        if ($cnt) lplog('sikkerhet', !empty($cnt['new']) || !empty($cnt['reopened']) ? 'warn' : 'info',
+            $src['label'] . ($only ? " ($only)" : '') . ': ' . implode(', ', array_filter([
+                !empty($cnt['new']) ? $cnt['new'] . ' nye funn' : '', !empty($cnt['reopened']) ? $cnt['reopened'] . ' gjenåpnet' : '',
+                !empty($cnt['resolved']) ? $cnt['resolved'] . ' løst' : '', !empty($cnt['expired']) ? $cnt['expired'] . ' godkjenninger utløpt' : ''])));
         if ($only === null) $state['versions'][$id] = $ver;
     }
     $state['synced'] = time();

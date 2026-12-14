@@ -261,8 +261,10 @@ if ($a !== '') {
                 sec_orgs_update(function ($o) use ($sid) { unset($o['sites'][$sid]); return $o; });
                 break;
         }
+        lplog_action('sikkerhet', $a);
     } catch (Throwable $e) {
         flash($e instanceof RuntimeException ? $e->getMessage() : 'Feil: ' . $e->getMessage(), 'err');
+        lplog_action('sikkerhet', $a, $e);
     }
     redirect($back);
 }
@@ -339,7 +341,7 @@ if ($t === 'oversikt'):
   <div class="card sec-score grade-<?= h($sc['grade']) ?>">
     <div class="ss-grade"><?= h($sc['grade']) ?></div>
     <div><div class="ss-num"><?= (int)$sc['score'] ?><small>/100</small></div>
-      <div class="muted small">Sikkerhetsscore · <?= (int)$sum['assets'] ?> enheter</div></div>
+      <div class="muted small">Sikkerhetsscore · <?= (int)$sum['assets'] ?> enheter <?= help('100 = ingen åpne funn. Hvert åpent funn trekker ned etter alvorlighet, og dobbelt så mye hvis det utnyttes aktivt (KEV) og 50 % mer hvis det er over frist. Ventende oppdateringer teller mindre hver for seg. Tallet skaleres etter antall enheter. A ≥ 90, B ≥ 75, C ≥ 60, D ≥ 40, ellers E.') ?></div></div>
   </div>
   <div class="sev-tiles sec-tiles">
     <?php foreach (VULN_SEVERITIES as $s): ?>
@@ -353,7 +355,7 @@ if ($t === 'oversikt'):
 
 <div class="sec-grid">
   <div class="card">
-    <div class="card-head"><h2>Prioriter først</h2><a class="small" href="?t=funn">Alle funn →</a></div>
+    <div class="card-head"><h2>Prioriter først <?= help('De åpne funnene med høyest risiko. Enkeltfunn vises foran ventende oppdateringer, siden oppdateringer gjerne løses samlet med én apt upgrade / Windows Update.') ?></h2><a class="small" href="?t=funn">Alle funn →</a></div>
     <?php // Enkeltfunn først – ventende oppdateringer fyller på (de løses gjerne samlet)
     $top = array_slice(array_merge(array_filter($open, fn($x) => $x['kind'] !== 'update' || $x['kev']), array_filter($open, fn($x) => $x['kind'] === 'update' && !$x['kev'])), 0, 8);
     if (!$top): ?><p class="muted small">Ingen åpne funn. 👍</p><?php else: ?>
@@ -385,7 +387,7 @@ if ($t === 'oversikt'):
   </div>
 
   <div class="card">
-    <h2>Dekning og kilder</h2>
+    <h2>Dekning og kilder <?= help('Hvor dataene kommer fra, og hva som mangler: maskiner som svarer på SSH, RDP eller SMB i skannet men ikke har agent, og agenter som ikke har rapportert på over 3 timer.') ?></h2>
     <ul class="sec-src">
       <?php foreach ($srcs as $sid => $s): $stt = ($s['status'])(); ?>
       <li><span class="dot <?= ['ok' => 'up', 'wn' => 'wn', 'dn' => 'down'][$stt['level'] ?? ''] ?? '' ?>"></span><a href="<?= h($stt['link'] ?? '#') ?>"><strong><?= h($s['label']) ?></strong></a> <span class="muted small"><?= h($stt['text'] ?? '') ?></span></li>
@@ -527,11 +529,11 @@ elseif ($t === 'funn'):
   <?php if (!$rows): ?><p class="muted small">Ingen funn med dette filteret. 👍</p><?php else: ?>
   <div class="bulk-bar" hidden>
     <span class="small"><b class="bulk-n">0</b> valgt</span>
-    <?php if ($flt['status'] !== 'accepted'): ?><?= accept_fields() ?><button class="btn small" name="op" value="accept"><?= icon('check') ?> Godkjenn valgte</button><?php endif; ?>
+    <?php if ($flt['status'] !== 'accepted'): ?><?= accept_fields() ?><button class="btn small" name="op" value="accept"><?= icon('check') ?> Godkjenn valgte</button><?= help('Godkjente funn telles ikke lenger, men ligger under status «Godkjente» og vises i rapporten som akseptert risiko. Med varighet blir funnet åpent igjen når tiden går ut.') ?><?php endif; ?>
     <?php if ($flt['status'] !== 'open'): ?><button class="btn small" name="op" value="reopen">Gjenåpne valgte</button><?php endif; ?>
   </div>
   <table class="list admin sec-list findings-tbl">
-    <thead><tr><th><input type="checkbox" class="bulk-all" title="Velg alle"></th><th>Alvorlighet</th><th>Funn</th><th>Enhet</th><th>Først sett</th><th>Frist</th><th class="r">Risiko</th></tr></thead>
+    <thead><tr><th><input type="checkbox" class="bulk-all" title="Velg alle"></th><th>Alvorlighet</th><th>Funn</th><th>Enhet</th><th>Først sett</th><th>Frist</th><th class="r">Risiko <?= help('0–10: alvorlighet, pluss om sårbarheten utnyttes aktivt (CISA KEV), sannsynlighet for utnyttelse (EPSS) og om fristen er passert – justert for hvor kritisk enheten er.') ?></th></tr></thead>
     <tbody>
     <?php foreach (array_slice($rows, 0, $max) as $x): ?>
       <tr class="<?= $x['status'] !== 'open' ? 'off' : '' ?>">
@@ -594,8 +596,8 @@ elseif ($t === 'enheter' && preg_match('/^[a-f0-9]{12}$/', (string)($_GET['a'] ?
     <h2>Detaljer</h2>
     <form method="post" class="grid"><?= csrf_field() ?><input type="hidden" name="a" value="asset_save"><input type="hidden" name="t" value="enheter"><input type="hidden" name="asset" value="<?= h($aid) ?>">
       <label>Navn<input name="name" maxlength="80" value="<?= h($x['name'] ?? '') ?>" placeholder="<?= h(sec_asset_label(['name' => ''] + $x)) ?>"></label>
-      <label>Hvor kritisk<select name="crit"><?php foreach (SEC_CRIT as $k => $v): ?><option value="<?= $k ?>" <?= ($x['crit'] ?? 'normal') === $k ? 'selected' : '' ?>><?= $v ?></option><?php endforeach; ?></select></label>
-      <label>Lokasjon<select name="site"><option value="">Automatisk<?= $siteAuto ? ' (' . h($orgs['sites'][$siteAuto]['name']) . ')' : '' ?></option>
+      <label>Hvor kritisk <?= help('Påvirker risikoen på enhetens funn: Lav ×0,7, Normal ×1, Høy ×1,2, Kritisk ×1,4. Sett f.eks. brannmurer, domenekontrollere og servere som eksponeres mot internett til Høy eller Kritisk.') ?><select name="crit"><?php foreach (SEC_CRIT as $k => $v): ?><option value="<?= $k ?>" <?= ($x['crit'] ?? 'normal') === $k ? 'selected' : '' ?>><?= $v ?></option><?php endforeach; ?></select></label>
+      <label>Lokasjon <?= help('Automatisk = lokasjonen som har det mest spesifikke nettet som IP-en ligger i (Innstillinger → Kunder og lokasjoner).') ?><select name="site"><option value="">Automatisk<?= $siteAuto ? ' (' . h($orgs['sites'][$siteAuto]['name']) . ')' : '' ?></option>
         <?php foreach ($orgs['sites'] as $sid => $s): ?><option value="<?= h((string)$sid) ?>" <?= ($x['site'] ?? '') === (string)$sid ? 'selected' : '' ?>><?= h($s['name']) ?><?= !empty($s['customer']) ? ' – ' . h($orgs['customers'][$s['customer']]['name'] ?? '') : '' ?></option><?php endforeach; ?></select></label>
       <label>Merker<input name="tags" maxlength="200" value="<?= h(implode(', ', (array)($x['tags'] ?? []))) ?>" placeholder="prod, dmz, …"></label>
       <label class="wide">Notat<textarea name="note" rows="2" maxlength="1000"><?= h($x['note'] ?? '') ?></textarea></label>
@@ -777,7 +779,7 @@ elseif ($t === 'innst'):
     $state = read_json('sec-state.json', []); ?>
 <div class="sec-grid">
   <div class="card">
-    <h2>Frister <span class="muted">– dager fra funnet ble oppdaget til det bør være løst</span></h2>
+    <h2>Frister <span class="muted">– dager fra funnet ble oppdaget til det bør være løst</span> <?= help('Funn som er åpne etter fristen, vises som «over frist», teller mer i scoren og løftes opp i listene.') ?></h2>
     <form method="post" class="grid"><?= csrf_field() ?><input type="hidden" name="a" value="sla_save"><input type="hidden" name="t" value="innst">
       <?php foreach (VULN_SEVERITIES as $s): ?><label><?= VULN_SEV_NO[$s] ?><input type="number" name="sla[<?= $s ?>]" min="1" max="730" value="<?= (int)$ss['sla'][$s] ?>"></label><?php endforeach; ?>
       <div class="wide"><button class="btn primary">Lagre</button> <span class="muted small">Står sårbarheten i CISA KEV, gjelder KEV-fristen hvis den er kortere.</span></div>
@@ -785,7 +787,7 @@ elseif ($t === 'innst'):
   </div>
 
   <div class="card">
-    <h2>Varsling</h2>
+    <h2>Varsling <?= help('Teams: lag en Workflow «Post to a channel when a webhook request is received» og lim inn adressen. Slack: Incoming Webhook. Varsler sendes samlet én gang i timen.') ?></h2>
     <form method="post" class="grid"><?= csrf_field() ?><input type="hidden" name="a" value="notify_save"><input type="hidden" name="t" value="innst">
       <label class="wide">Webhook-adresse<input name="url" class="mono" value="<?= h($ss['notify']['url']) ?>" placeholder="https://… (Teams Workflows, Slack eller egen)"></label>
       <label>Type<select name="type"><?php foreach (['teams' => 'Microsoft Teams (Workflows)', 'slack' => 'Slack', 'json' => 'Generisk JSON'] as $k => $v): ?><option value="<?= $k ?>" <?= $ss['notify']['type'] === $k ? 'selected' : '' ?>><?= $v ?></option><?php endforeach; ?></select></label>
@@ -800,7 +802,7 @@ elseif ($t === 'innst'):
   </div>
 
   <div class="card">
-    <h2>Prioritering</h2>
+    <h2>Prioritering <?= help('KEV og EPSS gjør at sårbarheter som faktisk blir utnyttet, kommer øverst. Hentes av timen-jobben. «Hent nå» henter med en gang.') ?></h2>
     <form method="post" class="grid"><?= csrf_field() ?><input type="hidden" name="a" value="feeds_save"><input type="hidden" name="t" value="innst">
       <label class="check wide"><input type="checkbox" name="kev" <?= $ss['feeds']['kev'] ? 'checked' : '' ?>> <span><strong>CISA KEV</strong> – liste over sårbarheter som utnyttes aktivt. Hentes daglig fra cisa.gov.
         <span class="muted small">Status: <?= !empty($kevMeta['fetched']) ? count((array)$kevMeta['cves']) . ' CVE-er, hentet ' . h($ago((int)$kevMeta['fetched'])) : 'ikke hentet' ?></span></span></label>
@@ -809,12 +811,12 @@ elseif ($t === 'innst'):
       <div class="wide"><button class="btn primary">Lagre</button></div>
     </form>
     <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="feeds_now"><input type="hidden" name="t" value="innst"><button class="btn small">Hent nå</button></form>
-    <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="sync_now"><input type="hidden" name="t" value="innst"><button class="btn small">Synk alle kilder</button></form>
+    <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="sync_now"><input type="hidden" name="t" value="innst"><button class="btn small">Synk alle kilder</button></form><?= help('Leser inn siste skann og alle agentrapporter på nytt. Skjer ellers av seg selv når det er nye data.') ?>
     <p class="muted small">Risiko (0–10) = alvorlighet + KEV + EPSS + over frist, justert for hvor kritisk enheten er. Sist synket: <?= h($ago((int)($state['synced'] ?? 0))) ?>.</p>
   </div>
 
   <div class="card">
-    <h2>Kunder og lokasjoner</h2>
+    <h2>Kunder og lokasjoner <?= help('Valgfritt. Gir filtrering og rapport per kunde. En lokasjon kan ha flere nett, og en kunde flere lokasjoner.') ?></h2>
     <p class="muted small">Enheter knyttes automatisk til en lokasjon ut fra IP (mest spesifikke nett vinner), eller manuelt på enheten. Brukes til filtrering og rapport per kunde.</p>
     <?php if ($orgs['customers']): ?>
     <table class="list admin"><tbody>

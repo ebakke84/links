@@ -33,7 +33,7 @@ readonly OUI=$DATA_DIR/oui.csv
 readonly OUI_URL=https://standards-oui.ieee.org/oui/oui.csv
 SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly SRC_DIR
-readonly APP_FILES=(index.php api.php admin.php lib.php dns.php fortigate.php scanner.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE bin/set-password.php bin/scan.php bin/fgt-collect.php agent.php agents.php vuln.php starlink.php agent/linkportal-agent.sh agent/linkportal-agent.ps1 security.php sec_core.php sources/net.php sources/agents.php views/sec-net.php views/sec-agents.php bin/sec-maint.php)
+readonly APP_FILES=(index.php api.php admin.php lib.php dns.php fortigate.php scanner.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE bin/set-password.php bin/scan.php bin/fgt-collect.php agent.php agents.php vuln.php starlink.php agent/linkportal-agent.sh agent/linkportal-agent.ps1 security.php sec_core.php sources/net.php sources/agents.php views/sec-net.php views/sec-agents.php bin/sec-maint.php CHANGELOG.md)
 # Navn vi bruker i nginx sin felles http-kontekst – må ikke finnes fra før
 readonly NGINX_NAMES='linkportal_(post_key|post|admin|api|ssl|noquery|from_proxy|https)'
 
@@ -678,6 +678,19 @@ create_user_dirs() {
     ok "$DATA_DIR og $LOG_DIR (750, $APP_USER)"
 }
 
+# Én linje i portalens systemlogg om installasjonen/oppdateringen
+log_install() {
+    local ver hash="" dir=$DATA_DIR/log f
+    ver=$(sed -n 's/^## \([0-9][0-9A-Za-z.-]*\).*/\1/p' "$SRC_DIR/CHANGELOG.md" 2>/dev/null | head -1)
+    [[ -d $SRC_DIR/.git ]] && command -v git >/dev/null && hash=$(git -C "$SRC_DIR" rev-parse --short HEAD 2>/dev/null || true)
+    [[ -d $DATA_DIR ]] || return 0
+    install -d -o "$APP_USER" -g "$APP_USER" -m 750 "$dir"
+    f=$dir/$(date +%Y%m%d).jsonl
+    printf '{"t":%s,"lvl":"ok","src":"system","msg":"Installert/oppdatert til versjon %s%s","ctx":{"gren":"%s"}}\n' \
+        "$(date +%s)" "${ver:-?}" "${hash:+ ($hash)}" "$(git -C "$SRC_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null | tr -cd 'A-Za-z0-9._/-')" >>"$f"
+    chown "$APP_USER:$APP_USER" "$f"; chmod 640 "$f"
+}
+
 deploy_code() {
     step "Kode → $APP_DIR"
     local new=$APP_DIR.new old=$APP_DIR.old f
@@ -688,6 +701,7 @@ deploy_code() {
     mv "$new" "$APP_DIR"
     rm -rf "$old"
     ok "${#APP_FILES[@]} appfiler, root-eid og skrivebeskyttet"
+    log_install
     if [[ -d $SRC_DIR/.git ]] && command -v git >/dev/null; then ok "versjon $(git -C "$SRC_DIR" rev-parse --short HEAD 2>/dev/null || echo ?)"; fi
     return 0
 }

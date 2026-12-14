@@ -300,8 +300,174 @@ function csrf_check(): void {
     if (!hash_equals($_SESSION['csrf'] ?? '', (string)($_POST['csrf'] ?? ''))) { http_response_code(400); exit('Ugyldig skjema (CSRF). Last siden på nytt.'); }
 }
 function flash(?string $msg = null, string $type = 'ok') {
-    if ($msg !== null) { $_SESSION['flash'][] = [$type, $msg]; return null; }
+    if ($msg !== null) { $_SESSION['flash'][] = [$type, $msg]; $GLOBALS['LP_LAST_FLASH'] = [$type, $msg]; return null; }
     $f = $_SESSION['flash'] ?? []; unset($_SESSION['flash']); return $f;
+}
+
+// ---------------------------------------------------------------------
+//  Systemlogg: endringer i admin og meldinger fra jobbene (skann, agenter, FortiGate, sikkerhet …)
+//  Én JSON-linje per hendelse i <data>/log/ÅÅÅÅMMDD.jsonl. Skanneren skriver i sin egen mappe.
+// ---------------------------------------------------------------------
+const LOG_KEEP_DAYS = 30;
+const LOG_SOURCES = ['admin' => 'Admin', 'sikkerhet' => 'Sikkerhet', 'skann' => 'Nettverksskann', 'agent' => 'Agenter',
+                     'fortigate' => 'FortiGate', 'dns' => 'DNS', 'system' => 'System'];
+const LOG_LEVELS = ['info' => 'Info', 'ok' => 'OK', 'warn' => 'Advarsel', 'err' => 'Feil'];
+
+/** Skriv en linje til systemloggen. Kaster aldri – logging skal ikke kunne stoppe noe. */
+function lplog(string $src, string $lvl, string $msg, array $ctx = [], ?string $dir = null): void {
+    try {
+        $dir ??= data_file('log');
+        if (!is_dir($dir)) @mkdir($dir, 0750, true);
+        $e = ['t' => time(), 'lvl' => isset(LOG_LEVELS[$lvl]) ? $lvl : 'info', 'src' => $src, 'msg' => str_cut(preg_replace('/[\x00-\x1f]+/', ' ', $msg) ?? '', 600)];
+        $ctx = array_filter($ctx, fn($v) => $v !== null && $v !== '' && $v !== []);
+        if ($ctx) $e['ctx'] = array_map(fn($v) => is_scalar($v) ? str_cut((string)$v, 300) : $v, $ctx);
+        if (PHP_SAPI !== 'cli' && isset($_SERVER['REMOTE_ADDR'])) $e['ip'] = (string)$_SERVER['REMOTE_ADDR'];
+        $f = $dir . '/' . date('Ymd') . '.jsonl';
+        $new = !is_file($f);
+        @file_put_contents($f, json_encode($e, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n", FILE_APPEND | LOCK_EX);
+        if ($new) {   // ny dag: rydd bort gamle filer
+            @chmod($f, 0640);
+            foreach (glob($dir . '/*.jsonl') ?: [] as $old) if (basename($old, '.jsonl') < date('Ymd', time() - LOG_KEEP_DAYS * 86400)) @unlink($old);
+        }
+    } catch (Throwable) { }
+}
+
+/** Som lplog, men høyst én gang per $key per $sec sekunder (f.eks. en agent som avvises hvert minutt) */
+function lplog_throttled(string $key, int $sec, string $src, string $lvl, string $msg, array $ctx = []): void {
+    try {
+        $f = data_file('log/throttle.json');
+        $t = is_file($f) ? (json_decode((string)file_get_contents($f), true) ?: []) : [];
+        if (($t[$key] ?? 0) > time() - $sec) return;
+        $t[$key] = time();
+        $t = array_filter($t, fn($ts) => $ts > time() - 86400);
+        if (!is_dir(dirname($f))) @mkdir(dirname($f), 0750, true);
+        @file_put_contents($f, json_encode($t), LOCK_EX);
+        lplog($src, $lvl, $msg, $ctx);
+    } catch (Throwable) { }
+}
+
+/** Mapper som leses av loggvisningen (portalens egen + skannerens) */
+function lplog_dirs(): array {
+    $d = [data_file('log')];
+    if (function_exists('scan_enabled') && scan_enabled()) $d[] = scan_dir() . '/log';
+    return $d;
+}
+
+/**
+ * Les loggen, nyeste først. $f: src, lvl (warn = advarsler og feil, err = bare feil), q (fritekst), since, until.
+ */
+function lplog_read(array $f = [], int $max = 500): array {
+    $since = (int)($f['since'] ?? time() - 86400);
+    $until = (int)($f['until'] ?? PHP_INT_MAX);
+    $out = [];
+    $days = [];
+    for ($t = time(); $t >= $since - 86400; $t -= 86400) $days[] = date('Ymd', $t);
+    foreach ($days as $day) {
+        foreach (lplog_dirs() as $dir) {
+            $file = "$dir/$day.jsonl";
+            if (!is_readable($file)) continue;
+            foreach (array_reverse(file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: []) as $l) {
+                $e = json_decode($l, true);
+                if (!is_array($e) || ($e['t'] ?? 0) < $since || $e['t'] > $until) continue;
+                if (!empty($f['src']) && $e['src'] !== $f['src']) continue;
+                if (($f['lvl'] ?? '') === 'warn' && !in_array($e['lvl'], ['warn', 'err'], true)) continue;
+                if (($f['lvl'] ?? '') === 'err' && $e['lvl'] !== 'err') continue;
+                if (!empty($f['q']) && !str_contains(mb_strtolower($e['msg'] . ' ' . json_encode($e['ctx'] ?? [], JSON_UNESCAPED_UNICODE)), mb_strtolower((string)$f['q']))) continue;
+                $out[] = $e;
+            }
+        }
+        if (count($out) >= $max * 2) break;
+    }
+    usort($out, fn($a, $b) => $b['t'] <=> $a['t']);
+    return array_slice($out, 0, $max);
+}
+
+/** Hva en handling i admin/sikkerhet heter i loggen */
+const LOG_ACTIONS = [
+    'labels_save' => 'Tekster lagret', 'labels_reset' => 'Tekster tilbakestilt', 'settings_save' => 'Innstillinger lagret', 'password_change' => 'Admin-passordet er byttet',
+    'export' => 'Lenker eksportert', 'import' => 'Lenker importert', 'restore' => 'Gjenopprettet fra backup', 'oui_update' => 'MAC-produsentliste oppdatert',
+    'dns_zone_add' => 'DNS-sone lagt til', 'dns_zone_delete' => 'DNS-sone slettet', 'dns_rec_add' => 'DNS-post lagt til', 'dns_rec_delete' => 'DNS-post slettet', 'dns_test' => 'DNS-oppslag testet',
+    'fgt_save' => 'FortiGate lagret', 'fgt_delete' => 'FortiGate slettet', 'fgt_test' => 'FortiGate testet', 'sl_test' => 'Starlink testet', 'fgt_settings' => 'FortiGate-innstillinger lagret',
+    'scan_target_add' => 'Skannemål lagt til', 'scan_target_toggle' => 'Skannemål slått av/på', 'scan_target_delete' => 'Skannemål fjernet', 'scan_schedule' => 'Tidsplan for skann lagret',
+    'scan_now' => 'Skanning startet manuelt', 'scan_stop' => 'Skanning stoppet', 'device_name' => 'Enhetsnavn satt',
+    'accept' => 'Funn godkjent', 'unaccept' => 'Godkjenning fjernet', 'f_bulk' => 'Funn godkjent/gjenåpnet', 'f_note' => 'Notat/ansvarlig på funn',
+    'asset_save' => 'Enhet lagret', 'asset_delete' => 'Enhet fjernet',
+    'agent_rename' => 'Agent omdøpt', 'agent_delete' => 'Agent slettet', 'agent_check' => '«Sjekk nå» på agent', 'agent_allow' => 'Tillatte nett for agenter endret', 'agent_rotate' => 'Ny registreringsnøkkel for agenter',
+    'sla_save' => 'Frister lagret', 'notify_save' => 'Varsling lagret', 'notify_test' => 'Testvarsel sendt', 'feeds_save' => 'KEV/EPSS-valg lagret', 'feeds_now' => 'KEV/EPSS hentet manuelt',
+    'sync_now' => 'Sikkerhet synket manuelt', 'customer_add' => 'Kunde lagt til', 'customer_delete' => 'Kunde fjernet', 'site_add' => 'Lokasjon lagt til', 'site_save' => 'Lokasjon lagret', 'site_delete' => 'Lokasjon fjernet',
+    'news_seen' => 'Hva er nytt lest',
+];
+/** Logg en handling fra et skjema. Bare trygge felt tas med – aldri passord, nøkler eller notater i sin helhet. */
+function lplog_action(string $src, string $a, ?Throwable $err = null): void {
+    if (in_array($a, ['news_seen', 'login', 'logout'], true)) return;
+    $ctx = [];
+    foreach (['name' => 'navn', 'cidr' => 'nett', 'ip' => 'ip', 'id' => 'id', 'z' => 'sone', 'host' => 'vert', 'mode' => 'modus', 'op' => 'valg', 'reason' => 'årsak', 'until' => 'dager'] as $k => $lbl)
+        if (isset($_POST[$k]) && is_scalar($_POST[$k]) && $_POST[$k] !== '') $ctx[$lbl] = str_cut((string)$_POST[$k], 80);
+    if (isset($_POST['fids']) && is_array($_POST['fids'])) $ctx['antall'] = count($_POST['fids']);
+    $last = $GLOBALS['LP_LAST_FLASH'] ?? null;
+    if ($err) lplog($src, 'warn', (LOG_ACTIONS[$a] ?? $a) . ' feilet: ' . $err->getMessage(), $ctx);
+    else lplog($src, 'ok', (LOG_ACTIONS[$a] ?? $a) . ($last && $last[0] === 'ok' && strlen($last[1]) < 200 ? ' – ' . $last[1] : ''), $ctx);
+}
+
+/** Filter for loggvisningen fra GET */
+function log_filter_from(array $g): array {
+    $f = [];
+    if (isset(LOG_SOURCES[$g['src'] ?? ''])) $f['src'] = $g['src'];
+    if (in_array($g['lvl'] ?? '', ['warn', 'err'], true)) $f['lvl'] = $g['lvl'];
+    if (trim((string)($g['q'] ?? '')) !== '') $f['q'] = str_cut(trim((string)$g['q']), 100);
+    return $f;
+}
+/** Én logglinje klar til visning (også til JavaScript) */
+function log_row_json(array $r): array {
+    $ctx = [];
+    foreach ((array)($r['ctx'] ?? []) as $k => $v) $ctx[] = $k . '=' . (is_scalar($v) ? $v : json_encode($v, JSON_UNESCAPED_UNICODE));
+    if (!empty($r['ip']) && ($r['src'] ?? '') === 'admin') $ctx[] = 'fra ' . $r['ip'];
+    return ['t' => (int)$r['t'], 'time' => date('d.m H:i:s', (int)$r['t']), 'lvl' => (string)$r['lvl'], 'lvl_no' => LOG_LEVELS[$r['lvl']] ?? $r['lvl'],
+            'src_no' => LOG_SOURCES[$r['src']] ?? (string)$r['src'], 'msg' => (string)$r['msg'], 'ctx' => implode(' · ', $ctx)];
+}
+
+// ---------------------------------------------------------------------
+//  Hjelp og «Hva er nytt»
+// ---------------------------------------------------------------------
+/** Liten ?-knapp med forklaring (vises ved klikk/hover – ingen inline-skript) */
+function help(string $text): string {
+    return '<button type="button" class="help-q" aria-label="Hjelp" data-help="' . h($text) . '">?</button>';
+}
+function news_text(): string { return (string)@file_get_contents(__DIR__ . '/CHANGELOG.md'); }
+/** Nyeste versjon = første «## x.y.z» i CHANGELOG.md */
+function news_latest(): string {
+    static $v = null;
+    return $v ??= preg_match('/^##\s+([0-9][\w.\-]*)/m', news_text(), $m) ? $m[1] : '';
+}
+function news_unseen(): bool { return news_latest() !== '' && (string)setting('news_seen', '') !== news_latest(); }
+
+/** Svært enkel Markdown → HTML for CHANGELOG (overskrifter, punktlister, fet, kode, lenker). Alt escapes først. */
+function md_lite(string $md): string {
+    $inline = function (string $t): string {
+        $t = h($t);
+        $t = preg_replace('/`([^`]+)`/', '<code>$1</code>', $t) ?? $t;
+        $t = preg_replace('/\*\*([^*]+)\*\*/', '<strong>$1</strong>', $t) ?? $t;
+        return preg_replace('/\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/', '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>', $t) ?? $t;
+    };
+    $out = ''; $inList = 0; $para = [];
+    $flush = function () use (&$out, &$para, $inline) { if ($para) { $out .= '<p>' . $inline(implode(' ', $para)) . '</p>'; $para = []; } };
+    $close = function (int $to = 0) use (&$out, &$inList) { while ($inList > $to) { $out .= '</li></ul>'; $inList--; } };
+    foreach (explode("\n", str_replace("\r", '', $md)) as $line) {
+        if (preg_match('/^(#{1,4})\s+(.*)$/', $line, $m)) { $flush(); $close(); $lv = min(4, strlen($m[1]) + 1); $out .= "<h$lv>" . $inline($m[2]) . "</h$lv>"; continue; }
+        if (preg_match('/^(\s*)[-*]\s+(.*)$/', $line, $m)) {
+            $flush();
+            $depth = intdiv(strlen($m[1]), 2) + 1;
+            if ($depth > $inList) { while ($inList < $depth) { $out .= '<ul><li>'; $inList++; } }
+            else { $close($depth); $out .= '</li><li>'; }
+            $out .= $inline($m[2]);
+            continue;
+        }
+        if (trim($line) === '') { $flush(); $close(); continue; }
+        if ($inList) { $out .= ' ' . $inline(trim($line)); continue; }
+        $para[] = trim($line);
+    }
+    $flush(); $close();
+    return $out;
 }
 
 function client_ip(): string { return (string)($_SERVER['REMOTE_ADDR'] ?? '0'); }

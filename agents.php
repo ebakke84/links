@@ -509,6 +509,12 @@ function agent_process(string $id): void {
         'updates_security' => $secUpd, 'updates_total' => $allUpd, 'eol' => $eol,
         'os_name' => $m['os_name'] ?? '', 'reboot' => ($m['reboot_required'] ?? '0') === '1',
     ]);
+    $ag = agents_conf()['agents'][$id] ?? ['hostname' => $id];
+    $sevc = array_count_values(array_column($find, 'severity'));
+    lplog('agent', str_starts_with((string)$osv['status'], 'feil') ? 'warn' : 'info',
+        'Rapport fra ' . agent_display($ag) . ': ' . count($find) . ' funn' . ($sevc ? ' (' . implode(', ', array_map(fn($k) => $sevc[$k] . ' ' . mb_strtolower(VULN_SEV_NO[$k]), array_keys(array_intersect_key(array_flip(VULN_SEVERITIES), $sevc)))) . ')' : '')
+        . ", $secUpd sikkerhetsoppdateringer" . (str_starts_with((string)$osv['status'], 'feil') ? ' – CVE-oppslag ' . $osv['status'] : ''),
+        ['id' => $id, 'pakker' => count($r['packages'] ?? []), 'agent' => 'v' . ($m['agent_version'] ?? '?')]);
     agent_sec_sync($id);
 }
 /** Oppdater sikkerhetsoversikten (funndatabasen og enhetene) for denne agenten */

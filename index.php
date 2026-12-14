@@ -16,7 +16,7 @@ $right = '<button type="button" id="cmd-open" class="cmd-btn" title="Hurtigsøk 
        . '<span class="when-locked">' . icon('lock') . '</span><span class="when-unlocked">' . icon('unlock') . '</span></button>'
        . '<button type="button" id="live" class="icon" title="' . h(t('top.status')) . '">' . icon('pulse') . '</button>'
        . (sec_sources() ? '<a class="btn icon" href="security.php" title="Sikkerhet">' . icon('shield') . '</a>' : '')
-       . '<a class="btn icon" href="admin.php" title="' . h(t('top.admin')) . '">' . icon('admin') . '</a>';
+       . '<a class="btn icon" href="' . (news_unseen() ? 'admin.php?p=news' : 'admin.php') . '" title="' . h(t('top.admin')) . (news_unseen() ? ' – nytt i versjon ' . h(news_latest()) : '') . '">' . icon('admin') . (news_unseen() ? '<span class="nb-dot"></span>' : '') . '</a>';
 
 // Til JavaScript: tekster og innstillinger (data, ikke kjørbart skript – tillatt av CSP)
 $jsCfg = [

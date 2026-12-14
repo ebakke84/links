@@ -30,6 +30,7 @@ if (in_array('--cleanup', $argv, true)) {
         file_put_contents($tmp, json_encode($st, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
         rename($tmp, "$dir/status.json");
         file_put_contents("$dir/scan.log", '[' . date('Y-m-d H:i:s') . '] ' . ($stopped ? 'Stoppet av admin' : 'Avbrutt') . "\n", FILE_APPEND);
+        lplog('skann', 'warn', $st['message'], [], "$dir/log");
     }
     exit(0);
 }
@@ -49,9 +50,13 @@ function why(string $out): string {
     $l = $hit ? end($hit) : (end($lines) ?: 'ingen melding');
     return str_cut(preg_replace('/^\[[A-Z]{3}\]\s*/', '', $l) ?? $l, 220);
 }
-function logln(string $msg): void {
+function logln(string $msg, ?string $lvl = null): void {
     global $dir;
     file_put_contents("$dir/scan.log", '[' . date('Y-m-d H:i:s') . "] $msg\n", FILE_APPEND);
+    // Til systemloggen (skannerens egen loggmappe – den har ikke skrivetilgang til portalens data)
+    $lvl ??= preg_match('/feilet|feil:|exit [1-9]/i', $msg) ? 'err' : (preg_match('/^(Avbrutt|Stoppet)/', $msg) ? 'warn' : (str_starts_with($msg, 'Ferdig') ? 'ok' : 'info'));
+    if (preg_match('/^(nuclei -update-templates: exit 0|maler i )/', $msg)) return;   // støy
+    lplog('skann', $lvl, str_cut($msg, 500), [], "$dir/log");
 }
 function status(array $s, bool $throttle = false): void {
     static $base = [], $last = 0.0;

@@ -12,8 +12,12 @@ $force = in_array('--force', $argv, true);
 $log = fn(string $m) => fwrite(STDOUT, $m . "\n");
 
 $step = function (string $name, callable $fn) use ($log) {
-    try { $r = $fn(); $log("$name: " . (is_array($r) ? count($r) . ' hendelser' : $r)); }
-    catch (Throwable $e) { $log("$name: FEIL – " . $e->getMessage()); }
+    try {
+        $r = $fn(); $txt = is_array($r) ? count($r) . ' hendelser' : (string)$r;
+        $log("$name: $txt");
+        // Bare det som faktisk skjedde, havner i systemloggen
+        if (!in_array($txt, ['0 hendelser', 'ok', 'fersk', 'ikke satt opp', 'ingenting å sende', '0 CVE-er oppdatert'], true) && $name !== 'Synk') lplog('sikkerhet', 'info', "$name: $txt");
+    } catch (Throwable $e) { $log("$name: FEIL – " . $e->getMessage()); lplog('sikkerhet', 'err', "$name feilet: " . $e->getMessage()); }
 };
 $feeds = sec_settings()['feeds'];
 if ($feeds['kev'])  $step('KEV', fn() => sec_kev_refresh($force));

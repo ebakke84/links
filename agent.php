@@ -22,12 +22,15 @@ $a = (string)($_GET['a'] ?? '');
 $raw = (string)file_get_contents('php://input', false, null, 0, AGENT_MAX_REPORT + 1);
 if (strlen($raw) > AGENT_MAX_REPORT) agent_out(413, 'error=rapporten er for stor');
 $ip = (string)($_SERVER['REMOTE_ADDR'] ?? '');   // klientens ekte IP også bak proxy (nginx real_ip)
+if (!agent_ip_allowed($ip)) { lplog_throttled("agent403:$ip", 3600, 'agent', 'warn', "Avvist: $ip er ikke blant tillatte nett for agenter"); }
 if (!agent_ip_allowed($ip)) agent_out(403, "error=$ip er ikke blant tillatte nett for agenter (Admin → Agenter → Tillatte nett)");
 
 try {
     if ($a === 'enroll') {
         $rep = agent_parse_report($raw);
-        [$id, $token] = agent_enroll((string)($_SERVER['HTTP_X_ENROLL_KEY'] ?? ''), $rep['meta'], $ip);
+        try { [$id, $token] = agent_enroll((string)($_SERVER['HTTP_X_ENROLL_KEY'] ?? ''), $rep['meta'], $ip); }
+        catch (Throwable $e) { lplog_throttled("enroll:$ip", 600, 'agent', 'warn', 'Registrering avvist fra ' . $ip . ': ' . $e->getMessage(), ['vert' => $rep['meta']['hostname'] ?? '']); throw $e; }
+        lplog('agent', 'ok', 'Agent registrert: ' . ($rep['meta']['hostname'] ?? $id), ['id' => $id, 'os' => $rep['meta']['os_name'] ?? '', 'ip' => $ip]);
         agent_out(200, "id=$id\ntoken=$token");
     }
 
@@ -35,7 +38,7 @@ try {
     if ($a === 'poll') {
         $auth = (string)($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '');
         $agent = preg_match('/^Bearer\s+([a-f0-9]{64})$/i', trim($auth), $m) ? agent_by_token(strtolower($m[1])) : null;
-        if (!$agent) agent_out(401, 'error=ukjent eller tilbakekalt agent – registrer på nytt');
+        if (!$agent) { lplog_throttled("agent401:$ip", 3600, 'agent', 'warn', "Ukjent eller tilbakekalt agent fra $ip"); agent_out(401, 'error=ukjent eller tilbakekalt agent – registrer på nytt'); }
         agent_out(200, 'run=' . (agent_check_pending($agent) ? 1 : 0) . "\nlatest=" . AGENT_LATEST);
     }
 
@@ -59,6 +62,6 @@ try {
     agent_out(404, 'error=ukjent handling');
 } catch (Throwable $e) {
     $code = in_array($e->getCode(), [400, 403, 409], true) ? (int)$e->getCode() : 500;
-    if ($code === 500) error_log('linkportal agent: ' . $e->getMessage());
+    if ($code === 500) { error_log('linkportal agent: ' . $e->getMessage()); lplog('agent', 'err', 'Intern feil i agent-mottaket: ' . $e->getMessage(), ['ip' => $ip, 'handling' => $a]); }
     agent_out($code, 'error=' . ($code === 500 ? 'intern feil' : $e->getMessage()));
 }

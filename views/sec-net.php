@@ -38,7 +38,7 @@
     </div>
   </div>
   <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="scan_now"><input type="hidden" name="t" value="net">
-    <button class="btn primary" id="scan-btn" <?= $running || $pending ? 'hidden' : '' ?>><svg class="i"><use href="#i-go"/></svg> Skann nå</button></form>
+    <button class="btn primary" id="scan-btn" <?= $running || $pending ? 'hidden' : '' ?>><svg class="i"><use href="#i-go"/></svg> Skann nå</button><?= help('Starter en skanning av alle aktive mål med en gang. Først finner nmap verter og åpne porter, så sjekker Nuclei det som svarer mot kjente sårbarheter. Fremdriften vises her, og du kan stoppe underveis – da beholdes resultatene fra forrige fullførte skanning.') ?></form>
   <form method="post" class="inline" id="scan-stop" <?= $running ? '' : 'hidden' ?> data-confirm="Stoppe skanningen? Resultatene fra forrige fullførte skanning beholdes."><?= csrf_field() ?><input type="hidden" name="a" value="scan_stop"><input type="hidden" name="t" value="net">
     <button class="btn danger">■ Stopp</button></form>
   <div class="scan-prog" <?= $running ? '' : 'hidden' ?>><span id="scan-bar" data-pct="<?= (int)($st['pct'] ?? 0) ?>"></span></div>
@@ -156,7 +156,7 @@ if (count($runs) >= 2):
 <?php endif; ?>
 
 <div class="card">
-  <h2>Mål <span class="muted">– nett som skannes (maks /20 per mål)</span></h2>
+  <h2>Mål <span class="muted">– nett som skannes (maks /20 per mål)</span> <?= help('Nett portalen skanner. Bruk Unntak for adresser som ikke skal røres (skrivere, gamle styringssystemer o.l.). Større nett enn /20 deles i flere mål.') ?></h2>
   <?php if ($scfg['targets']): ?>
   <table class="list admin">
     <thead><tr><th>Navn</th><th>Nett</th><th>Unntak</th><th></th></tr></thead>
@@ -192,12 +192,12 @@ if (count($runs) >= 2):
       <option value="off" <?= $sch['mode'] === 'off' ? 'selected' : '' ?>>Bare manuelt</option></select></label>
     <label>Ukedag (ukentlig)<select name="weekday"><?php foreach (SCAN_WEEKDAYS as $n => $wd): ?><option value="<?= $n ?>" <?= (int)$sch['weekday'] === $n ? 'selected' : '' ?>><?= $wd ?></option><?php endforeach; ?></select></label>
     <label>Klokkeslett<select name="hour"><?php for ($hr = 0; $hr < 24; $hr++): ?><option value="<?= $hr ?>" <?= (int)$sch['hour'] === $hr ? 'selected' : '' ?>><?= sprintf('%02d:00', $hr) ?></option><?php endfor; ?></select></label>
-    <label>Porter per vert<select name="top_ports">
+    <label>Porter per vert <?= help('Hvor mange av de vanligste portene nmap sjekker på hver vert. 1000 gir best dekning, 100 er mye raskere.') ?><select name="top_ports">
       <option value="1000" <?= (int)$scfg['options']['top_ports'] === 1000 ? 'selected' : '' ?>>1000 vanligste</option>
       <option value="100" <?= (int)$scfg['options']['top_ports'] === 100 ? 'selected' : '' ?>>100 vanligste (raskt)</option></select></label>
-    <label>Maks pakker per sekund<input type="number" name="rate" min="50" max="2000" value="<?= (int)$scfg['options']['rate'] ?>"></label>
-    <label class="wide">Omfang for Nuclei<select name="scope"><?php foreach (SCAN_SCOPES as $k => [$lbl, $desc]): ?><option value="<?= $k ?>" <?= ($scfg['options']['scope'] ?? 'known') === $k ? 'selected' : '' ?>><?= h($lbl) ?> – <?= h($desc) ?></option><?php endforeach; ?></select></label>
-    <label class="check wide"><input type="checkbox" name="default_login" <?= !empty($scfg['options']['default_login']) ? 'checked' : '' ?>> Test standardpassord <span class="muted">(prøver innlogging – kan låse kontoer)</span></label>
+    <label>Maks pakker per sekund <?= help('Begrenser hvor hardt skanningen går mot nettet (både nmap og Nuclei). Senk den over trege linjer eller VPN.') ?><input type="number" name="rate" min="50" max="2000" value="<?= (int)$scfg['options']['rate'] ?>"></label>
+    <label class="wide">Omfang for Nuclei <?= help('Kjente sårbarheter: CVE-er, KEV, feilkonfigurasjon og eksponerte filer – anbefalt og raskest. Smart: Nuclei velger maler ut fra teknologien den finner. Alt: alle maler, kan ta flere timer på store nett.') ?><select name="scope"><?php foreach (SCAN_SCOPES as $k => [$lbl, $desc]): ?><option value="<?= $k ?>" <?= ($scfg['options']['scope'] ?? 'known') === $k ? 'selected' : '' ?>><?= h($lbl) ?> – <?= h($desc) ?></option><?php endforeach; ?></select></label>
+    <label class="check wide"><input type="checkbox" name="default_login" <?= !empty($scfg['options']['default_login']) ? 'checked' : '' ?>> Test standardpassord <span class="muted">(prøver innlogging – kan låse kontoer)</span> <?= help('Prøver kjente standardpassord (admin/admin o.l.) mot innloggingssider. Kan låse kontoer med lockout-regler og gi varsler i andre systemer – slå bare på hvis du vet det er greit.') ?></label>
     <div class="wide"><button class="btn primary">Lagre</button></div>
   </form>
   <p class="muted small">Skanningen er laget for å være skånsom: ingen DoS-, fuzzing- eller inntrengende maler, og ingen tilbakekall til eksterne tjenester (Nuclei kjører med <code>-ni</code>). Den sjekker kjente sårbarheter (CVE), feilkonfigurasjon, utdaterte versjoner og eksponerte paneler.</p>
