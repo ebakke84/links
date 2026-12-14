@@ -127,3 +127,32 @@ function scan_summary(): ?array {
         'next'     => scan_config()['schedule']['mode'] === 'off' ? null : scan_next_slot(scan_config()['schedule'], time()),
     ];
 }
+
+// ---------- Tidligere kjøringer og sammenligning ----------
+/** @return array<string,int> filnavn (uten .json) → tidspunkt, nyeste først */
+function scan_runs(): array {
+    $out = [];
+    foreach (glob(scan_dir() . '/runs/*.json') ?: [] as $f) {
+        $n = basename($f, '.json');
+        if (preg_match('/^\d{8}-\d{6}$/', $n)) $out[$n] = (int)strtotime(substr($n, 0, 8) . 'T' . substr($n, 9));
+    }
+    arsort($out);
+    return $out;
+}
+function scan_run(string $n): ?array {
+    if (!preg_match('/^\d{8}-\d{6}$/', $n)) return null;
+    $j = json_decode((string)@file_get_contents(scan_dir() . "/runs/$n.json"), true);
+    return is_array($j) ? $j : null;
+}
+/** Forskjell mellom to kjøringer: verter, porter og funn som kom til eller forsvant */
+function scan_compare(array $old, array $new): array {
+    $ports = fn($r) => array_merge(...array_map(fn($ip, $h) => array_map(fn($p) => "$ip:{$p['port']}/" . ($p['proto'] ?? 'tcp') . ' ' . $p['service'], (array)$h['ports']),
+                                                array_keys((array)$r['hosts']), array_values((array)$r['hosts'])) ?: [[]]);
+    $finds = fn($r) => array_column(array_map(fn($f) => ['k' => $f['key'], 'v' => $f], (array)$r['findings']), 'v', 'k');
+    $oh = array_keys((array)$old['hosts']); $nh = array_keys((array)$new['hosts']);
+    $op = $ports($old); $np = $ports($new);
+    $of = $finds($old); $nf = $finds($new);
+    return ['new_hosts' => array_values(array_diff($nh, $oh)), 'gone_hosts' => array_values(array_diff($oh, $nh)),
+            'new_ports' => array_values(array_diff($np, $op)), 'closed_ports' => array_values(array_diff($op, $np)),
+            'new_findings' => array_values(array_diff_key($nf, $of)), 'resolved' => array_values(array_diff_key($of, $nf))];
+}

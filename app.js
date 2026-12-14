@@ -35,11 +35,35 @@ function toast(msg, type = 'ok', ms = 2600) {
 // ---------------------------------------------------------------
 //  Admin: live status for nettverksskanning og «Sjekk nå» på agenter
 // ---------------------------------------------------------------
+// Sikkerhet: velg flere funn, skriv ut rapport
+(function secPage() {
+  const bulk = document.getElementById('bulk');
+  if (bulk) {
+    const bar = bulk.querySelector('.bulk-bar');
+    const n = bulk.querySelector('.bulk-n');
+    const all = bulk.querySelector('.bulk-all');
+    const cbs = () => [...bulk.querySelectorAll('.bulk-cb')];
+    const upd = () => {
+      const k = cbs().filter((c) => c.checked).length;
+      if (n) n.textContent = k;
+      if (bar) bar.hidden = k === 0;
+      if (all) { all.checked = k > 0 && k === cbs().length; all.indeterminate = k > 0 && k < cbs().length; }
+    };
+    bulk.addEventListener('change', (e) => {
+      if (e.target === all) cbs().forEach((c) => { c.checked = all.checked; });
+      upd();
+    });
+    upd();
+  }
+  document.querySelectorAll('[data-print]').forEach((b) => b.addEventListener('click', () => window.print()));
+})();
+
 (function adminLive() {
   const scan = document.querySelector('[data-live="scan"]');
   const agent = document.querySelector('[data-live="agent"]');
   const get = async (q) => {
-    const r = await fetch('admin.php?' + q, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+    const page = /security\.php$/.test(location.pathname) ? 'security.php' : 'admin.php';
+    const r = await fetch(page + '?' + q, { headers: { Accept: 'application/json' }, cache: 'no-store' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return r.json();
   };
@@ -1414,7 +1438,10 @@ function portal(CFG) {
       { kind: 'nav', title: L('tools.sslall'), sub: 'Utløpsoversikt for alle HTTPS-lenker', group: L('nav.tools'), run: () => setView('tools', 'sslall') },
       { kind: 'nav', title: L('nav.diff'), sub: 'Config-diff med FortiOS-filter', group: 'Visning', run: () => setView('diff') },
       { kind: 'nav', title: L('top.admin'), sub: 'Tekster, innstillinger, backup og intern DNS', group: 'Admin', run: () => { location.href = 'admin.php'; } },
-      { kind: 'nav', title: L('vuln.title'), sub: 'Sårbarhetsskanner – funn, verter og mål', group: 'Admin', run: () => { location.href = 'admin.php?p=scan'; } },
+      { kind: 'nav', title: 'Sikkerhet', sub: 'Sårbarheter, enheter, skann og agenter', group: 'Admin', run: () => { location.href = 'security.php'; } },
+      { kind: 'nav', title: 'Sikkerhet › Funn', sub: 'Alle åpne funn, filtrer og godkjenn', group: 'Admin', run: () => { location.href = 'security.php?t=funn'; } },
+      { kind: 'nav', title: 'Sikkerhet › Nettverksskann', sub: 'Skann nå, mål og tidsplan', group: 'Admin', run: () => { location.href = 'security.php?t=net'; } },
+      { kind: 'nav', title: 'Sikkerhet › Agenter', sub: 'Maskiner med agent, legg til agent', group: 'Admin', run: () => { location.href = 'security.php?t=agents'; } },
       { kind: 'nav', title: 'FortiGate', sub: 'SNMPv3-enheter på forsiden', group: 'Admin', run: () => { location.href = 'admin.php?p=fgt'; } },
     ];
   }

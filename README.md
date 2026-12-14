@@ -21,7 +21,10 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `install.sh` | Installerer og oppdaterer alt på Ubuntu/Debian med nginx |
 | `index.php` | Portalen (lenker, monitor, kalkulatorer, verktøy, diff) |
 | `api.php` | JSON-API for lenker, statussjekk og nettverksverktøy |
-| `admin.php` | Admin-panel: tekster, innstillinger og data |
+| `admin.php` | Admin-panel: tekster, innstillinger, data, DNS og FortiGate |
+| `security.php` | Sikkerhet: samlet sårbarhetsoversikt – funn, enheter, nettverksskann, agenter, rapport og innstillinger |
+| `sec_core.php`, `sources/`, `views/` | Rammeverket bak Sikkerhet (funndatabase, enheter, frister, KEV/EPSS, varsler) og kildene som fyller det |
+| `bin/sec-maint.php` | Vedlikehold av Sikkerhet hver time (systemd: `linkportal-sec.timer`) |
 | `lib.php` | Felles funksjoner: sikkerhetsheadere, datafiler, tekster, innlogging og layout |
 | `dns.php` | Intern DNS: soner og poster via PowerDNS-API-et (bare aktiv når DNS er installert) |
 | `fortigate.php` | Live data fra FortiGate via SNMPv3 (CPU, minne, sesjoner, HA, IPsec, trafikk per grensesnitt) |
@@ -72,9 +75,7 @@ Hengelåsen øverst bestemmer om lenkene kan endres. Er den låst, vises verken 
 - **Tekster:** alle menyer, knapper og overskrifter kan få egen tekst. Tomt felt gir standardteksten.
 - **Innstillinger:** sidetittel og undertittel, intervall for statussjekk, om siden er låst og om live status er på når den åpnes, og bytte av admin-passord.
 - **FortiGate:** legg til brannmurer med SNMPv3-bruker (authPriv: SHA256/SHA512 + AES), test tilkoblingen og velg hvilke grensesnitt som vises. Siden viser også FortiOS-kommandoene som trengs. Passordene lagres bare på serveren (`fortigate.json`, 600) og sendes aldri til nettleseren.
-- **Nettverksskann** (når skanneren er installert): velg nett som skal skannes og unntak, tidsplan (hver natt, ukentlig eller bare manuelt) og «Skann nå». Mens skanningen går, oppdateres status og fremdrift (fase, mål, prosent og tid) på siden av seg selv, og resultatene vises når den er ferdig. Viser funn sortert etter alvorlighet med CVE-lenker og tiltak, verter og åpne porter med versjoner, og hva som er endret siden forrige skanning. Gi enhetene navn, så vises navnet i funnene. Se [Sårbarhetsskanner](#sårbarhetsskanner).
-- **Agenter:** oversikt over Linux- og Windows-maskiner med agent, og en detaljside per maskin. Se [Agenter](#agenter).
-- **Godkjenne funn:** både nettverks- og agentfunn kan godkjennes med en kommentar («internt testmiljø», «kompenseres av brannmur»). Da telles de ikke lenger på forsiden, men ligger under «Godkjent» og kan angres.
+- **Sårbarheter** har flyttet til egen side: **Sikkerhet** i toppmenyen. Se [Sikkerhet-siden](#sikkerhet-siden).
 - **DNS** (når intern DNS er installert): legg til og slett soner, legg inn A- og CNAME-poster, og test oppslag mot DNS-serveren. Se [Intern DNS](#intern-dns).
 - **Data:** eksport og import av lenker (lim inn JSON, også fra den gamle portalen), gjenoppretting fra backup og oppdatering av MAC-produsentlisten.
 
@@ -166,7 +167,7 @@ Bak proxy hentes ekte klient-IP fra proxyen, og trafikk som går utenom proxyen,
 | `--import-links FIL` | Importer `links.json` fra den gamle portalen ved første installasjon |
 | `--no-oui` | Ikke last ned MAC-produsentlisten |
 | `--scanner` / `--no-scanner` | Installer / fjern sårbarhetsskanneren |
-| `--agent-allow LISTE` | Ekstra IP-begrensning i nginx for agent-endepunktet. Vanligvis styrer du dette i **Admin → Agenter → Tillatte nett** i stedet (se [Agenter](#agenter)) |
+| `--agent-allow LISTE` | Ekstra IP-begrensning i nginx for agent-endepunktet. Vanligvis styrer du dette i **Sikkerhet → Agenter → Tillatte nett** i stedet (se [Agenter](#agenter)) |
 | `--reconfigure` | Endre lagrede valg |
 | `--reset-passwords` | Sett nytt basic auth- og admin-passord |
 | `--uninstall [--purge]` | Fjern appen (`--purge`: også lenker/data, logger, systembruker) |
@@ -197,7 +198,7 @@ Skriptet har de samme kontrollene som UniFi Spec og stopper med en forklaring **
 | Kode | `/var/www/linkportal`, bare appfilene, eid av root og skrivebeskyttet (644/755) |
 | Data | `/var/lib/linkportal` (750, `linkportal`): `links.json`, `settings.json`, `backups/`, `sessions/`, `oui.csv` |
 | PHP-FPM | Egen pool med `open_basedir`. `exec` er på, fordi ping og nslookup trenger den. `shell_exec`, `system`, `proc_open`, `popen` o.l. er av. Det samme er `display_errors`, `allow_url_fopen` og filopplasting. |
-| nginx | Egen fil `sites-available/linkportal`. **Bare** `index.php`, `api.php`, `admin.php`, `style.css`, `app.js`, `theme.js` og `vendor/diff.min.js` kan nås, og alt annet gir 404. Sikkerhetsheadere og HSTS (ved SSL), rate limiting på API og admin, og access-logg uten query-string. |
+| nginx | Egen fil `sites-available/linkportal`. **Bare** `index.php`, `api.php`, `admin.php`, `security.php`, `agent.php` (og agentskriptene), `style.css`, `app.js`, `theme.js` og `vendor/diff.min.js` kan nås, og alt annet gir 404. Sikkerhetsheadere og HSTS (ved SSL), rate limiting på API og admin, og access-logg uten query-string. |
 | Basic auth | `/etc/nginx/linkportal.htpasswd` (SHA-512, root:www-data 640) |
 | Logrotate | `/etc/logrotate.d/linkportal` for PHP-feilloggen |
 | Kontroll | Til slutt sjekker skriptet at interne filer og datafiler **ikke** kan nås, og at siden krever innlogging. |
@@ -345,7 +346,7 @@ Valgfritt. Installeres med `sudo ./install.sh --scanner` (eller svar ja under in
 - **nmap** finner verter, åpne porter (de 1000 eller 100 vanligste) og versjoner.
 - **[Nuclei](https://github.com/projectdiscovery/nuclei)** sjekker det som svarer mot tusenvis av maler for kjente sårbarheter (CVE), feilkonfigurasjon, eksponerte paneler og utdatert programvare. **Malene oppdateres automatisk før hver skanning**, så nye CVE-er kommer med uten at du gjør noe.
 
-Nett, unntak og tidsplan velges i **Admin → Sårbarheter**. Maks /20 (4096 adresser) per mål, så legg inn flere mål for større nett.
+Nett, unntak og tidsplan velges i **Sikkerhet → Nettverksskann**. Maks /20 (4096 adresser) per mål, så legg inn flere mål for større nett.
 
 ### Omfang og tid
 
@@ -408,7 +409,7 @@ Portalen varsler også når et OS ikke lenger får sikkerhetsoppdateringer, elle
 
 ### Installere
 
-Trykk **Legg til agent** i **Admin → Agenter**. Der ligger kommandoene ferdig utfylt med URL og registreringsnøkkel, og der stiller du inn tillatte nett. Oversikten viser bare maskinene.
+Trykk **Legg til agent** i **Sikkerhet → Agenter**. Der ligger kommandoene ferdig utfylt med URL og registreringsnøkkel, og der stiller du inn tillatte nett. Oversikten viser bare maskinene.
 
 ```bash
 # Linux (root)
@@ -433,7 +434,7 @@ powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url https:/
 
 ### Tillatte nett
 
-Hvilke IP-adresser som kan registrere seg og sende rapporter, styres i **Admin → Agenter → Legg til agent → Tillatte nett**. Lenken «Tillatte nett» øverst i oversikten går rett dit.
+Hvilke IP-adresser som kan registrere seg og sende rapporter, styres i **Sikkerhet → Agenter → Legg til agent → Tillatte nett**. Lenken «Tillatte nett» øverst i oversikten går rett dit.
 
 - **Tom liste:** alle maskiner som når `agent.php`, slipper til, men de må ha gyldig token.
 - **Med nett** (f.eks. `10.20.0.0/16`, `172.16.5.0/24`, `192.168.10.15`, også IPv6): bare disse slipper til. Andre får 403 med en melding om hvorfor.
@@ -456,6 +457,57 @@ Bruker du bare basic auth (ingen `--site-allow`), trenger du ikke `--agent-allow
 - Agenten sender aldri passord, hasher eller filinnhold. På Linux leser den `/etc/shadow` bare for å se om kontoer er låst eller mangler passord.
 - CVE-matchingen skjer på portalserveren mot `api.osv.dev`, så serveren må nå den. Svarene caches (12 t per pakkeversjon, 14 d per sårbarhet). Agenten selv snakker bare med portalen.
 - Bare sårbarheter som distroen har rettet, blir funn. Kjente CVE-er uten rettelse vises bare som et tall, ellers drukner det i støy.
+
+---
+
+## Sikkerhet-siden
+
+`security.php` (Portal · **Sikkerhet** · Admin i toppmenyen) samler alt om sårbarheter på ett sted og krever admin-innlogging. Forsiden viser bare antall og karakter.
+
+| Fane | Innhold |
+|---|---|
+| **Oversikt** | Sikkerhetsscore (0–100, karakter A–E), åpne funn per alvorlighet, aktivt utnyttede (KEV), over frist, «Prioriter først», trend siste 90 dager, mest utsatte enheter, dekning (maskiner uten agent, agenter som er borte), per kunde og siste hendelser |
+| **Funn** | Alle funn fra alle kilder i én liste. Filtrer på status, alvorlighet, kilde, kunde, lokasjon, KEV, over frist og fritekst/CVE. Velg flere og godkjenn eller gjenåpne på én gang. CSV-eksport. Hvert funn har egen side med detaljer, ansvarlig, notat og historikk |
+| **Enheter** | Én enhet per maskin, satt sammen fra skann og agenter. Navn, hvor kritisk den er, lokasjon, merker og notat. Viser porter sett utenfra og porter som lytter på maskinen – og hvilke som lytter men ikke nås av skannet |
+| **Nettverksskann** | Som før (status live, Skann nå/Stopp, mål, tidsplan), nå med kolonnen **Enhet**: har IP-en en agent, vises det med lenke og antall sikkerhetsoppdateringer; ser maskinen ut som en server/PC (SSH, RDP, SMB) uten agent, står det «ingen agent». Pluss **Sammenlign skanninger** mellom to lagrede kjøringer |
+| **Agenter** | Som før, med lenke til enheten (alle funn, også fra skann) |
+| **Rapport** | Utskriftsvennlig rapport (Skriv ut / PDF) for en periode og eventuelt én kunde: score, sammendrag, nye og løste funn, viktigste åpne funn, enheter og akseptert risiko |
+| **Innstillinger** | Frister, varsling, KEV/EPSS, kunder og lokasjoner, og hvilke kilder som er i bruk |
+
+### Livsløp for funn
+
+Hvert funn har status **åpen**, **godkjent** eller **løst**, med først sett, sist sett og historikk.
+
+- Forsvinner et funn i neste skanning eller agentrapport, blir det **løst** – men bare hvis kilden faktisk så på maskinen (et skann av et annet nett løser ikke funn i dette nettet). Kommer det tilbake, blir det **gjenåpnet**.
+- **Godkjenn** med årsak (akseptert risiko, kompenserende tiltak eller falsk positiv), kommentar og varighet (30/90/180 dager, 1 år eller for alltid). Når godkjenningen utløper, blir funnet åpent igjen og du kan få varsel.
+- **Frist** fra funnet ble oppdaget: kritisk 7, høy 30, middels 90 og lav 180 dager (kan endres). Står sårbarheten i CISA KEV med kortere frist, gjelder den.
+- Godkjenninger fra før (`accepted.json`) tas med automatisk.
+
+### Prioritering: KEV, EPSS og risiko
+
+- **[CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog)** – sårbarheter som utnyttes aktivt. Hentes daglig.
+- **[EPSS](https://www.first.org/epss/)** – sannsynligheten for at en CVE utnyttes de neste 30 dagene. Bare CVE-numrene du har, sendes til api.first.org.
+- **Risiko (0–10)** = alvorlighet + KEV + EPSS + over frist, justert for hvor kritisk enheten er. Listene sorteres på dette, så det viktigste kommer først selv med mange funn.
+
+Begge kan slås av i **Sikkerhet → Innstillinger**. Serveren må nå `www.cisa.gov` og `api.first.org` (HTTPS ut).
+
+### Varsling
+
+Webhook til **Microsoft Teams** (Workflows / «Post to a channel when a webhook request is received»), **Slack** eller generisk JSON. Varsler om nye og gjenåpnede funn fra valgt alvorlighet, alltid om KEV (valgfritt), utløpte godkjenninger og agenter som har vært borte lenger enn valgt antall timer – samlet i én melding per time. Valgfri daglig oppsummering. Webhook-adressen lagres bare på serveren.
+
+### Kunder og lokasjoner
+
+Lag kunder og lokasjoner med nett (f.eks. `10.20.0.0/16`). Enheter knyttes automatisk til lokasjonen ut fra IP (mest spesifikke nett vinner), eller manuelt på enheten. Funn, enheter og rapport kan filtreres per kunde.
+
+### Flere kilder (f.eks. UniFi)
+
+Sikkerhet er bygget som et rammeverk: nettverksskann og agenter er bare de to første **kildene** (`sources/net.php`, `sources/agents.php`). En ny kilde er én fil som leverer enheter og funn – resten (livsløp, frister, KEV/EPSS, enheter, varsler, rapport) får den gratis. Enheter slås sammen på MAC, IP, agent og vertsnavn, så en UniFi-enhet og et skannet IP blir samme enhet. Se [`sources/README.md`](sources/README.md).
+
+### Hva skriptet setter opp
+
+- `linkportal-sec.timer` (hver time, som brukeren `linkportal`, ikke root): synker kildene, henter KEV/EPSS, sjekker frister og utløpte godkjenninger, og sender varsler. Ingen cron.
+- `security.php` i nginx med samme beskyttelse som `admin.php` (`--admin-allow`, rate limiting).
+- Nye datafiler i `/var/lib/linkportal`: `sec-findings.json`, `sec-assets.json`, `sec-orgs.json`, `sec-trend.json`, `sec-events.jsonl`, `sec-kev.json`, `sec-epss.json`, `sec-state.json`.
 
 ---
 
@@ -518,6 +570,10 @@ sudo ./install.sh
 
 Data i `/var/lib/linkportal` (lenker, innstillinger, oppsett, historikk) røres ikke av `git checkout` eller `install.sh`. Det er bare koden i `/var/www/linkportal` som byttes ut. Ny data som en nyere versjon har laget (f.eks. `agents.json` eller `fgt-hist/`), blir bare liggende ubrukt i en eldre versjon.
 
+### Oppgradere til versjonen med Sikkerhet-siden
+
+Ingen manuelle steg – `sudo ./install.sh` legger inn de nye filene, slipper `security.php` inn i nginx og starter `linkportal-sec.timer`. Gamle lenker (`admin.php?p=scan` og `?p=agents`) sendes videre til Sikkerhet. Godkjente funn følger med. Funndatabasen bygges ved første besøk på siden (eller av timeren), så «først sett» blir tidspunktet for oppgraderingen. Trenden bygger seg opp med ett punkt per dag.
+
 ### Oppgradere til versjonen med agenter og FortiGate-historikk
 
 Ingen manuelle steg. `sudo ./install.sh` gjør dette:
@@ -526,7 +582,7 @@ Ingen manuelle steg. `sudo ./install.sh` gjør dette:
 - legger til `agent.php` og agentskriptene i nginx-filen for portalen, utenfor basic auth. De andre nettstedene røres ikke.
 - oppretter og starter `linkportal-fgt.timer`, som logger FortiGate hvert minutt. Den gjør ingenting hvis du ikke har lagt inn noen FortiGate.
 
-Dette beholdes uendret: lenker, innstillinger, forsideoppsettet, FortiGate-enhetene, skanneresultater og DNS. Historikken i FortiGate-vinduet starter når timeren kommer i gang, og bygger seg opp over 7 dager. Agenter blir det først når du installerer dem på maskinene (Admin → Agenter).
+Dette beholdes uendret: lenker, innstillinger, forsideoppsettet, FortiGate-enhetene, skanneresultater og DNS. Historikken i FortiGate-vinduet starter når timeren kommer i gang, og bygger seg opp over 7 dager. Agenter blir det først når du installerer dem på maskinene (Sikkerhet → Agenter).
 
 ## Data og backup
 

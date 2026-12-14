@@ -73,20 +73,6 @@ function agents_enroll_key(bool $rotate = false): string {
 }
 
 // ---------- Tillatte nett (redigeres i Admin → Agenter) ----------
-/** Er IP-en innenfor nettet? Støtter IPv4 og IPv6, med og uten prefiks. */
-function ip_in_cidr(string $ip, string $cidr): bool {
-    [$net, $bits] = array_pad(explode('/', $cidr, 2), 2, null);
-    $a = @inet_pton($ip); $b = @inet_pton((string)$net);
-    if ($a === false || $b === false || strlen($a) !== strlen($b)) return false;
-    $max = strlen($a) * 8;
-    $bits = $bits === null ? $max : (int)$bits;
-    if ($bits < 0 || $bits > $max) return false;
-    $bytes = intdiv($bits, 8); $rest = $bits % 8;
-    if (substr($a, 0, $bytes) !== substr($b, 0, $bytes)) return false;
-    if ($rest === 0) return true;
-    $mask = chr((0xFF << (8 - $rest)) & 0xFF);
-    return (($a[$bytes] & $mask) === ($b[$bytes] & $mask));
-}
 /** Rens en liste fra admin: «10.0.0.0/8, 192.168.1.5» → gyldige nett, eller unntak med hva som er feil */
 function agents_clean_allow(string $in): array {
     $out = [];
@@ -177,6 +163,8 @@ function agent_delete(string $id): void {
     @unlink(data_file(agent_file($id)));
     @unlink(data_file('agents/' . $id . '.sum.json'));
     unaccept_prefix('agt:' . $id . ':');
+    require_once __DIR__ . '/sec_core.php';
+    sec_forget('agent', $id);
 }
 function agent_rename(string $id, string $name): void {
     agents_update(function ($d) use ($id, $name) {
@@ -247,8 +235,6 @@ function agent_store_report(array $agent, array $rep, string $ip): void {
 // =====================================================================
 //  Funn
 // =====================================================================
-function sev_rank(string $s): int { return ['critical' => 4, 'high' => 3, 'medium' => 2, 'low' => 1][$s] ?? 0; }
-function sev_max(string $a, string $b): string { return sev_rank($a) >= sev_rank($b) ? $a : $b; }
 
 /** CVSS 3.x basisscore fra vektor */
 function cvss3_score(string $vec): ?float {
@@ -523,6 +509,12 @@ function agent_process(string $id): void {
         'updates_security' => $secUpd, 'updates_total' => $allUpd, 'eol' => $eol,
         'os_name' => $m['os_name'] ?? '', 'reboot' => ($m['reboot_required'] ?? '0') === '1',
     ]);
+    agent_sec_sync($id);
+}
+/** Oppdater sikkerhetsoversikten (funndatabasen og enhetene) for denne agenten */
+function agent_sec_sync(string $id): void {
+    try { require_once __DIR__ . '/sec_core.php'; sec_sync('agent', $id); }
+    catch (Throwable $e) { error_log('linkportal sec_sync: ' . $e->getMessage()); }
 }
 function agent_sum(string $id): array {
     agent_file($id);

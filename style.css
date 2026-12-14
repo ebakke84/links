@@ -989,3 +989,82 @@ td.c-in, td.c-out { stroke:none; font-variant-numeric:tabular-nums; }
 .sl-fields { border:1px solid var(--line); border-radius:12px; padding:10px 14px 4px; margin:0; }
 .sl-fields legend { padding:0 6px; }
 .sl-dump summary { cursor:pointer; color:var(--mut); margin-top:8px; }
+
+/* ================= Sikkerhet ================= */
+.sec-bar .seg { flex-wrap:wrap; }
+.sec-top { display:grid; grid-template-columns:minmax(200px,260px) 1fr; gap:14px; margin-bottom:14px; align-items:stretch; }
+.sec-top .sev-tiles { margin:0; grid-template-columns:repeat(auto-fit,minmax(112px,1fr)); }
+.sec-score { display:flex; align-items:center; gap:16px; }
+.sec-top .sec-score { margin:0; }
+.ss-grade { width:58px; height:58px; border-radius:16px; display:grid; place-items:center; font-size:32px; font-weight:800; color:#fff; background:var(--gc,#64748b); flex:none; }
+.ss-num { font-size:28px; font-weight:750; font-variant-numeric:tabular-nums; letter-spacing:-.02em; line-height:1.1; }
+.ss-num small { font-size:14px; color:var(--mut); font-weight:600; }
+.grade-A { --gc:#059669; } .grade-B { --gc:#16a34a; } .grade-C { --gc:#d97706; } .grade-D { --gc:#ea580c; } .grade-E { --gc:#e11d48; }
+.w-grade { margin-left:auto; margin-right:8px; min-width:22px; height:22px; padding:0 6px; border-radius:7px; display:inline-grid; place-items:center; font-size:12px; font-weight:800; color:#fff; background:var(--gc,#64748b); }
+.sec-tiles .sev-tile.hot b { color:var(--dn); }
+.sec-tiles .tile-kev.hot { border-left:3px solid var(--dn); }
+.sec-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(420px,1fr)); gap:14px; align-items:start; }
+.sec-grid > .card { margin:0; }
+.sec-grid + .card, .card + .sec-grid { margin-top:14px; }
+.sec-list td { vertical-align:top; }
+.sec-list a { font-weight:550; }
+.risk { display:inline-block; min-width:34px; text-align:center; padding:1px 6px; border-radius:6px; font-weight:700; font-variant-numeric:tabular-nums; font-size:12.5px; background:var(--grb); color:var(--gr); }
+.tag.kev { background:var(--dnb); color:var(--dn); font-weight:700; }
+.tag.st-accepted { background:var(--upb); color:var(--up); }
+.tag.st-resolved { background:var(--chgb); color:var(--chg); }
+.tag.st-open { background:var(--wnb); color:var(--wn); }
+.tag.crit-high, .tag.crit-critical { background:var(--dnb); color:var(--dn); }
+.tag.crit-low { background:var(--grb); }
+.src-b { display:inline-block; font-size:10.5px; font-weight:650; text-transform:uppercase; letter-spacing:.04em; padding:1px 6px; border-radius:5px; background:var(--grb); color:var(--gr); margin-left:3px; vertical-align:1px; text-decoration:none; }
+.src-b.b-agent { background:var(--upb); color:var(--up); }
+.src-b.b-agent.off { background:var(--dnb); color:var(--dn); }
+.src-b.b-net { background:var(--chgb); color:var(--chg); }
+a.src-b:hover { text-decoration:none; filter:brightness(1.1); }
+.sec-src { list-style:none; margin:0 0 10px; padding:0; display:grid; gap:7px; }
+.sec-src li { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.sec-events { list-style:none; margin:0; padding:0; display:grid; gap:6px; }
+.sec-events li { display:flex; gap:8px; align-items:baseline; flex-wrap:wrap; font-size:13.5px; }
+.sec-events [class^="ev-"] { font-size:11px; font-weight:650; padding:1px 6px; border-radius:5px; background:var(--grb); color:var(--gr); }
+.ev-new, .ev-reopened, .ev-expired, .ev-offline { background:var(--dnb) !important; color:var(--dn) !important; }
+.ev-resolved { background:var(--upb) !important; color:var(--up) !important; }
+.ev-accepted { background:var(--chgb) !important; color:var(--chg) !important; }
+.sec-filter { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.sec-filter input[name="q"] { flex:1 1 220px; min-width:180px; }
+.sec-filter select, .sec-filter input { width:auto; margin:0; }
+.sec-filter label.check { display:flex; gap:5px; align-items:center; margin:0; }
+.bulk-bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:8px 10px; margin-bottom:10px; border-radius:10px; background:var(--chgb); }
+.bulk-bar select, .bulk-bar input { width:auto; margin:0; }
+.bulk-bar input[name="note"] { flex:1 1 220px; }
+.findings-tbl td:first-child, .findings-tbl th:first-child { width:28px; }
+.accept-form select { width:auto; }
+.f-detail-head { border-left:4px solid var(--sev,var(--line)); }
+.f-detail-head h2 { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.back-row { display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap; align-items:center; }
+.row-form { display:flex; gap:8px; margin:8px 0 14px; }
+.row-form input { flex:1; margin:0; }
+.site-form { padding:10px 0; border-top:1px solid var(--line); }
+/* trend */
+svg.trend { width:100%; height:auto; display:block; }
+svg.trend .tg { stroke:var(--line); stroke-width:1; }
+svg.trend .tl { fill:var(--mut); font-size:10px; }
+svg.trend polyline { fill:none; stroke-width:2; stroke-linejoin:round; stroke-linecap:round; }
+svg.trend .tr-critical, .tr-k.tr-critical::before { stroke:#e11d48; background:#e11d48; }
+svg.trend .tr-high, .tr-k.tr-high::before { stroke:#ea580c; background:#ea580c; }
+svg.trend .tr-medium, .tr-k.tr-medium::before { stroke:#d97706; background:#d97706; }
+svg.trend .tr-low, .tr-k.tr-low::before { stroke:#2563eb; background:#2563eb; }
+.trend-legend { display:flex; gap:14px; flex-wrap:wrap; margin-top:6px; color:var(--mut); }
+.tr-k::before { content:""; display:inline-block; width:10px; height:3px; border-radius:2px; margin-right:5px; vertical-align:middle; }
+/* rapport */
+.report h3 { margin-top:22px; }
+.rp-head { display:flex; justify-content:space-between; align-items:center; gap:14px; flex-wrap:wrap; }
+.rp-head .sec-score { gap:10px; }
+@media (max-width: 760px) { .sec-top { grid-template-columns:1fr; } .sec-grid { grid-template-columns:1fr; } }
+@media print {
+  .top, .adminbar, .no-print, .flash, #toasts { display:none !important; }
+  body, main { background:#fff !important; color:#000; }
+  .card.report { box-shadow:none; border:0; padding:0; background:#fff; }
+  .report .sev-tile { break-inside:avoid; }
+  .report table { font-size:11px; }
+  .report tr { break-inside:avoid; }
+  a { color:inherit; text-decoration:none; }
+}

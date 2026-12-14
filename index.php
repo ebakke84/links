@@ -4,6 +4,7 @@ require __DIR__ . '/lib.php';
 require __DIR__ . '/fortigate.php';
 require __DIR__ . '/scanner.php';
 require __DIR__ . '/agents.php';
+require __DIR__ . '/sec_core.php';
 
 $views = ['links' => 'nav.links', 'monitor' => 'nav.monitor', 'calc' => 'nav.calc', 'tools' => 'nav.tools', 'diff' => 'nav.diff'];
 $nav = '<nav class="seg" id="nav">';
@@ -14,6 +15,7 @@ $right = '<button type="button" id="cmd-open" class="cmd-btn" title="Hurtigsøk 
        . '<button type="button" id="lock" class="icon" title="' . h(t('top.locked')) . '">'
        . '<span class="when-locked">' . icon('lock') . '</span><span class="when-unlocked">' . icon('unlock') . '</span></button>'
        . '<button type="button" id="live" class="icon" title="' . h(t('top.status')) . '">' . icon('pulse') . '</button>'
+       . (sec_sources() ? '<a class="btn icon" href="security.php" title="Sikkerhet">' . icon('shield') . '</a>' : '')
        . '<a class="btn icon" href="admin.php" title="' . h(t('top.admin')) . '">' . icon('admin') . '</a>';
 
 // Til JavaScript: tekster og innstillinger (data, ikke kjørbart skript – tillatt av CSP)
@@ -28,6 +30,11 @@ $jsCfg = [
                        : null,
 ];
 $vuln = vuln_summary();
+$sec = null;
+if ($vuln) {
+    try { sec_sync(); $sec = sec_summary(); } catch (Throwable $e) { error_log('linkportal sec: ' . $e->getMessage()); }
+    if ($sec) { $vuln['counts'] = $sec['counts']; $vuln['accepted'] = $sec['accepted']; }   // samme tall som Sikkerhet-siden
+}
 $jsCfg['dashboard'] = setting('dashboard');
 
 page_head(t('nav.links'), $nav, $right);
@@ -87,32 +94,35 @@ page_head(t('nav.links'), $nav, $right);
       $worst = null;
       foreach (VULN_SEVERITIES as $sv) if ($vuln['counts'][$sv] > 0) { $worst = $sv; break; }
       $never = (!$net || (!$net['finished'] && !$net['running'])) && !$agt;
-      $tileLink = $agt && !$net ? 'admin.php?p=agents' : 'admin.php?p=scan'; ?>
+      $tileLink = 'security.php?t=funn'; ?>
     <div class="w w-vuln<?= $worst ? ' worst-' . $worst : '' ?>" data-w="vuln">
       <div class="w-head">
         <span class="w-title"><?= icon('shield') ?> <?= h(t('vuln.title')) ?></span>
-        <a class="w-go" href="<?= h($tileLink) ?>"><?= h(t('vuln.open')) ?> <?= icon('right') ?></a>
+        <?php if ($sec): ?><span class="w-grade grade-<?= h($sec['score']['grade']) ?>" title="Sikkerhetsscore <?= (int)$sec['score']['score'] ?>/100"><?= h($sec['score']['grade']) ?></span><?php endif; ?>
+        <a class="w-go" href="security.php"><?= h(t('vuln.open')) ?> <?= icon('right') ?></a>
       </div>
       <?php if ($never): ?>
         <p class="vuln-empty muted small"><?= h(t('vuln.never')) ?></p>
       <?php else: ?>
       <div class="vuln-tiles">
         <?php foreach (VULN_SEVERITIES as $sv): ?>
-        <a class="vt sev-<?= $sv ?><?= $vuln['counts'][$sv] ? '' : ' zero' ?>" href="<?= h($tileLink) ?>&amp;sev=<?= $sv ?>#funn"><b><?= (int)$vuln['counts'][$sv] ?></b><span><?= h(VULN_SEV_NO[$sv]) ?></span></a>
+        <a class="vt sev-<?= $sv ?><?= $vuln['counts'][$sv] ? '' : ' zero' ?>" href="<?= h($tileLink) ?>&amp;sev=<?= $sv ?>"><b><?= (int)$vuln['counts'][$sv] ?></b><span><?= h(VULN_SEV_NO[$sv]) ?></span></a>
         <?php endforeach; ?>
       </div>
       <?php endif; ?>
       <div class="vuln-foot small">
         <?php if (!$worst && !$never): ?><span class="vf-ok"><?= icon('check') ?> <?= h(t('vuln.none')) ?></span><?php endif; ?>
         <?php if ($net): ?>
-          <a class="vf-src" href="admin.php?p=scan">
+          <a class="vf-src" href="security.php?t=net">
             <?php if ($net['running']): ?><span class="dot wn pulse"></span><?= h($net['phase'] ?: t('vuln.running')) ?>
             <?php else: ?>Nett: <?= h(scan_fmt_time($net['finished'])) ?><?= $net['hosts'] !== null ? ' · ' . (int)$net['hosts'] . ' verter' : '' ?><?= $net['new'] ? ' · <b>+' . (int)$net['new'] . ' nye</b>' : '' ?><?php endif; ?>
           </a>
         <?php endif; ?>
         <?php if ($agt): ?>
-          <a class="vf-src" href="admin.php?p=agents">Agenter: <?= (int)$agt['total'] ?><?= $agt['offline'] ? ' · <span class="bad">' . (int)$agt['offline'] . ' borte</span>' : '' ?><?= $agt['security_updates'] ? ' · ' . (int)$agt['security_updates'] . ' oppdateringer' : '' ?></a>
+          <a class="vf-src" href="security.php?t=agents">Agenter: <?= (int)$agt['total'] ?><?= $agt['offline'] ? ' · <span class="bad">' . (int)$agt['offline'] . ' borte</span>' : '' ?><?= $agt['security_updates'] ? ' · ' . (int)$agt['security_updates'] . ' oppdateringer' : '' ?></a>
         <?php endif; ?>
+        <?php if ($sec && $sec['kev']): ?><a class="vf-src bad" href="security.php?t=funn&amp;kev=1"><b><?= (int)$sec['kev'] ?></b> aktivt utnyttet</a><?php endif; ?>
+        <?php if ($sec && $sec['overdue']): ?><a class="vf-src" href="security.php?t=funn&amp;overdue=1"><?= (int)$sec['overdue'] ?> over frist</a><?php endif; ?>
         <?php if ($vuln['accepted']): ?><span class="muted"><?= (int)$vuln['accepted'] ?> godkjent</span><?php endif; ?>
       </div>
     </div>
