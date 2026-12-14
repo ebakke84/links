@@ -1573,6 +1573,9 @@ readonly SCAN_NUCLEI=$SCAN_BIN_DIR/nuclei
 readonly SCAN_UNIT=/etc/systemd/system/linkportal-scan.service
 readonly SCAN_TIMER=/etc/systemd/system/linkportal-scan.timer
 readonly SCAN_PATH=/etc/systemd/system/linkportal-scan-now.path
+readonly SCAN_STOP_PATH=/etc/systemd/system/linkportal-scan-stop.path
+readonly SCAN_STOP_UNIT=/etc/systemd/system/linkportal-scan-stop.service
+readonly SCAN_STOP_TRIGGER=$DATA_DIR/scan-stop.trigger
 readonly SCAN_APP_CONF=$DATA_DIR/scanner.json
 readonly SCAN_TRIGGER=$DATA_DIR/scan-now.trigger
 SCAN_ARCH=""
@@ -1595,7 +1598,7 @@ check_scanner() {
         die "brukeren $SCAN_USER finnes allerede, men er ikke laget av dette skriptet"
     fi
     local f
-    for f in "$SCAN_UNIT" "$SCAN_TIMER" "$SCAN_PATH"; do
+    for f in "$SCAN_UNIT" "$SCAN_TIMER" "$SCAN_PATH" "$SCAN_STOP_PATH" "$SCAN_STOP_UNIT"; do
         [[ -e $f ]] && ! has_marker "$f" && die "$f finnes og er ikke laget av dette skriptet"
     done
     command -v nmap >/dev/null || { PKGS+=(nmap); plan "installere nmap"; }
@@ -1667,6 +1670,9 @@ Environment=HOME=$SCAN_DIR
 Environment=LINKPORTAL_DATA=$DATA_DIR
 WorkingDirectory=$SCAN_DIR
 ExecStart=/usr/bin/php$PHPV $APP_DIR/bin/scan.php
+# Rydder status hvis skanningen ble stoppet («Stopp» i admin) eller krasjet
+ExecStopPost=/usr/bin/php$PHPV $APP_DIR/bin/scan.php --cleanup
+KillMode=control-group
 UMask=0027
 # Bare rå nettverkspakker (SYN-skann) – ingen andre rettigheter
 AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
@@ -1714,7 +1720,30 @@ UNIT
     printf '{"dir":"%s","nmap":"%s","nuclei":"%s"}\n' "$SCAN_DIR" "$(command -v nmap)" "$SCAN_NUCLEI" \
         | write_file "$SCAN_APP_CONF" "$APP_USER:$APP_USER" 640
     systemctl daemon-reload
-    systemctl enable --quiet --now linkportal-scan.timer linkportal-scan-now.path
+    # «Stopp» i admin skriver en trigger-fil; root stopper da hele skanne-tjenesten (nmap og Nuclei med)
+    write_file "$SCAN_STOP_UNIT" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – stopp sårbarhetsskanning («Stopp» i admin)
+
+[Service]
+Type=oneshot
+ExecStart=/bin/systemctl stop --no-block linkportal-scan.service
+UNIT
+    write_file "$SCAN_STOP_PATH" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – «Stopp» fra admin
+
+[Path]
+PathChanged=$SCAN_STOP_TRIGGER
+Unit=linkportal-scan-stop.service
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable --quiet --now linkportal-scan.timer linkportal-scan-now.path linkportal-scan-stop.path
     ok "tjenester aktivert – velg nett og tidsplan i Admin → Nettverksskann"
     # Last ned malene allerede nå, så feil (f.eks. ingen tilgang til github.com) synes ved installasjon
     local tpl=$SCAN_DIR/nuclei-templates
@@ -1732,9 +1761,9 @@ UNIT
 remove_scanner() {
     has_marker "$SCAN_UNIT" || return 0
     step "Fjerner sårbarhetsskanneren"
-    systemctl disable --now --quiet linkportal-scan-now.path linkportal-scan.timer 2>/dev/null || true
+    systemctl disable --now --quiet linkportal-scan-stop.path linkportal-scan-now.path linkportal-scan.timer 2>/dev/null || true
     systemctl stop linkportal-scan.service 2>/dev/null || true
-    local f; for f in "$SCAN_PATH" "$SCAN_TIMER" "$SCAN_UNIT"; do has_marker "$f" && rm -f "$f"; done
+    local f; for f in "$SCAN_STOP_PATH" "$SCAN_STOP_UNIT" "$SCAN_PATH" "$SCAN_TIMER" "$SCAN_UNIT"; do has_marker "$f" && rm -f "$f"; done
     rm -f "$SCAN_APP_CONF" "$SCAN_TRIGGER"
     systemctl daemon-reload
     if [[ $PURGE == yes ]]; then

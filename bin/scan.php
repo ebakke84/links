@@ -18,6 +18,22 @@ $nuclei = (string)($inst['nuclei'] ?? '/usr/local/lib/linkportal/bin/nuclei');
 $force  = in_array('--now', $argv, true);
 umask(027);
 
+// --cleanup (ExecStopPost): står status fortsatt som «kjører», ble skanningen stoppet eller krasjet
+if (in_array('--cleanup', $argv, true)) {
+    $st = scan_read('status.json') ?? [];
+    if (($st['state'] ?? '') === 'running') {
+        $f = data_file('scan-stop.trigger');
+        $stopped = is_file($f) && filemtime($f) >= (int)($st['started'] ?? 0);
+        $st = array_merge($st, ['state' => 'idle', 'phase' => '', 'pct' => 0, 'detail' => '', 'finished' => time(), 'updated' => time(),
+            'message' => ($stopped ? 'Skanningen ble stoppet' : 'Skanningen ble avbrutt') . ' etter ' . scan_fmt_dur(time() - (int)($st['started'] ?? time())) . ' – viser resultatene fra forrige fullførte skanning.']);
+        $tmp = "$dir/status.json.tmp." . getmypid();
+        file_put_contents($tmp, json_encode($st, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+        rename($tmp, "$dir/status.json");
+        file_put_contents("$dir/scan.log", '[' . date('Y-m-d H:i:s') . '] ' . ($stopped ? 'Stoppet av admin' : 'Avbrutt') . "\n", FILE_APPEND);
+    }
+    exit(0);
+}
+
 // ---------- Hjelpere ----------
 function sw(string $file, array $data): void {   // atomisk skriving i resultatmappa
     global $dir;
