@@ -574,6 +574,18 @@ sudo ./install.sh
 
 Data i `/var/lib/linkportal` (lenker, innstillinger, oppsett, historikk) røres ikke av `git checkout` eller `install.sh`. Det er bare koden i `/var/www/linkportal` som byttes ut. Ny data som en nyere versjon har laget (f.eks. `agents.json` eller `fgt-hist/`), blir bare liggende ubrukt i en eldre versjon.
 
+### Oppgradere til 1.7 (systemlogg, hjelp og Hva er nytt)
+
+Ingen manuelle steg. `sudo ./install.sh` legger inn `CHANGELOG.md`, og systemloggen starter av seg selv: `/var/lib/linkportal/log/` (eies av `linkportal`) og `/var/lib/linkportal-scan/log/` for skanneren. Den første linjen i loggen er selve oppgraderingen, med versjon og gren. Etter oppgraderingen vises en rød prikk på Admin-knappen til du har åpnet **Hva er nytt**.
+
+Sjekk etterpå:
+
+```bash
+systemctl list-timers 'linkportal-*'                         # fgt (hvert minutt), sec (hver time), scan
+sudo systemctl start linkportal-sec.service && journalctl -u linkportal-sec -n 20 --no-pager
+sudo ls -l /var/lib/linkportal/log/
+```
+
 ### Oppgradere til versjonen med Sikkerhet-siden
 
 Ingen manuelle steg – `sudo ./install.sh` legger inn de nye filene, slipper `security.php` inn i nginx og starter `linkportal-sec.timer`. Gamle lenker (`admin.php?p=scan` og `?p=agents`) sendes videre til Sikkerhet. Godkjente funn følger med. Funndatabasen bygges ved første besøk på siden (eller av timeren), så «først sett» blir tidspunktet for oppgraderingen. Trenden bygger seg opp med ett punkt per dag.
