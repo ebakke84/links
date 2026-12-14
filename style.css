@@ -944,3 +944,9 @@ td.c-in, td.c-out { stroke:none; font-variant-numeric:tabular-nums; }
 .card-head .btn { display:inline-flex; align-items:center; gap:5px; }
 .card-head .btn svg.i { width:15px; height:15px; }
 .add-agent { border-color:var(--blue); }
+.ah-check { display:flex; align-items:center; gap:8px; }
+.ah-check #agent-live { color:var(--wn); font-weight:600; }
+.scan-head { position:relative; overflow:hidden; }
+.scan-prog { position:absolute; left:0; right:0; bottom:0; height:3px; background:var(--grb); }
+.scan-prog[hidden] { display:none; }
+.scan-prog span { display:block; height:100%; width:2%; background:linear-gradient(90deg, var(--blue), var(--violet)); transition:width .8s ease; box-shadow:0 0 8px var(--glow); }

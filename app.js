@@ -32,6 +32,65 @@ function toast(msg, type = 'ok', ms = 2600) {
   setTimeout(() => { el.classList.add('toast-out'); setTimeout(() => el.remove(), 220); }, ms);
 }
 
+// ---------------------------------------------------------------
+//  Admin: live status for nettverksskanning og «Sjekk nå» på agenter
+// ---------------------------------------------------------------
+(function adminLive() {
+  const scan = document.querySelector('[data-live="scan"]');
+  const agent = document.querySelector('[data-live="agent"]');
+  const get = async (q) => {
+    const r = await fetch('admin.php?' + q, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  };
+  if (scan) {
+    const bar = document.getElementById('scan-bar');
+    const prog = scan.querySelector('.scan-prog');
+    const setBar = (p) => { if (bar) bar.style.width = Math.max(2, Math.min(100, p)) + '%'; };
+    setBar(+(bar?.dataset.pct || 0));
+    let active = scan.dataset.active === '1', seenRun = false, timer = null;
+    const tick = async () => {
+      let s;
+      try { s = await get('json=scan'); } catch (e) { return; }
+      const running = s.state === 'running';
+      seenRun = seenRun || running;
+      if (running || s.pending) {
+        scan.classList.add('running');
+        document.getElementById('scan-dot').className = 'dot wn pulse';
+        document.getElementById('scan-phase').textContent = s.pending ? 'Venter på at skanningen starter …' : (s.phase || 'Skanner');
+        const el = Math.max(0, s.now - s.started);
+        document.getElementById('scan-sub').textContent = s.pending ? 'Starter innen noen sekunder'
+          : `Startet ${s.started_txt} · ${Math.floor(el / 60)} min ${el % 60} s` + (s.targets > 1 ? ` · mål ${s.target} av ${s.targets}` : '') + ` · ${s.pct} %`;
+        document.getElementById('scan-btn').disabled = true;
+        if (prog) prog.hidden = s.pending;
+        setBar(s.pct);
+      } else if (active || seenRun) {
+        // Ferdig: last siden på nytt for å vise resultatene
+        setBar(100);
+        clearInterval(timer);
+        setTimeout(() => location.reload(), 600);
+      }
+    };
+    if (active) { tick(); timer = setInterval(tick, 2000); }
+  }
+  if (agent) {
+    const id = agent.dataset.id, since = +agent.dataset.since;
+    const msg = document.getElementById('agent-live');
+    let timer = null;
+    const tick = async () => {
+      let s;
+      try { s = await get('json=agent&id=' + encodeURIComponent(id)); } catch (e) { return; }
+      if (s.received > since && !s.processing) { clearInterval(timer); msg.textContent = 'Ny rapport mottatt – laster …'; setTimeout(() => location.reload(), 400); return; }
+      if (s.received > since) msg.textContent = 'Rapport mottatt – regner ut funn …';
+      else {
+        const w = Math.max(0, s.now - s.check_req);
+        msg.textContent = `Venter på agenten … ${Math.floor(w / 60) ? Math.floor(w / 60) + ' min ' : ''}${w % 60} s (spør hvert 1–2 min)`;
+      }
+    };
+    if (agent.dataset.pending === '1') { tick(); timer = setInterval(tick, 3000); }
+  }
+})();
+
 const cfgEl = document.getElementById('cfg');
 if (cfgEl) portal(JSON.parse(cfgEl.textContent));
 

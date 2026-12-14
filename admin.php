@@ -28,6 +28,34 @@ if ($a === 'login' && $hash !== '') {
 }
 if ($a === 'logout') { csrf_check(); $_SESSION = []; session_destroy(); session_start(); redirect('admin.php'); }
 
+// ---------- Live status til admin-sidene (JSON, krever innlogging) ----------
+if (isset($_GET['json'])) {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    if (!$authed) { http_response_code(401); echo '{"error":"logg inn"}'; exit; }
+    session_write_close();   // ikke blokker andre faner mens vi svarer
+    if ($_GET['json'] === 'scan') {
+        $st = scan_read('status.json') ?? [];
+        $trg = data_file('scan-now.trigger');
+        $pending = is_file($trg) && filemtime($trg) > (int)($st['started'] ?? 0) && ($st['state'] ?? '') !== 'running';
+        echo json_encode(['state' => $st['state'] ?? 'idle', 'pending' => $pending, 'phase' => (string)($st['phase'] ?? ''), 'pct' => (int)($st['pct'] ?? 0),
+            'target' => (int)($st['target'] ?? 0), 'targets' => (int)($st['targets'] ?? 0), 'started' => (int)($st['started'] ?? 0),
+            'finished' => (int)($st['finished'] ?? 0), 'message' => (string)($st['message'] ?? ''), 'now' => time(),
+            'started_txt' => scan_fmt_time($st['started'] ?? null)]);
+        exit;
+    }
+    if ($_GET['json'] === 'agent') {
+        $id = (string)($_GET['id'] ?? '');
+        $ag = agents_conf()['agents'][$id] ?? null;
+        if (!$ag) { http_response_code(404); echo '{"error":"ukjent agent"}'; exit; }
+        $d = agent_data($id) ?? [];
+        echo json_encode(['check_req' => (int)($ag['check_req'] ?? 0), 'last_seen' => (int)($ag['last_seen'] ?? 0),
+            'received' => (int)($d['received'] ?? 0), 'processing' => !empty($d['processing']), 'now' => time()]);
+        exit;
+    }
+    http_response_code(404); echo '{}'; exit;
+}
+
 if (!$authed) {
     page_head('Admin', $nav); ?>
     <?php foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></div><?php endforeach; ?>
@@ -262,6 +290,13 @@ if ($a !== '') {
                 agent_delete((string)($_POST['id'] ?? ''));
                 flash('Agenten er slettet.');
                 $back = 'admin.php?p=agents';
+                break;
+
+            case 'agent_check':
+                $ids = ($_POST['id'] ?? '') === 'all' ? array_keys(agents_conf()['agents']) : [(string)($_POST['id'] ?? '')];
+                agents_request_check($ids);
+                flash(count($ids) > 1 ? 'Alle agenter sjekker innen et par minutter.' : 'Agenten sjekker innen et par minutter. Siden oppdateres av seg selv.');
+                if (count($ids) > 1) $back = 'admin.php?p=agents';
                 break;
 
             case 'agent_allow':
@@ -637,19 +672,22 @@ end</pre>
   Skanningen kjører utenfor webserveren, og malene med kjente sårbarheter oppdateres automatisk før hver kjøring.</p>
 </div>
 <?php else: ?>
-<div class="scan-head card<?= $running ? ' running' : '' ?>" id="scan-status" data-running="<?= $running ? 1 : 0 ?>">
+<?php $trg = data_file('scan-now.trigger');
+      $pending = !$running && is_file($trg) && filemtime($trg) > (int)($st['started'] ?? 0); ?>
+<div class="scan-head card<?= $running || $pending ? ' running' : '' ?>" id="scan-status" data-live="scan" data-active="<?= $running || $pending ? 1 : 0 ?>">
   <div class="scan-state">
-    <span class="dot <?= $running ? 'wn pulse' : ($l ? 'up' : '') ?>"></span>
+    <span class="dot <?= $running || $pending ? 'wn pulse' : ($l ? 'up' : '') ?>" id="scan-dot"></span>
     <div>
-      <strong><?= $running ? h($st['phase'] ?: 'Skanner') : ($l ? 'Klar' : 'Ikke skannet ennå') ?></strong>
-      <div class="muted small">
+      <strong id="scan-phase"><?= $pending ? 'Venter på at skanningen starter …' : ($running ? h($st['phase'] ?: 'Skanner') : ($l ? 'Klar' : 'Ikke skannet ennå')) ?></strong>
+      <div class="muted small" id="scan-sub">
         <?php if ($running): ?>Startet <?= h(scan_fmt_time($st['started'] ?? null)) ?><?= ($st['targets'] ?? 0) > 1 ? ' · mål ' . (int)$st['target'] . ' av ' . (int)$st['targets'] : '' ?>
         <?php else: ?>Sist: <?= h(scan_fmt_time($l['finished'] ?? null)) ?><?= $l ? ' (' . h(scan_fmt_dur((int)$l['duration'])) . ')' : '' ?> · Neste: <?= $sch['mode'] === 'off' ? 'bare manuelt' : h(scan_fmt_time($next)) ?><?php endif; ?>
       </div>
     </div>
   </div>
   <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="scan_now"><input type="hidden" name="p" value="scan">
-    <button class="btn primary" <?= $running ? 'disabled' : '' ?>><svg class="i"><use href="#i-go"/></svg> Skann nå</button></form>
+    <button class="btn primary" id="scan-btn" <?= $running || $pending ? 'disabled' : '' ?>><svg class="i"><use href="#i-go"/></svg> Skann nå</button></form>
+  <div class="scan-prog" <?= $running ? '' : 'hidden' ?>><span id="scan-bar" data-pct="<?= (int)($st['pct'] ?? 0) ?>"></span></div>
 </div>
 <?php if (!empty($st['message']) && !$running): ?><div class="flash warn">Siste kjøring: <?= h($st['message']) ?></div><?php endif; ?>
 
@@ -807,7 +845,14 @@ end</pre>
     </div>
     <form method="post" class="name-form ah-rename"><?= csrf_field() ?><input type="hidden" name="a" value="agent_rename"><input type="hidden" name="p" value="agents"><?= $hid ?>
       <input name="name" maxlength="80" value="<?= h($ag['name'] ?? '') ?>" placeholder="Visningsnavn (valgfritt)"><button class="btn small ghost" title="Lagre navn"><svg class="i"><use href="#i-check"/></svg></button></form>
+    <?php $pend = agent_check_pending($ag); $av = (int)($m['agent_version'] ?? 1); ?>
+    <div class="ah-check" data-live="agent" data-id="<?= h($aid) ?>" data-since="<?= (int)($d['received'] ?? 0) ?>" data-pending="<?= $pend ? 1 : 0 ?>">
+      <?php if ($pend): ?><span class="dot wn pulse"></span><span id="agent-live" class="small">Venter på agenten …</span>
+      <?php else: ?><form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="agent_check"><input type="hidden" name="p" value="agents"><?= $hid ?>
+        <button class="btn small primary" title="Agenten sender ny rapport innen 1–2 minutter">⟳ Sjekk nå</button></form><?php endif; ?>
+    </div>
   </div>
+  <?php if ($av < AGENT_LATEST): ?><p class="flash warn small">Agenten er v<?= $av ?> og kan ikke «Sjekk nå» eller oppdatere seg selv. Kjør installasjonskommandoen (Legg til agent) én gang på maskinen – etter det oppdaterer den seg selv.</p><?php endif; ?>
   <dl class="agent-meta">
     <div><dt>Vertsnavn</dt><dd class="mono"><?= h($m['fqdn'] ?? $ag['hostname'] ?? '') ?></dd></div>
     <div><dt>IP</dt><dd class="mono"><?= h(str_replace(',', ', ', $m['ips'] ?? '')) ?: h($ag['ip'] ?? '') ?></dd></div>
@@ -976,6 +1021,7 @@ end</pre>
   <div class="card-head">
     <h2>Maskiner <span class="muted">– <?= count($list) ?></span></h2>
     <a class="muted small" href="?p=agents&amp;add=1#allow" title="Hvilke nett agentene kan rapportere fra">Tillatte nett: <?= $allowNow ? h(implode(', ', array_slice($allowNow, 0, 3)) . (count($allowNow) > 3 ? ' …' : '')) : 'alle' ?></a>
+    <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="agent_check"><input type="hidden" name="p" value="agents"><input type="hidden" name="id" value="all"><button class="btn small" title="Alle agenter (v2+) sender ny rapport innen 1–2 minutter">⟳ Sjekk alle</button></form>
     <?php if (!$adding): ?><a class="btn primary small" href="?p=agents&amp;add=1"><svg class="i"><use href="#i-plus"/></svg> Legg til agent</a><?php endif; ?>
   </div>
   <table class="list admin agents">
@@ -987,7 +1033,7 @@ end</pre>
           <?php if (($ag['name'] ?? '') !== ''): ?><span class="muted small mono"> <?= h($ag['hostname']) ?></span><?php endif; ?></td>
         <td class="small"><?= h(($dd['os_name'] ?? '') ?: ($ag['os'] ?? '')) ?><?= !empty($dd['eol']) && $dd['eol']['ts'] < time() ? ' <span class="tag gone">uten støtte</span>' : '' ?></td>
         <td class="mono small"><?= h($ag['ip'] ?? '') ?></td>
-        <td class="small<?= $ag['online'] ? '' : ' bad' ?>"><?= h($ago($ag['last_seen'] ?? 0)) ?></td>
+        <td class="small<?= $ag['online'] ? '' : ' bad' ?>"><?= h($ago($ag['last_seen'] ?? 0)) ?><?= agent_check_pending($ag) ? ' <span class="tag warn">sjekker …</span>' : '' ?></td>
         <td class="nowrap"><?php $any = false; foreach (VULN_SEVERITIES as $s): if (!$ag['counts'][$s]) continue; $any = true; ?><span class="vc-pill sev-<?= $s ?>"><b><?= (int)$ag['counts'][$s] ?></b> <?= VULN_SEV_NO[$s] ?></span> <?php endforeach; ?><?= $any ? '' : '<span class="vc-pill ok">Ingen</span>' ?></td>
         <td class="small"><?= (int)($dd['updates_security'] ?? 0) ?> sikk. / <?= (int)($dd['updates_total'] ?? 0) ?><?= !empty($dd['reboot']) ? ' <span class="tag warn">omstart</span>' : '' ?></td>
       </tr>

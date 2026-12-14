@@ -4,19 +4,23 @@
   Samler inn: OS og bygg, installert programvare, manglende Windows-oppdateringer (med CVE-er),
   herding (brannmur, SMBv1, RDP/NLA, BitLocker, Defender, UAC, gjestekonto), lokale
   administratorer og porter som lytter – og sender det til portalen hver time.
+  Spør portalen hvert 2. minutt om «Sjekk nå» er trykket, og oppdaterer seg selv når portalen
+  har en nyere versjon.
   Ingen passord eller filinnhold sendes.
 
   Installer (PowerShell som administrator):
     iwr https://PORTAL/agent/linkportal-agent.ps1 -UseBasicParsing -OutFile $env:TEMP\lpa.ps1
     powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url https://PORTAL -Key NØKKEL
 
-  Andre valg:  -Run (send nå)   -Print (vis rapporten)   -Uninstall
+  Andre valg:  -Run (send nå)   -Poll (det oppgaven kjører)   -Print (vis rapporten)   -Uninstall
 #>
 [CmdletBinding()]
 param(
     [switch]$Install,
     [switch]$Uninstall,
     [switch]$Run,
+    [switch]$Poll,
+    [switch]$Setup,
     [switch]$Print,
     [string]$Url = '',
     [string]$Key = '',
@@ -24,12 +28,14 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = 1
+$AgentVersion = 2
 $Dir      = Join-Path $env:ProgramData 'LinkPortalAgent'
 $ConfFile = Join-Path $Dir 'agent.conf'
 $Script   = Join-Path $Dir 'linkportal-agent.ps1'
 $LogFile  = Join-Path $Dir 'agent.log'
 $TaskName = 'Link Portal Agent'
+$LastRun  = Join-Path $Dir 'last-run'
+$Interval = 3600
 
 function Write-Log([string]$msg) {
     $line = '{0:yyyy-MM-dd HH:mm:ss} {1}' -f (Get-Date), $msg
@@ -327,10 +333,60 @@ function Invoke-Run {
     $report = Build-Report
     $r = Invoke-Post ($c['URL'] + '/agent.php?a=report') $report @{ Authorization = 'Bearer ' + $c['TOKEN'] }
     switch ($r.Code) {
-        200     { Write-Log ('rapport sendt ({0} linjer)' -f ($report -split "`n").Count) }
+        200     { Write-Log ('rapport sendt ({0} linjer)' -f ($report -split "`n").Count)
+                  Set-Content -Path $LastRun -Value ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) -Encoding ASCII
+                  Update-Self $c $r.Body }
         401     { Write-Log 'portalen kjenner ikke denne agenten (slettet?) – kjør -Install på nytt med registreringsnøkkelen'; exit 1 }
         default { Write-Log ('sending feilet (HTTP {0}): {1}' -f $r.Code, $r.Body); exit 1 }
     }
+}
+
+# Hvert 2. minutt: full rapport hvis det er gått en time, eller hvis noen har trykket «Sjekk nå»
+function Invoke-Poll {
+    $c = Read-Conf
+    $script:InsecureMode = $c['INSECURE'] -eq '1'
+    if ($script:InsecureMode) { Set-Insecure }
+    $last = 0
+    if (Test-Path $LastRun) { [void][long]::TryParse((Get-Content -Path $LastRun -Raw).Trim(), [ref]$last) }
+    if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $last -ge $Interval) { Invoke-Run; return }
+    $r = Invoke-Post ($c['URL'] + '/agent.php?a=poll') '' @{ Authorization = 'Bearer ' + $c['TOKEN'] }
+    if ($r.Code -ne 200) { return }
+    if ($r.Body -match '(?m)^run=1\s*$') { Write-Log 'portalen ba om ny sjekk'; Invoke-Run; return }
+    Update-Self $c $r.Body
+}
+
+# Portalen sier hvilken versjon som er nyest; last ned og bytt ut oss selv
+function Update-Self($c, [string]$body) {
+    if ($body -notmatch '(?m)^latest=(\d+)') { return }
+    $latest = [int]$Matches[1]
+    if ($latest -le $AgentVersion) { return }
+    $tmp = "$Script.new"
+    try {
+        $p = @{ Uri = $c['URL'] + '/agent/linkportal-agent.ps1'; OutFile = $tmp; UseBasicParsing = $true; TimeoutSec = 60 }
+        if ($script:InsecureMode -and $PSVersionTable.PSVersion.Major -ge 6) { $p['SkipCertificateCheck'] = $true }
+        Invoke-WebRequest @p
+        $text = Get-Content -Path $tmp -Raw -Encoding UTF8
+        $errs = $null
+        [void][Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$errs)
+        if ($errs.Count -gt 0 -or $text -notmatch "(?m)^\`$AgentVersion = $latest\s*$") { throw 'nedlastet fil er ugyldig' }
+        Move-Item -Path $tmp -Destination $Script -Force
+        Write-Log "oppdatert fra v$AgentVersion til v$latest"
+        & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Script -Setup | Out-Null
+    } catch {
+        Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
+        Write-Log "fant ny versjon (v$latest), men oppdateringen feilet: $($_.Exception.Message)"
+    }
+}
+
+# Planlagt oppgave som SYSTEM: -Poll hvert 2. minutt og ved oppstart
+function Register-AgentTask {
+    $action    = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -Poll' -f $Script)
+    $every     = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 2) -RepetitionDuration (New-TimeSpan -Days 3650)
+    $boot      = New-ScheduledTaskTrigger -AtStartup
+    $boot.Delay = 'PT5M'
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    $settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($every, $boot) -Principal $principal -Settings $settings -Description 'Sender sikkerhetsstatus til Link Portal (full rapport hver time, «Sjekk nå» innen 2 min)' -Force | Out-Null
 }
 
 function Invoke-Install {
@@ -355,14 +411,8 @@ function Invoke-Install {
     if ($PSCommandPath -and ((Resolve-Path $PSCommandPath).Path -ne $Script)) { Copy-Item -Path $PSCommandPath -Destination $Script -Force }
     Set-Content -Path $ConfFile -Encoding UTF8 -Value @("URL=$base", "TOKEN=$token", ('INSECURE=' + $(if ($Insecure) { 1 } else { 0 })))
 
-    $action    = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Run' -f $Script)
-    $hourly    = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(3) -RepetitionInterval (New-TimeSpan -Hours 1) -RepetitionDuration (New-TimeSpan -Days 3650) -RandomDelay (New-TimeSpan -Minutes 10)
-    $boot      = New-ScheduledTaskTrigger -AtStartup
-    $boot.Delay = 'PT10M'
-    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-    $settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($hourly, $boot) -Principal $principal -Settings $settings -Description 'Sender sikkerhetsstatus til Link Portal hver time' -Force | Out-Null
-    Write-Log "installert i $Dir med planlagt oppgave «$TaskName» (hver time)"
+    Register-AgentTask
+    Write-Log "installert i $Dir med planlagt oppgave «$TaskName» (hvert 2. minutt, full rapport hver time)"
     Start-ScheduledTask -TaskName $TaskName
     Write-Log 'første rapport sendes nå (Windows Update-søket kan ta noen minutter) – se agent.log'
 }
@@ -377,6 +427,8 @@ try {
     if ($Install)       { Invoke-Install }
     elseif ($Uninstall) { Invoke-Uninstall }
     elseif ($Print)     { Build-Report }
+    elseif ($Poll)      { Invoke-Poll }
+    elseif ($Setup)     { Register-AgentTask; Write-Log 'planlagt oppgave oppdatert' }
     else                { Invoke-Run }
 } catch {
     Write-Log ('feil: ' + $_.Exception.Message)

@@ -31,6 +31,14 @@ try {
         agent_out(200, "id=$id\ntoken=$token");
     }
 
+    // Lett spørring hvert minutt (agent v2+): skal vi sende rapport nå? Skriver ingenting.
+    if ($a === 'poll') {
+        $auth = (string)($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '');
+        $agent = preg_match('/^Bearer\s+([a-f0-9]{64})$/i', trim($auth), $m) ? agent_by_token(strtolower($m[1])) : null;
+        if (!$agent) agent_out(401, 'error=ukjent eller tilbakekalt agent – registrer på nytt');
+        agent_out(200, 'run=' . (agent_check_pending($agent) ? 1 : 0) . "\nlatest=" . AGENT_LATEST);
+    }
+
     if ($a === 'report') {
         $auth = (string)($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '');
         $agent = preg_match('/^Bearer\s+([a-f0-9]{64})$/i', trim($auth), $m) ? agent_by_token(strtolower($m[1])) : null;
@@ -42,7 +50,7 @@ try {
 
         // Svar agenten med en gang, regn ut funn (OSV-oppslag kan ta litt tid) etterpå
         ignore_user_abort(true);
-        echo "ok\n";
+        echo "ok\nlatest=" . AGENT_LATEST . "\n";
         if (function_exists('fastcgi_finish_request')) fastcgi_finish_request();
         @set_time_limit(110);   // under request_terminate_timeout (120 s) i PHP-FPM-poolen
         agent_process($agent['id']);

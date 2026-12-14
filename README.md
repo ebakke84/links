@@ -72,7 +72,7 @@ Hengelåsen øverst bestemmer om lenkene kan endres. Er den låst, vises verken 
 - **Tekster:** alle menyer, knapper og overskrifter kan få egen tekst. Tomt felt gir standardteksten.
 - **Innstillinger:** sidetittel og undertittel, intervall for statussjekk, om siden er låst og om live status er på når den åpnes, og bytte av admin-passord.
 - **FortiGate:** legg til brannmurer med SNMPv3-bruker (authPriv: SHA256/SHA512 + AES), test tilkoblingen og velg hvilke grensesnitt som vises. Siden viser også FortiOS-kommandoene som trengs. Passordene lagres bare på serveren (`fortigate.json`, 600) og sendes aldri til nettleseren.
-- **Nettverksskann** (når skanneren er installert): velg nett som skal skannes og unntak, tidsplan (hver natt, ukentlig eller bare manuelt) og «Skann nå». Viser funn sortert etter alvorlighet med CVE-lenker og tiltak, verter og åpne porter med versjoner, og hva som er endret siden forrige skanning. Gi enhetene navn, så vises navnet i funnene. Se [Sårbarhetsskanner](#sårbarhetsskanner).
+- **Nettverksskann** (når skanneren er installert): velg nett som skal skannes og unntak, tidsplan (hver natt, ukentlig eller bare manuelt) og «Skann nå». Mens skanningen går, oppdateres status og fremdrift (fase, mål, prosent og tid) på siden av seg selv, og resultatene vises når den er ferdig. Viser funn sortert etter alvorlighet med CVE-lenker og tiltak, verter og åpne porter med versjoner, og hva som er endret siden forrige skanning. Gi enhetene navn, så vises navnet i funnene. Se [Sårbarhetsskanner](#sårbarhetsskanner).
 - **Agenter:** oversikt over Linux- og Windows-maskiner med agent, og en detaljside per maskin. Se [Agenter](#agenter).
 - **Godkjenne funn:** både nettverks- og agentfunn kan godkjennes med en kommentar («internt testmiljø», «kompenseres av brannmur»). Da telles de ikke lenger på forsiden, men ligger under «Godkjent» og kan angres.
 - **DNS** (når intern DNS er installert): legg til og slett soner, legg inn A- og CNAME-poster, og test oppslag mot DNS-serveren. Se [Intern DNS](#intern-dns).
@@ -385,8 +385,15 @@ iwr https://portal/agent/linkportal-agent.ps1 -UseBasicParsing -OutFile $env:TEM
 powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url https://portal -Key NØKKEL
 ```
 
-- Linux: `/usr/local/sbin/linkportal-agent`, `/etc/linkportal-agent.conf` (600) og `linkportal-agent.timer` hver time (cron hvis systemd mangler).
-- Windows: `C:\ProgramData\LinkPortalAgent` (bare SYSTEM og administratorer har tilgang) og den planlagte oppgaven «Link Portal Agent» som SYSTEM hver time.
+- Linux: `/usr/local/sbin/linkportal-agent`, `/etc/linkportal-agent.conf` (600), `linkportal-agent.timer` (hvert minutt; cron hvis systemd mangler) og en apt-hook i `/etc/apt/apt.conf.d/99linkportal-agent`.
+- Windows: `C:\ProgramData\LinkPortalAgent` (bare SYSTEM og administratorer har tilgang) og den planlagte oppgaven «Link Portal Agent» som SYSTEM hvert 2. minutt.
+
+### Sjekk nå og automatisk oppdatering
+
+- **Full rapport hver time.** Timeren starter agenten hvert minutt (Windows: hvert 2. minutt). Det meste av tiden gjør den bare en liten spørring: «skal jeg sende nå?». Den spørringen skriver ingenting på serveren.
+- **Sjekk nå:** knappen på en maskin (eller «Sjekk alle» i oversikten) ber agenten sende ny rapport. Den kommer innen 1–2 minutter (Windows litt lenger, fordi Windows Update-søket tar tid). Siden viser at den venter, og laster på nytt av seg selv når rapporten er behandlet.
+- **Etter apt upgrade/install** (Debian/Ubuntu): apt-hooken sender ny rapport ca. 30 sekunder etter at pakkene er ferdig installert, så du ser resultatet uten å trykke noe.
+- **Selvoppdatering:** portalen forteller agenten hvilken versjon som er nyest. Er agenten eldre, laster den ned ny versjon fra portalen, sjekker den, bytter seg selv ut og oppdaterer timer/oppgave. Agenter fra før denne funksjonen (v1) må installeres på nytt én gang med installasjonskommandoen. Samme vertsnavn gir samme maskin i portalen.
 - Avinstaller med `linkportal-agent --uninstall` eller `-Uninstall`, og slett maskinen i admin.
 
 ### Tillatte nett

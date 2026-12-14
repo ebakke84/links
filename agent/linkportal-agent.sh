@@ -3,24 +3,29 @@
 # Kun POSIX-awk (mawk), ingen jq/Python.
 #
 # Samler inn: OS, installerte pakker, ventende oppdateringer, herding, brukere og porter,
-# og sender det til portalen hver time. Trenger bare bash, coreutils og curl (eller wget).
+# og sender det til portalen hver time. Spør portalen hvert minutt om «Sjekk nå» er trykket,
+# sender ny rapport ca. 30 s etter apt/dpkg, og oppdaterer seg selv når portalen har en nyere versjon. Trenger bare bash, coreutils og curl (eller wget).
 # Leser ingenting av innhold i filer, bare status/konfigurasjon. Ingen passord sendes.
 #
 # Installer (som root):
 #   curl -fsSL https://PORTAL/agent/linkportal-agent.sh | sudo bash -s -- --install --url https://PORTAL --key NØKKEL
 # Andre valg:
 #   linkportal-agent --run        samle inn og send nå
+#   linkportal-agent --poll       (timeren) send hvis det er gått en time eller portalen ber om det
 #   linkportal-agent --print      vis rapporten uten å sende
 #   linkportal-agent --uninstall  fjern agenten
 set -uo pipefail
 umask 077
 
-readonly AGENT_VERSION=1
+readonly AGENT_VERSION=2
 readonly CONF=/etc/linkportal-agent.conf
 readonly BIN=/usr/local/sbin/linkportal-agent
 readonly UNIT=/etc/systemd/system/linkportal-agent.service
 readonly TIMER=/etc/systemd/system/linkportal-agent.timer
 readonly CRON=/etc/cron.d/linkportal-agent
+readonly APT_HOOK=/etc/apt/apt.conf.d/99linkportal-agent
+readonly STATE=/var/lib/linkportal-agent
+readonly INTERVAL=3600
 
 URL="" KEY="" TOKEN="" INSECURE=0 MODE=run
 
@@ -34,6 +39,8 @@ while (($#)); do
         --install)   MODE=install ;;
         --uninstall) MODE=uninstall ;;
         --run)       MODE=run ;;
+        --poll)      MODE=poll ;;
+        --setup)     MODE=setup ;;
         --print)     MODE=print ;;
         --url)       URL=${2-}; shift ;;
         --key)       KEY=${2-}; shift ;;
@@ -252,15 +259,94 @@ build_report() {
 # ---------------------------------------------------------------------------
 do_run() {
     load_conf
+    exec 9>/run/linkportal-agent.lock
+    if have flock; then flock -n 9 || { info "kjører allerede"; return 0; }; fi
     local f; f=$(mktemp); trap 'rm -f "$f"' RETURN
     build_report > "$f"
     http_post "$URL/agent.php?a=report" "$f" "Authorization: Bearer $TOKEN"
     local resp=$HTTP_BODY
     case $HTTP_CODE in
-        200) info "rapport sendt ($(wc -l < "$f") linjer)" ;;
+        200) info "rapport sendt ($(wc -l < "$f") linjer)"
+             mkdir -p "$STATE"; touch "$STATE/last-run"
+             self_update "$resp" ;;
         401) die "portalen kjenner ikke denne agenten (slettet?) – kjør --install på nytt med registreringsnøkkelen" ;;
         *)   die "sending feilet (HTTP $HTTP_CODE): $resp" ;;
     esac
+}
+
+# Hvert minutt: send rapport hvis det er gått en time, eller hvis noen har trykket «Sjekk nå» i portalen
+do_poll() {
+    load_conf
+    local last=0
+    [[ -f $STATE/last-run ]] && last=$(stat -c %Y "$STATE/last-run")
+    if (( $(date +%s) - last >= INTERVAL )); then do_run; return; fi
+    local f; f=$(mktemp); : > "$f"
+    http_post "$URL/agent.php?a=poll" "$f" "Authorization: Bearer $TOKEN"
+    rm -f "$f"
+    [[ $HTTP_CODE == 200 ]] || return 0
+    if grep -qx 'run=1' <<<"$HTTP_BODY"; then info "portalen ba om ny sjekk"; do_run; return; fi
+    self_update "$HTTP_BODY"
+}
+
+# Portalen sier hvilken versjon som er nyest; last ned og bytt ut oss selv
+self_update() {
+    local latest; latest=$(sed -n 's/^latest=//p' <<<"$1" | head -1)
+    [[ $latest =~ ^[0-9]+$ ]] && (( latest > AGENT_VERSION )) || return 0
+    local tmp; tmp=$(mktemp)
+    if http_get "$URL/agent/linkportal-agent.sh" "$tmp" && head -1 "$tmp" | grep -q bash && bash -n "$tmp" \
+       && grep -q "^readonly AGENT_VERSION=$latest\$" "$tmp"; then
+        install -m 0750 -o root -g root "$tmp" "$BIN"
+        rm -f "$tmp"
+        info "oppdatert fra v$AGENT_VERSION til v$latest"
+        "$BIN" --setup >/dev/null 2>&1 || true
+    else
+        rm -f "$tmp"; info "fant ny versjon (v$latest), men nedlastingen var ugyldig – prøver igjen senere"
+    fi
+}
+
+# Timer, apt-hook (og cron uten systemd) – brukes av --install og ved selvoppdatering
+setup_units() {
+    if have systemctl && [[ -d /run/systemd/system ]]; then
+        cat > "$UNIT" <<EOF
+[Unit]
+Description=Link Portal-agent – sender sikkerhetsstatus til portalen
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$BIN --poll
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=20min
+EOF
+        cat > "$TIMER" <<EOF
+[Unit]
+Description=Link Portal-agent: spør portalen hvert minutt, full rapport hver time
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target
+EOF
+        systemctl daemon-reload
+        systemctl enable --now linkportal-agent.timer >/dev/null 2>&1
+        rm -f "$CRON"
+        if [[ -d /etc/apt/apt.conf.d ]]; then
+            cat > "$APT_HOOK" <<'EOF'
+// Link Portal-agent: send ny rapport ca. 30 s etter at pakker er installert/oppdatert
+DPkg::Post-Invoke { "if [ -x /usr/local/sbin/linkportal-agent ] && command -v systemd-run >/dev/null 2>&1; then systemd-run --quiet --no-block --collect --unit=linkportal-agent-apt --on-active=30 /usr/local/sbin/linkportal-agent --run >/dev/null 2>&1 || true; fi"; };
+EOF
+            chmod 644 "$APT_HOOK"
+        fi
+        echo "linkportal-agent.timer (hvert minutt)$([[ -f $APT_HOOK ]] && echo " og apt-hook")"
+    else
+        echo "* * * * * root $BIN --poll >/dev/null 2>&1" > "$CRON"
+        echo "$CRON (hvert minutt)"
+    fi
 }
 
 do_install() {
@@ -285,41 +371,7 @@ do_install() {
     install -m 0750 -o root -g root "$tmp" "$BIN"; rm -f "$tmp"
     printf 'URL=%s\nTOKEN=%s\nINSECURE=%s\n' "$URL" "$TOKEN" "$INSECURE" > "$CONF"
     chmod 600 "$CONF"
-
-    if have systemctl && [[ -d /run/systemd/system ]]; then
-        cat > "$UNIT" <<EOF
-[Unit]
-Description=Link Portal-agent – sender sikkerhetsstatus til portalen
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-ExecStart=$BIN --run
-Nice=10
-IOSchedulingClass=idle
-TimeoutStartSec=15min
-EOF
-        cat > "$TIMER" <<EOF
-[Unit]
-Description=Link Portal-agent hver time
-
-[Timer]
-OnBootSec=5min
-OnUnitActiveSec=1h
-RandomizedDelaySec=10min
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-EOF
-        systemctl daemon-reload
-        systemctl enable --now linkportal-agent.timer >/dev/null 2>&1
-        info "installert: $BIN, $CONF og linkportal-agent.timer (hver time)"
-    else
-        echo "$((RANDOM % 60)) * * * * root $BIN --run >/dev/null 2>&1" > "$CRON"
-        info "installert: $BIN, $CONF og $CRON (hver time)"
-    fi
+    info "installert: $BIN, $CONF og $(setup_units)"
     do_run
 }
 
@@ -327,7 +379,8 @@ do_uninstall() {
     if have systemctl; then
         systemctl disable --now linkportal-agent.timer >/dev/null 2>&1 || true
     fi
-    rm -f "$UNIT" "$TIMER" "$CRON" "$CONF" "$BIN"
+    rm -f "$UNIT" "$TIMER" "$CRON" "$CONF" "$BIN" "$APT_HOOK"
+    rm -rf "$STATE"
     have systemctl && systemctl daemon-reload 2>/dev/null
     info "agenten er fjernet (slett den også i Admin → Agenter)"
 }
@@ -337,4 +390,6 @@ case $MODE in
     uninstall) do_uninstall ;;
     print)     build_report ;;
     run)       do_run ;;
+    poll)      do_poll ;;
+    setup)     load_conf; setup_units >/dev/null ;;
 esac

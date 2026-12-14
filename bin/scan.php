@@ -28,6 +28,7 @@ function sw(string $file, array $data): void {   // atomisk skriving i resultatm
 /** Den viktigste feilmeldingen fra et verktøy (uten fargekoder), til admin */
 function why(string $out): string {
     $lines = array_values(array_filter(array_map('trim', explode("\n", preg_replace('/\e\[[0-9;]*m/', '', $out) ?? ''))));
+    $lines = array_values(array_filter($lines, fn($l) => $l[0] !== '{'));   // hopp over statistikk-JSON
     $hit = array_values(array_filter($lines, fn($l) => preg_match('/\[(FTL|ERR|ERROR|FATAL)\]|error|failed|could not|denied|no such/i', $l)));
     $l = $hit ? end($hit) : (end($lines) ?: 'ingen melding');
     return str_cut(preg_replace('/^\[[A-Z]{3}\]\s*/', '', $l) ?? $l, 220);
@@ -36,20 +37,26 @@ function logln(string $msg): void {
     global $dir;
     file_put_contents("$dir/scan.log", '[' . date('Y-m-d H:i:s') . "] $msg\n", FILE_APPEND);
 }
-function status(array $s): void {
-    static $base = [];
-    $base = array_merge($base, $s);
+function status(array $s, bool $throttle = false): void {
+    static $base = [], $last = 0.0;
+    $base = array_merge($base, $s, ['updated' => time()]);
+    if ($throttle && microtime(true) - $last < 2) return;     // fremdrift skrives maks hvert 2. sekund
+    $last = microtime(true);
     sw('status.json', $base);
 }
-/** Kjør kommando uten skall; returnerer [exit-kode, stdout+stderr] */
-function run(array $cmd, int $timeout = 0): array {
+/** Fremdrift i hele skanningen (0–100): maler 0–5 %, nmap 5–60 % fordelt på målene, Nuclei 60–100 % */
+function progress(float $phaseFrom, float $phaseTo, float $pct): void {
+    status(['pct' => (int)round($phaseFrom + ($phaseTo - $phaseFrom) * max(0, min(100, $pct)) / 100)], true);
+}
+/** Kjør kommando uten skall; returnerer [exit-kode, stdout+stderr]. $onOut får hver ny bit av utdataene. */
+function run(array $cmd, int $timeout = 0, ?callable $onOut = null): array {
     $p = proc_open($cmd, [1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes);
     if (!is_resource($p)) return [127, 'kunne ikke starte ' . $cmd[0]];
     stream_set_blocking($pipes[1], false);
     $out = ''; $start = time();
     while (true) {
         $chunk = stream_get_contents($pipes[1]);
-        if ($chunk !== false && $chunk !== '') $out .= $chunk;
+        if ($chunk !== false && $chunk !== '') { $out .= $chunk; if ($onOut) $onOut($chunk); }
         $st = proc_get_status($p);
         if (!$st['running']) { $out .= (string)stream_get_contents($pipes[1]); break; }
         if ($timeout && time() - $start > $timeout) { proc_terminate($p); $out .= "\n[avbrutt etter {$timeout} s]"; break; }
@@ -88,7 +95,7 @@ $rate = max(50, min(2000, (int)$opt['rate']));
 $top  = in_array((int)$opt['top_ports'], [100, 1000], true) ? (int)$opt['top_ports'] : 1000;
 
 // ---------- 1. Oppdater Nuclei-malene ----------
-status(['phase' => 'Oppdaterer sårbarhetsmaler']);
+status(['phase' => 'Oppdaterer sårbarhetsmaler', 'pct' => 1]);
 // Fast mappe for malene (ikke avhengig av HOME/standardstier), oppdateres før hver skanning.
 // NB: ikke -duc her – den slår av selve mal-oppdateringen i nyere Nuclei.
 $tplDir = "$dir/nuclei-templates";
@@ -110,17 +117,23 @@ $tplVer    = preg_match('/Templates Version:\s*(v[\d.]+)/i', $o, $m) ? $m[1] : (
 // ---------- 2. nmap: verter, åpne porter og versjoner ----------
 $hosts = []; $errors = [];
 foreach ($targets as $i => $t) {
-    status(['phase' => "Finner verter og porter i {$t['name']} ({$t['cidr']})", 'target' => $i + 1]);
+    status(['phase' => "Finner verter og porter i {$t['name']} ({$t['cidr']})", 'target' => $i + 1, 'pct' => (int)(5 + 55 * $i / count($targets))]);
+    $from = 5 + 55 * $i / count($targets); $to = 5 + 55 * ($i + 1) / count($targets);
+    // nmap skriver «About 37.50% done» hvert 5. sekund (--stats-every); fasene går 0→100 flere ganger, så vi tar høyeste
+    $best = 0.0;
+    $nmapProg = function (string $chunk) use ($from, $to, &$best) {
+        if (preg_match_all('/About ([\d.]+)% done/', $chunk, $mm)) { $best = max($best, (float)end($mm[1])); progress($from, $to, $best); }
+    };
     $gnmap = "$dir/nmap-{$t['id']}.gnmap";
     @unlink($gnmap);
-    $args = ['-sV', '--version-light', '-T4', '--top-ports', (string)$top, '--open', '--max-retries', '2',
+    $args = ['--stats-every', '5s', '-sV', '--version-light', '-T4', '--top-ports', (string)$top, '--open', '--max-retries', '2',
              '--host-timeout', '10m', '--max-rate', (string)$rate, '-oG', $gnmap];
     if ($t['exclude'] !== '') array_push($args, '--exclude', $t['exclude']);
     // SYN-skann med CAP_NET_RAW; faller tilbake til vanlig TCP-tilkobling uten
-    [$rc, $o] = run(array_merge([$nmap, '--privileged', '-sS', '-PE', '-PS22,80,443,3389,8080', '-PA80,443'], $args, [$t['cidr']]), 5400);
+    [$rc, $o] = run(array_merge([$nmap, '--privileged', '-sS', '-PE', '-PS22,80,443,3389,8080', '-PA80,443'], $args, [$t['cidr']]), 5400, $nmapProg);
     if ($rc !== 0 && !is_file($gnmap)) {
         logln("nmap --privileged feilet (exit $rc), prøver uten: " . trim(substr($o, -200)));
-        [$rc, $o] = run(array_merge([$nmap, '-sT', '-PS22,80,443,3389,8080'], $args, [$t['cidr']]), 5400);
+        [$rc, $o] = run(array_merge([$nmap, '-sT', '-PS22,80,443,3389,8080'], $args, [$t['cidr']]), 5400, $nmapProg);
     }
     if ($rc !== 0) { $errors[] = "{$t['name']}: nmap feilet (exit $rc): " . why($o); logln("nmap feilet for {$t['cidr']}: " . trim(substr($o, -600))); }
     foreach (is_file($gnmap) ? file($gnmap, FILE_IGNORE_NEW_LINES) : [] as $line) {
@@ -151,7 +164,10 @@ $findings = [];
 if ($nPorts && $tplCount === 0) {
     $errors[] = 'Nuclei ble ikke kjørt: ' . $tplErr;
 } elseif ($nPorts) {
-    status(['phase' => "Ser etter sårbarheter på $nPorts åpne porter", 'target' => count($targets)]);
+    status(['phase' => "Ser etter sårbarheter på $nPorts åpne porter", 'target' => count($targets), 'pct' => 60]);
+    $nucProg = function (string $chunk) {   // -stats -sj skriver JSON-linjer med «percent»
+        if (preg_match_all('/"percent"\s*:\s*"?(\d+)/', $chunk, $mm)) progress(60, 99, (float)end($mm[1]));
+    };
     $list = "$dir/nuclei-targets.txt"; $outF = "$dir/nuclei-out.jsonl";
     $lines = [];
     foreach ($hosts as $ip => $h) foreach ($h['ports'] as $p) $lines[] = "$ip:{$p['port']}";
@@ -161,7 +177,8 @@ if ($nPorts && $tplCount === 0) {
     [$rc, $o] = run([$nuclei, '-t', $tplDir, '-l', $list, '-jsonl', '-o', $outF, '-silent', '-nc', '-duc',
         '-ni',                                   // ingen interactsh: ingenting sendes til eksterne OAST-tjenester
         '-severity', implode(',', SCAN_SEVERITIES), '-etags', $etags,
-        '-rl', (string)min(150, $rate), '-c', '15', '-bs', '15', '-timeout', '5', '-retries', '1', '-mhe', '5'], 14400);
+        '-rl', (string)min(150, $rate), '-c', '15', '-bs', '15', '-timeout', '5', '-retries', '1', '-mhe', '5',
+        '-stats', '-sj', '-si', '5'], 14400, $nucProg);
     if ($rc !== 0) { $errors[] = "Nuclei feilet (exit $rc): " . why($o) . ($tplErr ? " – $tplErr" : ''); logln("nuclei exit $rc: " . trim(substr($o, -1500))); }
     elseif ($tplErr) $errors[] = ucfirst($tplErr) . ' (skannet med malene som lå der fra før)';
     foreach (is_file($outF) ? file($outF, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : [] as $line) {
@@ -228,6 +245,6 @@ $runs = glob("$dir/runs/*.json") ?: [];
 sort($runs);
 foreach (array_slice($runs, 0, max(0, count($runs) - SCAN_KEEP_RUNS)) as $f) @unlink($f);
 
-status(['state' => 'idle', 'phase' => '', 'finished' => $finished, 'message' => $errors ? implode('; ', $errors) : '']);
+status(['state' => 'idle', 'phase' => '', 'pct' => 100, 'finished' => $finished, 'message' => $errors ? implode('; ', $errors) : '']);
 logln("Ferdig på " . scan_fmt_dur($finished - $started) . ': ' . count($findings) . ' funn (' .
       implode(', ', array_map(fn($s) => "$s {$counts[$s]}", SCAN_SEVERITIES)) . ')');

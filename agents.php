@@ -8,6 +8,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/vuln.php';
 
 const AGENT_VERSION_MIN   = 1;
+const AGENT_LATEST        = 2;                 // agentene oppdaterer seg selv når portalen har en nyere versjon
 const AGENT_ONLINE_SEC    = 3 * 3600;          // rapporterer hver time – borte etter 3 t
 const AGENT_MAX_REPORT    = 8 * 1024 * 1024;
 const AGENT_MIN_INTERVAL  = 20;                // sekunder mellom rapporter fra samme agent
@@ -110,6 +111,15 @@ function agent_ip_allowed(string $ip): bool {
     foreach ($allow as $c) if (ip_in_cidr($ip, (string)$c)) return true;
     return false;
 }
+
+/** «Sjekk nå»: agenten spør portalen hvert minutt (v2+) og kjører når dette er satt */
+function agents_request_check(array $ids): void {
+    agents_update(function ($d) use ($ids) {
+        foreach ($ids as $id) if (isset($d['agents'][$id])) $d['agents'][$id]['check_req'] = time();
+        return $d;
+    });
+}
+function agent_check_pending(array $a): bool { return ($a['check_req'] ?? 0) > ($a['last_seen'] ?? 0); }
 
 function agent_clean_meta(array $m): array {
     $out = [];
