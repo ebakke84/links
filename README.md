@@ -347,6 +347,18 @@ Valgfritt. Installeres med `sudo ./install.sh --scanner` (eller svar ja under in
 
 Nett, unntak og tidsplan velges i **Admin → Sårbarheter**. Maks /20 (4096 adresser) per mål, så legg inn flere mål for større nett.
 
+### Omfang og tid
+
+Under **Tidsplan og valg** velger du hvor mye Nuclei skal sjekke:
+
+| Omfang | Hva | Typisk tid |
+|---|---|---|
+| **Kjente sårbarheter** (standard) | maler merket `cve`, `kev` (CISA), `vuln`, `exposure` og `misconfig` | 5–20 min |
+| **Smart** | finner teknologien på hver webport og kjører bare maler for den (`-as`) | ofte under 5 min |
+| **Alt** | alle maler fra lav alvorlighet og opp (~15 000) | kan ta flere timer med mange porter |
+
+Mens skanningen går, viser siden fase, prosent, ca. gjenstående tid og hvor mange forespørsler Nuclei har gjort av totalt. Med **■ Stopp** avsluttes den innen et sekund, og resultatene fra forrige fullførte skanning beholdes.
+
 ### Skånsom som standard
 
 - Ingen maler merket `dos`, `fuzz`, `intrusive` eller `bruteforce`. Test av standardpassord (`default-login`) er av, fordi det kan låse kontoer. Det kan slås på i admin.
