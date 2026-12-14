@@ -305,11 +305,34 @@ Tillat SNMP bare på grensesnittet portalserveren når FortiGate gjennom. Begren
 Klikk på et brannmurkort for detaljvinduet:
 
 - Tilgjengelighet, trafikk inn og ut (snitt og topp), CPU, minne og oppetid for valgt periode: 1 t, 6 t, 24 t eller 7 d.
-- Grafer for trafikk (sum WAN eller ett og ett grensesnitt), CPU og minne, sesjoner, nye sesjoner per sekund og VPN-tunneler. Hold musa over for verdier. Perioder uten svar er markert rødt.
+- Grafer for trafikk (sum WAN eller ett og ett grensesnitt), CPU og minne, sesjoner, nye sesjoner per sekund og VPN-tunneler, og for SD-WAN og Starlink når de finnes (se under). Hold musa over for verdier. Perioder uten svar er markert rødt.
 - **Hendelser:** enheten svarer ikke / svarer igjen, VPN-tunnel nede/oppe, grensesnitt nede/oppe, omstart, ny FortiOS-versjon, HA ute av synk og høy CPU (≥ 90 %).
 - Alle grensesnitt med hastighet og trafikk, alle IPsec-tunneler og HA-medlemmer.
 
 Historikken samles av `linkportal-fgt.timer` (systemd, hvert minutt, kjører som portalens bruker) uavhengig av om noen har siden åpen. Den lagres i 7 dager i `/var/lib/linkportal/fgt-hist/` (rundt 1–2 MB per brannmur).
+
+### SD-WAN-helsesjekker
+
+Bruker brannmuren SD-WAN med helsesjekker (Performance SLA), hentes forsinkelse, jitter, pakketap og status per WAN-medlem over den samme SNMPv3-tilkoblingen (`fgVWLHealthCheckLinkTable`). Det trengs ingen ekstra oppsett.
+
+- På kortet står forsinkelse og tap ved hvert grensesnitt, i gult ved ≥ 2 % tap eller > 150 ms, og i rødt når medlemmet er nede.
+- I detaljvinduet finnes en tabell over alle helsesjekker, og grafer for forsinkelse og pakketap per WAN.
+- Hendelser: «SD-WAN: wan2 er nede», «pakketap 6 %» (fra ≥ 5 %, normalt igjen under 2 %).
+
+### Starlink
+
+Huk av **Starlink bak denne brannmuren** på enheten i **Admin → FortiGate**. Portalen henter da telemetri direkte fra parabolen hvert minutt, og hvert 10. sekund når forsiden er åpen:
+
+- **Status:** tilkoblet, hindret eller ute (med årsak: hindring, ingen satellitt, oppstart, varme …), programvare, maskinvare og oppetid.
+- **Ytelse:** ping og pakketap mot Starlink, og trafikk ned og opp målt av parabolen.
+- **Hindringer:** andel av himmelen som er blokkert, om noe blokkerer akkurat nå, og et **himmelkart** i detaljvinduet som viser hvor hindringene står.
+- **Varsler:** varme, snøsmelting, motorer, mast ikke i lodd, treg ethernet, roaming og mer.
+- **GPS:** gyldig posisjon og antall satellitter.
+- **Hendelser:** ute/tilkoblet igjen, hindret/fri sikt, nye og borte varsler, ny programvare og omstart av parabolen.
+
+**Oppsett på FortiGate:** alle paraboler har adressen 192.168.100.1. Portalen når derfor parabolen via en port på brannmuren: en VIP på `internal` port 9201 → 192.168.100.1:9201, og en regel som bare slipper portalserveren gjennom til wan2. Ferdige kommandoer står i Admin → FortiGate. Standard er gRPC-web på port 9201. Port 9200 (gRPC over HTTP/2) kan også brukes.
+
+**Om tolkningen:** Starlink har ikke dokumentert dette API-et. Feltene er tolket ut fra det fellesskapet har funnet ut (bl.a. starlink-grpc-tools). **Test Starlink** viser både tolket status og hele det rå svaret, så feltene kan justeres hvis en firmware endrer dem. PHP trenger ingen ekstra utvidelser, fordi protobuf og gRPC-web gjøres i `starlink.php`.
 
 Hentes: sysName, FortiOS-versjon, serienummer, oppetid, CPU, minne, disk, sesjoner og sesjoner/s, HA-modus og medlemmer med synkstatus, IPsec-tunneler (fase 1, oppe/nede) og 64-bits trafikktellere per grensesnitt (`ifHCInOctets`/`ifHCOutOctets`). Uten valg i admin vises alle `wan*`-grensesnitt.
 

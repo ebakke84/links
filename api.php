@@ -144,8 +144,9 @@ if ($api === 'fgt_detail') {
     $sec = $ranges[$_GET['range'] ?? '24h'] ?? 86400;
     $view = fgt_status($dev);
     $det = fgt_detail_cached($dev);
+    $slc = fgt_starlink($dev);
     out(['dev' => $view, 'ifs' => $det['ifs'] ?? [], 'vpn' => $det['vpn'] ?? [], 'hist' => fgt_history($id, $sec), 'events' => fgt_events($id, time() - $sec),
-         'range' => $sec]);
+         'range' => $sec, 'skymap' => $slc && ($_GET['map'] ?? '') === '1' ? sl_obstruction_map($slc) : null]);
 }
 
 if ($api === 'fgt') {

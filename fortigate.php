@@ -3,6 +3,7 @@
 // Enhetene og påloggingen lagres i datamappen (fortigate.json, bare lesbar for appen).
 // Målingene caches per enhet, så flere faner/brukere ikke spør brannmuren oftere enn nødvendig.
 declare(strict_types=1);
+require_once __DIR__ . '/starlink.php';
 
 const FGT_CACHE_SECONDS = 8;     // nye målinger hentes maks så ofte
 const FGT_HISTORY       = 60;    // antall punkter i trafikkgrafen
@@ -34,6 +35,14 @@ const OID_IF_IN     = '1.3.6.1.2.1.31.1.1.1.6';            // ifHCInOctets
 const OID_IF_OUT    = '1.3.6.1.2.1.31.1.1.1.10';           // ifHCOutOctets
 const OID_IF_SPEED  = '1.3.6.1.2.1.31.1.1.1.15';           // ifHighSpeed (Mbit/s)
 const OID_IF_OPER   = '1.3.6.1.2.1.2.2.1.8';               // 1 up, 2 down
+// SD-WAN-helsesjekker (fgVWLHealthCheckLinkTable) – én rad per sjekk × medlem
+const OID_SLA       = '1.3.6.1.4.1.12356.101.4.9.2.1';
+const OID_SLA_NAME  = OID_SLA . '.2';    // navn på helsesjekken
+const OID_SLA_STATE = OID_SLA . '.4';    // 0 = oppe, 1 = nede
+const OID_SLA_LAT   = OID_SLA . '.5';    // ms (tekst)
+const OID_SLA_JIT   = OID_SLA . '.6';    // ms (tekst)
+const OID_SLA_LOSS  = OID_SLA . '.9';    // % (tekst)
+const OID_SLA_IF    = OID_SLA . '.14';   // grensesnitt
 
 function fgt_devices(): array {
     $d = read_json('fortigate.json', []);
@@ -44,7 +53,12 @@ function fgt_save_devices(array $devices): void {
     @chmod(data_file('fortigate.json'), 0600);   // SNMP-passord: bare portalens egen bruker
 }
 function fgt_public(array $d): array {   // uten passord
-    return array_intersect_key($d, array_flip(['id', 'name', 'host', 'port', 'user', 'auth_proto', 'priv_proto', 'interfaces']));
+    return array_intersect_key($d, array_flip(['id', 'name', 'host', 'port', 'user', 'auth_proto', 'priv_proto', 'interfaces', 'sl']));
+}
+/** Starlink-oppsett for enheten, eller null */
+function fgt_starlink(array $d): ?array {
+    $sl = $d['sl'] ?? null;
+    return is_array($sl) && !empty($sl['on']) ? ['host' => $sl['host'] ?: $d['host'], 'port' => (int)($sl['port'] ?: 9201), 'if' => (string)($sl['if'] ?? '')] : null;
 }
 
 /** Validerer og rydder en enhet fra skjema. Tomme passord betyr «behold eksisterende». */
@@ -61,7 +75,11 @@ function fgt_clean(array $in, ?array $old): array {
         'priv_proto' => strtoupper($s('priv_proto', 10)),
         'priv_pass'  => (string)($in['priv_pass'] ?? '') !== '' ? (string)$in['priv_pass'] : (string)($old['priv_pass'] ?? ''),
         'interfaces' => implode(',', array_filter(array_map('trim', preg_split('/[\s,]+/', $s('interfaces', 300)) ?: []))),
+        'sl'         => ['on' => !empty($in['sl_on']), 'host' => strtolower($s('sl_host', 253)), 'port' => (int)($in['sl_port'] ?? 9201) ?: 9201, 'if' => $s('sl_if', 30)],
     ];
+    if ($d['sl']['host'] !== '' && !filter_var($d['sl']['host'], FILTER_VALIDATE_IP) && !preg_match('/^[a-z0-9.-]+$/', $d['sl']['host'])) throw new RuntimeException('Ugyldig adresse til Starlink.');
+    if ($d['sl']['port'] < 1 || $d['sl']['port'] > 65535) throw new RuntimeException('Ugyldig port til Starlink.');
+    if ($d['sl']['if'] !== '' && !preg_match('/^[\w.-]+$/', $d['sl']['if'])) throw new RuntimeException('Ugyldig grensesnittnavn for Starlink.');
     if ($d['name'] === '') $d['name'] = $d['host'];
     if (!filter_var($d['host'], FILTER_VALIDATE_IP) && !preg_match('/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/', $d['host'])) {
         throw new RuntimeException('Ugyldig adresse til FortiGate.');
@@ -161,6 +179,18 @@ function fgt_poll(array $d): array {
         }
     }
     $m['ifs'] = $ifs;
+    // SD-WAN-helsesjekker (tom hvis SD-WAN ikke er i bruk)
+    $m['sla'] = [];
+    $sn = fgt_walk($s, OID_SLA_NAME);
+    if ($sn) {
+        $st = fgt_walk($s, OID_SLA_STATE); $lat = fgt_walk($s, OID_SLA_LAT); $jit = fgt_walk($s, OID_SLA_JIT);
+        $loss = fgt_walk($s, OID_SLA_LOSS); $sif = fgt_walk($s, OID_SLA_IF);
+        foreach ($sn as $i => $n) {
+            $m['sla'][] = ['check' => (string)$n, 'if' => (string)($sif[$i] ?? ''), 'up' => (int)($st[$i] ?? 1) === 0,
+                           'lat' => is_numeric($lat[$i] ?? null) ? round((float)$lat[$i], 1) : null, 'jit' => is_numeric($jit[$i] ?? null) ? round((float)$jit[$i], 1) : null,
+                           'loss' => is_numeric($loss[$i] ?? null) ? round((float)$loss[$i], 2) : null];
+        }
+    }
     return $m;
 }
 
@@ -179,8 +209,12 @@ function fgt_mock_poll(array $d): array {
         'vpn' => ['Site-Oslo' => true, 'Site-Bergen' => true, 'Azure' => $seed % 2 === 0, 'Advania' => true],
         'ifs' => [
             'wan1' => ['alias' => 'Telia 1G', 'in' => $ctr(6e6, 4e6, 9), 'out' => $ctr(1.5e6, 1e6, 13), 'speed' => 1000, 'up' => true],
-            'wan2' => ['alias' => 'Telenor 4G', 'in' => $ctr(4e4, 3e4, 5), 'out' => $ctr(2e4, 1e4, 7), 'speed' => 100, 'up' => true],
+            'wan2' => ['alias' => 'Starlink', 'in' => $ctr(4e4, 3e4, 5), 'out' => $ctr(2e4, 1e4, 7), 'speed' => 1000, 'up' => true],
             'internal' => ['alias' => 'LAN', 'in' => $ctr(8e6, 1e6, 11), 'out' => $ctr(7e6, 1e6, 11), 'speed' => 1000, 'up' => true],
+        ],
+        'sla' => [
+            ['check' => 'ping-google', 'if' => 'wan1', 'up' => true, 'lat' => round(4 + $wave(13, 3), 1), 'jit' => round(0.3 + $wave(7, 0.5), 1), 'loss' => 0.0],
+            ['check' => 'ping-google', 'if' => 'wan2', 'up' => true, 'lat' => round(27 + $wave(19, 25), 1), 'jit' => round(2 + $wave(5, 6), 1), 'loss' => round($wave(29, 3) > 2.6 ? $wave(3, 4) : 0, 2)],
         ],
     ];
 }
@@ -240,8 +274,12 @@ function fgt_status(array $d): array {
                 'sessions' => $m['sessions'], 'ses_rate' => $m['ses_rate'],
                 'ha_mode' => $m['ha_mode'], 'ha' => $m['ha'],
                 'vpn_up' => $vpnUp, 'vpn_total' => count($m['vpn']), 'vpn_down' => $vpnDown,
-                'ifs' => $ifs, 'hist' => $hist,
+                'ifs' => $ifs, 'hist' => $hist, 'sla' => $m['sla'] ?? [],
             ]);
+            if ($slc = fgt_starlink($d)) {
+                try { $view['starlink'] = sl_status($slc) + ['if' => $slc['if']]; }
+                catch (Throwable $e) { $view['starlink'] = ['ok' => false, 'error' => $e->getMessage(), 'if' => $slc['if'], 'state' => 'Ingen kontakt', 'level' => 'dn']; }
+            }
             $c = ['ts' => $now, 'raw_ts' => $now, 'raw' => ['ifs' => array_map(fn($i) => ['in' => $i['in'], 'out' => $i['out']], $m['ifs'])], 'hist' => $hist, 'view' => $view,
                   'detail' => ['ifs' => $all, 'vpn' => $m['vpn'], 'mem_mb' => $m['mem_mb']]];
         } catch (Throwable $e) {
@@ -296,6 +334,14 @@ function fgt_history(string $id, int $seconds, int $points = 360): array {
         $x['n'] = ($x['n'] ?? 0) + 1;
         $x['ok'] = min($x['ok'] ?? 1, (int)($r['ok'] ?? 0));
         foreach ($keys as $kk) if (isset($r[$kk]) && $r[$kk] !== null) { $x[$kk][0] = ($x[$kk][0] ?? 0) + $r[$kk]; $x[$kk][1] = ($x[$kk][1] ?? 0) + 1; }
+        foreach ((array)($r['sla'] ?? []) as $n => $q) {
+            foreach ([0 => 'lat', 1 => 'jit', 2 => 'loss'] as $qi => $qk) if ($q[$qi] !== null) { $x['sla'][$n][$qk][0] = ($x['sla'][$n][$qk][0] ?? 0) + $q[$qi]; $x['sla'][$n][$qk][1] = ($x['sla'][$n][$qk][1] ?? 0) + 1; }
+            $x['sla'][$n]['dn'] = max($x['sla'][$n]['dn'] ?? 0, $q[3] ? 0 : 1);
+        }
+        if (isset($r['sl'])) {
+            $x['sl']['ok'] = min($x['sl']['ok'] ?? 1, (int)($r['sl']['ok'] ?? 0) && !($r['sl']['out'] ?? 0) ? 1 : 0);
+            foreach (['lat', 'drop', 'down', 'up', 'obs'] as $qk) if (isset($r['sl'][$qk])) { $x['sl'][$qk][0] = ($x['sl'][$qk][0] ?? 0) + $r['sl'][$qk]; $x['sl'][$qk][1] = ($x['sl'][$qk][1] ?? 0) + 1; }
+        }
         foreach ((array)($r['if'] ?? []) as $n => $io) {
             if ($io[0] !== null) { $x['if'][$n][0] = ($x['if'][$n][0] ?? 0) + $io[0]; $x['if'][$n][2] = ($x['if'][$n][2] ?? 0) + 1; }
             if ($io[1] !== null) { $x['if'][$n][1] = ($x['if'][$n][1] ?? 0) + $io[1]; }
@@ -308,19 +354,34 @@ function fgt_history(string $id, int $seconds, int $points = 360): array {
     $ifs = [];
     foreach ($b as $x) foreach (array_keys($x['if'] ?? []) as $n) $ifs[$n] = true;
     $ifOut = array_fill_keys(array_keys($ifs), ['in' => [], 'out' => []]);
+    $slaKeys = [];
+    foreach ($b as $x) foreach (array_keys($x['sla'] ?? []) as $n) $slaKeys[$n] = true;
+    $slaOut = array_fill_keys(array_keys($slaKeys), ['lat' => [], 'jit' => [], 'loss' => [], 'dn' => []]);
+    $hasSl = (bool)array_filter($b, fn($x) => isset($x['sl']));
+    $slOut = $hasSl ? ['ok' => [], 'lat' => [], 'drop' => [], 'down' => [], 'up' => [], 'obs' => []] : null;
     $start = intdiv($from, $step) * $step + $step;
     for ($t = $start; $t <= $now; $t += $step) {
         $x = $b[$t] ?? null;
         $out['t'][] = $t;
         $out['ok'][] = $x ? $x['ok'] : null;
         foreach ($keys as $kk) $out[$kk][] = isset($x[$kk]) ? round($x[$kk][0] / $x[$kk][1], $kk === 'cpu' || $kk === 'mem' ? 1 : 0) : null;
+        foreach ($slaOut as $n => $_) {
+            $q = $x['sla'][$n] ?? null;
+            foreach (['lat', 'jit', 'loss'] as $qk) $slaOut[$n][$qk][] = isset($q[$qk]) ? round($q[$qk][0] / $q[$qk][1], 2) : null;
+            $slaOut[$n]['dn'][] = $q ? $q['dn'] : null;
+        }
+        if ($slOut !== null) {
+            $q = $x['sl'] ?? null;
+            $slOut['ok'][] = $q ? $q['ok'] : null;
+            foreach (['lat', 'drop', 'down', 'up', 'obs'] as $qk) $slOut[$qk][] = isset($q[$qk]) ? round($q[$qk][0] / $q[$qk][1], 2) : null;
+        }
         foreach ($ifOut as $n => $_) {
             $io = $x['if'][$n] ?? null;
             $ifOut[$n]['in'][] = $io && ($io[2] ?? 0) ? (int)round($io[0] / $io[2]) : null;
             $ifOut[$n]['out'][] = $io && ($io[2] ?? 0) ? (int)round(($io[1] ?? 0) / $io[2]) : null;
         }
     }
-    return ['step' => $step, 'series' => $out, 'ifs' => $ifOut, 'samples' => count($rows)];
+    return ['step' => $step, 'series' => $out, 'ifs' => $ifOut, 'sla' => $slaOut, 'starlink' => $slOut, 'samples' => count($rows)];
 }
 
 function fgt_events(string $id, int $since, int $max = 300): array {
@@ -358,6 +419,13 @@ function fgt_collect(array $d): array {
             $ifs[$i['name']] = [$i['in'], $i['out']];
         }
         if ($ifs) $row['if'] = $ifs;
+        foreach ($v['sla'] ?? [] as $x) $row['sla'][$x['if'] . '|' . $x['check']] = [$x['lat'], $x['jit'], $x['loss'], $x['up'] ? 1 : 0];
+        if (!empty($v['starlink'])) {
+            $sl = $v['starlink'];
+            $row['sl'] = $sl['ok'] ? ['ok' => 1, 'lat' => $sl['lat'] !== null ? round($sl['lat'], 1) : null, 'drop' => $sl['drop'] !== null ? round($sl['drop'] * 100, 2) : null,
+                'down' => $sl['down'] !== null ? (int)$sl['down'] : null, 'up' => $sl['up'] !== null ? (int)$sl['up'] : null,
+                'obs' => $sl['obs'] !== null ? round($sl['obs'] * 100, 2) : null, 'cob' => $sl['cob'] ? 1 : 0, 'out' => $sl['outage'] ? 1 : 0] : ['ok' => 0];
+        }
     }
     file_put_contents($dir . '/' . date('Ymd', $now) . '.jsonl', json_encode($row) . "\n", FILE_APPEND | LOCK_EX);
 
@@ -383,6 +451,33 @@ function fgt_collect(array $d): array {
         if (isset($old['ha_sync']) && $new['ha_sync'] !== null && $new['ha_sync'] < $new['ha_n'] && ($old['ha_sync'] ?? 0) >= ($old['ha_n'] ?? 0)) $log('dn', 'HA er ikke synkronisert');
         if (isset($old['ha_sync']) && $new['ha_sync'] !== null && $new['ha_sync'] >= $new['ha_n'] && ($old['ha_sync'] ?? 0) < ($old['ha_n'] ?? 0)) $log('ok', 'HA er synkronisert igjen');
         if (isset($old['ha_n']) && $old['ha_n'] !== $new['ha_n']) $log('wn', "Antall HA-medlemmer endret: {$old['ha_n']} → {$new['ha_n']}");
+        // SD-WAN-medlemmer: nede/oppe og pakketap
+        $new['sla'] = [];
+        foreach ($v['sla'] ?? [] as $x) {
+            $k = $x['if'] . '|' . $x['check'];
+            $lossHigh = ($old['sla'][$k]['loss_high'] ?? false) ? ($x['loss'] ?? 0) >= 2 : ($x['loss'] ?? 0) >= 5;
+            $new['sla'][$k] = ['up' => $x['up'], 'loss_high' => $lossHigh];
+            $o = $old['sla'][$k] ?? null;
+            if ($o && $o['up'] !== $x['up']) $log($x['up'] ? 'ok' : 'dn', "SD-WAN: {$x['if']} " . ($x['up'] ? 'er oppe igjen' : 'er nede') . " (helsesjekk {$x['check']})");
+            if ($o && $o['loss_high'] !== $lossHigh) $log($lossHigh ? 'wn' : 'ok', "SD-WAN: {$x['if']} " . ($lossHigh ? "pakketap {$x['loss']} %" : 'pakketap normalt igjen'));
+        }
+        // Starlink
+        if (!empty($v['starlink'])) {
+            $sl = $v['starlink'];
+            $new['sl'] = $sl['ok'] ? ['ok' => true, 'out' => $sl['outage']['cause'] ?? null, 'cob' => $sl['cob'], 'alerts' => $sl['alerts'], 'sw' => $sl['sw'], 'up' => $sl['uptime']] : ['ok' => false];
+            $o = $old['sl'] ?? null;
+            if ($o) {
+                if ($o['ok'] !== $new['sl']['ok']) $log($new['sl']['ok'] ? 'ok' : 'dn', $new['sl']['ok'] ? 'Starlink: svarer igjen' : 'Starlink: får ikke kontakt (' . ($sl['error'] ?? '') . ')');
+                if ($new['sl']['ok'] && $o['ok']) {
+                    if (($o['out'] ?? null) !== $new['sl']['out']) $log($new['sl']['out'] ? 'dn' : 'ok', $new['sl']['out'] ? "Starlink: ute – {$new['sl']['out']}" : 'Starlink: tilkoblet igjen');
+                    if (($o['cob'] ?? false) !== $new['sl']['cob']) $log($new['sl']['cob'] ? 'wn' : 'ok', $new['sl']['cob'] ? 'Starlink: hindret (noe står i veien)' : 'Starlink: fri sikt igjen');
+                    foreach (array_diff($new['sl']['alerts'], (array)($o['alerts'] ?? [])) as $a) $log('wn', "Starlink: $a");
+                    foreach (array_diff((array)($o['alerts'] ?? []), $new['sl']['alerts']) as $a) $log('ok', "Starlink: «{$a}» er borte");
+                    if (!empty($o['sw']) && $o['sw'] !== $new['sl']['sw']) $log('info', "Starlink: ny programvare {$new['sl']['sw']}");
+                    if (isset($o['up']) && $new['sl']['up'] + 120 < $o['up']) $log('wn', 'Starlink: parabolen har startet på nytt');
+                }
+            }
+        }
         if (isset($old['cpu_high']) && $old['cpu_high'] !== $new['cpu_high']) $log($new['cpu_high'] ? 'wn' : 'ok', $new['cpu_high'] ? "Høy CPU: {$v['cpu']} %" : "CPU normal igjen: {$v['cpu']} %");
     } else {
         $new = array_merge($old, ['ok' => false]);

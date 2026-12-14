@@ -233,6 +233,22 @@ if ($a !== '') {
                 foreach (fgt_devices() as $d) if ($d['id'] === $id) { flash('Svar fra ' . $d['name'] . ': ' . fgt_test($d)); break 2; }
                 throw new RuntimeException('Fant ikke enheten.');
 
+            case 'sl_test':
+                $id = (string)($_POST['id'] ?? '');
+                foreach (fgt_devices() as $d) if ($d['id'] === $id && ($slc = fgt_starlink($d))) {
+                    $_SESSION['sl_test'] = ['id' => $id, 'at' => time()];
+                    try {
+                        $t = sl_test($slc);
+                        $_SESSION['sl_test'] += ['ok' => true, 'status' => $t['status'], 'dump' => $t['dump']];
+                        flash('Starlink svarer: ' . $t['status']['state'] . ($t['status']['sw'] ? ' · programvare ' . $t['status']['sw'] : '') . '.');
+                    } catch (Throwable $e) {
+                        $_SESSION['sl_test'] += ['ok' => false, 'error' => $e->getMessage()];
+                        flash('Starlink: ' . $e->getMessage(), 'err');
+                    }
+                    break 2;
+                }
+                throw new RuntimeException('Fant ikke enheten eller Starlink er ikke slått på.');
+
             case 'fgt_settings':
                 save_settings(['fgt_front' => isset($_POST['fgt_front']), 'fgt_interval' => max(5, min(300, (int)($_POST['fgt_interval'] ?? 10)))]);
                 flash('Lagret.');
@@ -580,9 +596,10 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
         <td class="mono small"><?= h($d['host']) ?><?= $d['port'] !== 161 ? ':' . (int)$d['port'] : '' ?></td>
         <td class="mono small"><?= h($d['user']) ?></td>
         <td class="small"><?= h($d['auth_proto']) ?> / <?= h($d['priv_proto']) ?></td>
-        <td class="mono small"><?= h($d['interfaces'] ?: 'wan*') ?></td>
+        <td class="mono small"><?= h($d['interfaces'] ?: 'wan*') ?><?= !empty($d['sl']['on']) ? ' <span class="tag chg">Starlink ' . h($d['sl']['if'] ?: '') . '</span>' : '' ?></td>
         <td class="r nowrap">
           <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="fgt_test"><input type="hidden" name="p" value="fgt"><input type="hidden" name="id" value="<?= h($d['id']) ?>"><button class="btn small">Test</button></form>
+          <?php if (!empty($d['sl']['on'])): ?><form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="sl_test"><input type="hidden" name="p" value="fgt"><input type="hidden" name="id" value="<?= h($d['id']) ?>"><button class="btn small">Test Starlink</button></form><?php endif; ?>
           <a class="btn small" href="?p=fgt&amp;id=<?= h($d['id']) ?>">Endre</a>
           <form method="post" class="inline" data-confirm="Fjerne <?= h($d['name']) ?>?"><?= csrf_field() ?><input type="hidden" name="a" value="fgt_delete"><input type="hidden" name="p" value="fgt"><input type="hidden" name="id" value="<?= h($d['id']) ?>"><button class="btn small danger">Fjern</button></form>
         </td></tr>
@@ -605,6 +622,15 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     <label>Kryptering<select name="priv_proto"><?php foreach (FGT_PRIV_PROTOS as $x): ?><option <?= ($edit['priv_proto'] ?? 'AES128') === $x ? 'selected' : '' ?>><?= $x ?></option><?php endforeach; ?></select></label>
     <label>Krypteringspassord<input type="password" name="priv_pass" minlength="8" <?= $edit ? '' : 'required' ?> placeholder="<?= $edit ? 'uendret' : 'minst 8 tegn' ?>" autocomplete="new-password"></label>
     <label class="wide">Grensesnitt som vises <span class="muted">(kommaseparert, f.eks. wan1, wan2, internal – tomt = alle wan*)</span><input name="interfaces" class="mono" value="<?= h($edit['interfaces'] ?? '') ?>"></label>
+    <?php $sl = $edit['sl'] ?? []; ?>
+    <fieldset class="wide sl-fields">
+      <legend><label class="check"><input type="checkbox" name="sl_on" <?= !empty($sl['on']) ? 'checked' : '' ?>> Starlink bak denne brannmuren</label></legend>
+      <div class="grid">
+        <label>Starlink-adresse <span class="muted">(tomt = samme som brannmuren, via VIP)</span><input name="sl_host" class="mono" value="<?= h($sl['host'] ?? '') ?>" placeholder="<?= h($edit['host'] ?? '192.168.10.1') ?>"></label>
+        <label>Port <span class="muted">(9201 = gRPC-web, 9200 = gRPC)</span><input type="number" name="sl_port" min="1" max="65535" value="<?= (int)($sl['port'] ?? 9201) ?>"></label>
+        <label>WAN-grensesnitt <span class="muted">(for kobling til trafikk og SD-WAN)</span><input name="sl_if" class="mono" value="<?= h($sl['if'] ?? 'wan2') ?>" placeholder="wan2"></label>
+      </div>
+    </fieldset>
     <div class="wide row">
       <button class="btn primary">Lagre</button>
       <button class="btn" name="test" value="1">Lagre og test</button>
@@ -636,6 +662,59 @@ config system interface
         append allowaccess snmp
     next
 end</pre>
+</div>
+
+<?php if (!empty($_SESSION['sl_test']) && $_SESSION['sl_test']['at'] > time() - 600): $tr = $_SESSION['sl_test']; ?>
+<div class="card">
+  <h2>Siste Starlink-test <span class="muted">– <?= h(date('H:i:s', $tr['at'])) ?></span></h2>
+  <?php if ($tr['ok']): $ts = $tr['status']; ?>
+  <dl class="agent-meta">
+    <div><dt>Status</dt><dd><?= h($ts['state']) ?></dd></div>
+    <div><dt>Forsinkelse / tap</dt><dd><?= $ts['lat'] !== null ? round($ts['lat']) . ' ms' : '–' ?> · <?= $ts['drop'] !== null ? round($ts['drop'] * 100, 2) . ' %' : '–' ?></dd></div>
+    <div><dt>Ned / opp nå</dt><dd><?= $ts['down'] !== null ? round($ts['down'] / 1e6, 1) . ' Mbit/s' : '–' ?> / <?= $ts['up'] !== null ? round($ts['up'] / 1e6, 1) . ' Mbit/s' : '–' ?></dd></div>
+    <div><dt>Hindret</dt><dd><?= $ts['obs'] !== null ? round($ts['obs'] * 100, 2) . ' %' : '–' ?><?= $ts['cob'] ? ' (akkurat nå)' : '' ?></dd></div>
+    <div><dt>Programvare</dt><dd class="mono"><?= h($ts['sw'] ?: '–') ?></dd></div>
+    <div><dt>Maskinvare / ID</dt><dd class="mono small"><?= h(trim($ts['hw'] . ' · ' . $ts['id'], ' ·')) ?: '–' ?></dd></div>
+    <div><dt>GPS</dt><dd><?= $ts['gps_ok'] === null ? '–' : ($ts['gps_ok'] ? 'OK' : 'ugyldig') . ($ts['gps_sats'] !== null ? ' · ' . (int)$ts['gps_sats'] . ' satellitter' : '') ?></dd></div>
+    <div><dt>Varsler</dt><dd><?= $ts['alerts'] ? h(implode(', ', $ts['alerts'])) : 'ingen' ?></dd></div>
+  </dl>
+  <details class="sl-dump"><summary class="small">Rått svar fra parabolen (feltnummer: verdi) – brukes til å justere tolkningen hvis noe ser feil ut</summary><pre class="mono small code"><?= h($tr['dump']) ?></pre></details>
+  <?php else: ?><p class="small bad"><?= h($tr['error']) ?></p><?php endif; ?>
+</div>
+<?php endif; ?>
+
+<div class="card">
+  <h2>Starlink: oppsett på FortiGate</h2>
+  <p class="muted small">Alle Starlink-paraboler har adressen 192.168.100.1. For at portalen skal nå riktig parabol på hver lokasjon, videresendes en port på brannmuren (VIP) til parabolen. Da bruker portalen samme adresse som for SNMP. Bytt <code>internal</code>, <code>wan2</code> og portalserverens adresse til ditt oppsett. Ruten til 192.168.100.1 via wan2 har du allerede.</p>
+  <pre class="mono small code">config firewall address
+    edit "linkportal"
+        set subnet <?= h(($_SERVER['REMOTE_ADDR'] ?? '192.168.10.5')) ?>/32   # portalserveren
+    next
+end
+config firewall vip
+    edit "starlink-grpc"
+        set extintf "internal"
+        set extip &lt;brannmurens IP på internal&gt;
+        set mappedip "192.168.100.1"
+        set portforward enable
+        set extport 9201
+        set mappedport 9201
+    next
+end
+config firewall policy
+    edit 0
+        set name "linkportal-starlink"
+        set srcintf "internal"
+        set dstintf "wan2"
+        set srcaddr "linkportal"
+        set dstaddr "starlink-grpc"
+        set action accept
+        set schedule "always"
+        set service "ALL_TCP"
+        set nat enable
+    next
+end</pre>
+  <p class="muted small">Port 9201 er gRPC-web (HTTP/1.1), og det er den portalen bruker som standard. Port 9200 (ren gRPC over HTTP/2) går også, men da må <em>Port</em> settes til 9200. Parabolen krever ikke innlogging for status. Hvis firmware endrer feltene, viser «Test Starlink» det rå svaret.</p>
 </div>
 
 <div class="card">
