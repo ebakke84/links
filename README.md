@@ -373,7 +373,7 @@ Portalen varsler også når et OS ikke lenger får sikkerhetsoppdateringer, elle
 
 ### Installere
 
-Kommandoene med URL og registreringsnøkkel ligger ferdig utfylt i **Admin → Agenter**.
+Trykk **Legg til agent** i **Admin → Agenter**. Der ligger kommandoene ferdig utfylt med URL og registreringsnøkkel, og der stiller du inn tillatte nett. Oversikten viser bare maskinene.
 
 ```bash
 # Linux (root)
@@ -391,7 +391,7 @@ powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url https:/
 
 ### Tillatte nett
 
-Hvilke IP-adresser som kan registrere seg og sende rapporter, styres i **Admin → Agenter → Tillatte nett**:
+Hvilke IP-adresser som kan registrere seg og sende rapporter, styres i **Admin → Agenter → Legg til agent → Tillatte nett**. Lenken «Tillatte nett» øverst i oversikten går rett dit.
 
 - **Tom liste:** alle maskiner som når `agent.php`, slipper til, men de må ha gyldig token.
 - **Med nett** (f.eks. `10.20.0.0/16`, `172.16.5.0/24`, `192.168.10.15`, også IPv6): bare disse slipper til. Andre får 403 med en melding om hvorfor.

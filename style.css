@@ -939,3 +939,8 @@ td.c-in, td.c-out { stroke:none; font-variant-numeric:tabular-nums; }
 .allow-form textarea { width:100%; min-height:76px; font-size:13px; }
 .allow-form .row { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-top:8px; }
 .allow-form .bad { color:var(--dn); }
+.card-head { display:flex; align-items:center; gap:14px; flex-wrap:wrap; margin-bottom:12px; }
+.card-head h2 { margin:0; flex:1; }
+.card-head .btn { display:inline-flex; align-items:center; gap:5px; }
+.card-head .btn svg.i { width:15px; height:15px; }
+.add-agent { border-color:var(--blue); }

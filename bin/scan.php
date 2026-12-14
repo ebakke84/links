@@ -25,6 +25,13 @@ function sw(string $file, array $data): void {   // atomisk skriving i resultatm
     file_put_contents($tmp, json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
     rename($tmp, "$dir/$file");
 }
+/** Den viktigste feilmeldingen fra et verktøy (uten fargekoder), til admin */
+function why(string $out): string {
+    $lines = array_values(array_filter(array_map('trim', explode("\n", preg_replace('/\e\[[0-9;]*m/', '', $out) ?? ''))));
+    $hit = array_values(array_filter($lines, fn($l) => preg_match('/\[(FTL|ERR|ERROR|FATAL)\]|error|failed|could not|denied|no such/i', $l)));
+    $l = $hit ? end($hit) : (end($lines) ?: 'ingen melding');
+    return str_cut(preg_replace('/^\[[A-Z]{3}\]\s*/', '', $l) ?? $l, 220);
+}
 function logln(string $msg): void {
     global $dir;
     file_put_contents("$dir/scan.log", '[' . date('Y-m-d H:i:s') . "] $msg\n", FILE_APPEND);
@@ -83,7 +90,8 @@ $top  = in_array((int)$opt['top_ports'], [100, 1000], true) ? (int)$opt['top_por
 // ---------- 1. Oppdater Nuclei-malene ----------
 status(['phase' => 'Oppdaterer sårbarhetsmaler']);
 [$rc, $o] = run([$nuclei, '-update-templates', '-duc', '-silent', '-nc'], 600);
-logln("nuclei -update-templates: exit $rc " . trim(substr($o, -300)));
+logln("nuclei -update-templates: exit $rc " . trim(substr($o, -600)));
+$tplErr = $rc !== 0 ? 'oppdatering av maler feilet: ' . why($o) : '';
 [, $o] = run([$nuclei, '-version', '-duc', '-nc'], 60);
 $nucleiVer = preg_match('/Nuclei Engine Version:\s*(v[\d.]+)/i', $o, $m) ? $m[1] : '';
 $tplVer    = preg_match('/Templates Version:\s*(v[\d.]+)/i', $o, $m) ? $m[1] : '';
@@ -103,7 +111,7 @@ foreach ($targets as $i => $t) {
         logln("nmap --privileged feilet (exit $rc), prøver uten: " . trim(substr($o, -200)));
         [$rc, $o] = run(array_merge([$nmap, '-sT', '-PS22,80,443,3389,8080'], $args, [$t['cidr']]), 5400);
     }
-    if ($rc !== 0) { $errors[] = "{$t['name']}: nmap exit $rc"; logln("nmap feilet for {$t['cidr']}: " . trim(substr($o, -300))); }
+    if ($rc !== 0) { $errors[] = "{$t['name']}: nmap feilet (exit $rc): " . why($o); logln("nmap feilet for {$t['cidr']}: " . trim(substr($o, -600))); }
     foreach (is_file($gnmap) ? file($gnmap, FILE_IGNORE_NEW_LINES) : [] as $line) {
         if (!preg_match('/^Host: (\S+) \(([^)]*)\)\t(.*)$/', $line, $m)) continue;
         $ip = $m[1];
@@ -141,7 +149,8 @@ if ($nPorts) {
         '-ni',                                   // ingen interactsh: ingenting sendes til eksterne OAST-tjenester
         '-severity', implode(',', SCAN_SEVERITIES), '-etags', $etags,
         '-rl', (string)min(150, $rate), '-c', '15', '-bs', '15', '-timeout', '5', '-retries', '1', '-mhe', '5'], 14400);
-    if ($rc !== 0) { $errors[] = "nuclei exit $rc"; logln('nuclei: ' . trim(substr($o, -300))); }
+    if ($rc !== 0) { $errors[] = "Nuclei feilet (exit $rc): " . why($o) . ($tplErr ? " – $tplErr" : ''); logln("nuclei exit $rc: " . trim(substr($o, -1500))); }
+    elseif ($tplErr) $errors[] = ucfirst($tplErr) . ' (skannet med malene som lå der fra før)';
     foreach (is_file($outF) ? file($outF, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : [] as $line) {
         $j = json_decode($line, true);
         if (!is_array($j)) continue;

@@ -267,11 +267,13 @@ if ($a !== '') {
             case 'agent_allow':
                 $list = agents_clean_allow((string)($_POST['allow'] ?? ''));
                 agents_set_allow($list);
+                $back = 'admin.php?p=agents&add=1#allow';
                 flash($list ? 'Agenter godtas nå bare fra: ' . implode(', ', $list) . '.' : 'Agenter godtas fra alle nett som når portalen (med gyldig token).');
                 break;
 
             case 'agent_rotate':
                 agents_enroll_key(true);
+                $back = 'admin.php?p=agents&add=1';
                 flash('Ny registreringsnøkkel er laget. Bruk de nye kommandoene for nye maskiner.');
                 break;
 
@@ -961,7 +963,9 @@ end</pre>
 <?php else:
     $list = agents_list();
     $sum = agents_summary();
-    $key = agents_enroll_key(); ?>
+    $key = agents_enroll_key();
+    $adding = isset($_GET['add']) || !$list;
+    $allowNow = agents_conf()['allow']; ?>
 <?php if ($list): ?>
 <div class="sev-tiles">
   <?php foreach (VULN_SEVERITIES as $s): ?><div class="sev-tile sev-<?= $s ?>"><b><?= (int)$sum['counts'][$s] ?></b><span><?= VULN_SEV_NO[$s] ?></span></div><?php endforeach; ?>
@@ -969,7 +973,11 @@ end</pre>
   <div class="sev-tile"><b><?= (int)$sum['security_updates'] ?></b><span>Sikkerhetsoppdat.</span></div>
 </div>
 <div class="card">
-  <h2>Maskiner</h2>
+  <div class="card-head">
+    <h2>Maskiner <span class="muted">– <?= count($list) ?></span></h2>
+    <a class="muted small" href="?p=agents&amp;add=1#allow" title="Hvilke nett agentene kan rapportere fra">Tillatte nett: <?= $allowNow ? h(implode(', ', array_slice($allowNow, 0, 3)) . (count($allowNow) > 3 ? ' …' : '')) : 'alle' ?></a>
+    <?php if (!$adding): ?><a class="btn primary small" href="?p=agents&amp;add=1"><svg class="i"><use href="#i-plus"/></svg> Legg til agent</a><?php endif; ?>
+  </div>
   <table class="list admin agents">
     <thead><tr><th>Maskin</th><th>OS</th><th>IP</th><th>Sist sett</th><th>Funn</th><th>Oppdateringer</th></tr></thead>
     <tbody>
@@ -989,8 +997,12 @@ end</pre>
 </div>
 <?php endif; ?>
 
-<div class="card">
-  <h2>Installer agent <span class="muted">– Linux (Debian/Ubuntu/RHEL) og Windows (10/11, Server 2016+)</span></h2>
+<?php if ($adding): ?>
+<div class="card add-agent">
+  <div class="card-head">
+    <h2>Legg til agent <span class="muted">– Linux (Debian/Ubuntu/RHEL) og Windows (10/11, Server 2016+)</span></h2>
+    <?php if ($list): ?><a class="btn small ghost" href="?p=agents">Lukk</a><?php endif; ?>
+  </div>
   <p class="muted small">Agenten samler inn OS, pakker/programmer, ventende oppdateringer, herding, brukere og porter, og sender til portalen hver time. Den trenger bare å nå <code><?= h($base) ?>/agent.php</code>. Den kjører som root/SYSTEM, men sender aldri passord eller filinnhold.</p>
   <h3>Linux (som root)</h3>
   <pre class="mono small code">curl -fsSL <?= h($base) ?>/agent/linkportal-agent.sh | sudo bash -s -- --install --url <?= h($base) ?> --key <?= h($key) ?></pre>
@@ -1002,7 +1014,7 @@ powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url <?= h($
   <form method="post" class="inline" data-confirm="Lage ny registreringsnøkkel? Agenter som alt er installert, fortsetter å virke."><?= csrf_field() ?><input type="hidden" name="a" value="agent_rotate"><input type="hidden" name="p" value="agents"><button class="btn small">Lag ny registreringsnøkkel</button></form>
 </div>
 
-<div class="card">
+<div class="card" id="allow">
   <h2>Tillatte nett <span class="muted">– hvor agentene kan rapportere fra</span></h2>
   <?php $allow = agents_conf()['allow']; $me = (string)($_SERVER['REMOTE_ADDR'] ?? ''); ?>
   <p class="muted small">Tomt = alle maskiner som når <code>agent.php</code> (de trenger fortsatt gyldig token).
@@ -1017,6 +1029,7 @@ powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url <?= h($
   </form>
   <p class="muted small">Dette kommer i tillegg til nginx: står portalen bak <code>--site-allow</code>, må agentnettene også slippes inn der med <code>sudo ./install.sh --agent-allow …</code> (eller la <code>--agent-allow</code> stå tomt og styre alt herfra hvis du ikke bruker <code>--site-allow</code>).</p>
 </div>
+<?php endif; ?>
 <?php endif; ?>
 <?php endif;
 page_foot();
