@@ -936,3 +936,6 @@ td.c-in, td.c-out { stroke:none; font-variant-numeric:tabular-nums; }
 .finding-group[open] > summary::after { transform:rotate(90deg); }
 .finding-group > .findings { padding:0 10px 10px; }
 .finding-group > summary .f-name { flex:1; font-weight:600; }
+.allow-form textarea { width:100%; min-height:76px; font-size:13px; }
+.allow-form .row { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-top:8px; }
+.allow-form .bad { color:var(--dn); }

@@ -264,6 +264,12 @@ if ($a !== '') {
                 $back = 'admin.php?p=agents';
                 break;
 
+            case 'agent_allow':
+                $list = agents_clean_allow((string)($_POST['allow'] ?? ''));
+                agents_set_allow($list);
+                flash($list ? 'Agenter godtas nå bare fra: ' . implode(', ', $list) . '.' : 'Agenter godtas fra alle nett som når portalen (med gyldig token).');
+                break;
+
             case 'agent_rotate':
                 agents_enroll_key(true);
                 flash('Ny registreringsnøkkel er laget. Bruk de nye kommandoene for nye maskiner.');
@@ -994,6 +1000,22 @@ powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url <?= h($
   <p class="muted small">Selvsignert sertifikat? Legg til <code>--insecure</code> / <code>-Insecure</code>. Står maskinene i andre nett enn de som har tilgang til portalen, må de slippes inn med <code>sudo ./install.sh --agent-allow 10.0.0.0/8,…</code>.
   Samme vertsnavn registreres som samme agent ved reinstallasjon.</p>
   <form method="post" class="inline" data-confirm="Lage ny registreringsnøkkel? Agenter som alt er installert, fortsetter å virke."><?= csrf_field() ?><input type="hidden" name="a" value="agent_rotate"><input type="hidden" name="p" value="agents"><button class="btn small">Lag ny registreringsnøkkel</button></form>
+</div>
+
+<div class="card">
+  <h2>Tillatte nett <span class="muted">– hvor agentene kan rapportere fra</span></h2>
+  <?php $allow = agents_conf()['allow']; $me = (string)($_SERVER['REMOTE_ADDR'] ?? ''); ?>
+  <p class="muted small">Tomt = alle maskiner som når <code>agent.php</code> (de trenger fortsatt gyldig token).
+  Med nett i listen avvises rapporter og registrering fra andre adresser med 403. Gjelder med en gang – ingen omstart.
+  IPv4 og IPv6, med eller uten prefiks.</p>
+  <form method="post" class="allow-form"><?= csrf_field() ?><input type="hidden" name="a" value="agent_allow"><input type="hidden" name="p" value="agents">
+    <textarea name="allow" rows="3" class="mono" placeholder="10.20.0.0/16&#10;172.16.5.0/24&#10;192.168.10.15"><?= h(implode("\n", $allow)) ?></textarea>
+    <div class="row"><button class="btn primary">Lagre</button>
+      <span class="muted small">Én per linje eller kommaseparert. Agenter som står utenfor listen nå:
+      <?php $out = array_filter(agents_list(), fn($a) => !empty($a['ip']) && $allow && !agent_ip_allowed((string)$a['ip']));
+      echo $out ? '<b class="bad">' . h(implode(', ', array_map(fn($a) => agent_display($a) . ' (' . $a['ip'] . ')', $out))) . '</b>' : 'ingen'; ?></span></div>
+  </form>
+  <p class="muted small">Dette kommer i tillegg til nginx: står portalen bak <code>--site-allow</code>, må agentnettene også slippes inn der med <code>sudo ./install.sh --agent-allow …</code> (eller la <code>--agent-allow</code> stå tomt og styre alt herfra hvis du ikke bruker <code>--site-allow</code>).</p>
 </div>
 <?php endif; ?>
 <?php endif;

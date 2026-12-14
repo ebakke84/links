@@ -55,10 +55,10 @@ const AGENT_EOL = [
 // =====================================================================
 function agents_conf(): array {
     $c = read_json('agents.json', []);
-    return ['key' => (string)($c['key'] ?? ''), 'agents' => (array)($c['agents'] ?? [])];
+    return ['key' => (string)($c['key'] ?? ''), 'agents' => (array)($c['agents'] ?? []), 'allow' => array_values((array)($c['allow'] ?? []))];
 }
 function agents_update(callable $fn): array {
-    $r = update_json('agents.json', fn($d) => $fn(['key' => (string)($d['key'] ?? ''), 'agents' => (array)($d['agents'] ?? [])]));
+    $r = update_json('agents.json', fn($d) => $fn(['key' => (string)($d['key'] ?? ''), 'agents' => (array)($d['agents'] ?? []), 'allow' => array_values((array)($d['allow'] ?? []))]));
     @chmod(data_file('agents.json'), 0600);   // inneholder registreringsnøkkelen
     return $r;
 }
@@ -69,6 +69,46 @@ function agents_enroll_key(bool $rotate = false): string {
     $key = bin2hex(random_bytes(20));
     agents_update(function ($d) use ($key) { $d['key'] = $key; return $d; });
     return $key;
+}
+
+// ---------- Tillatte nett (redigeres i Admin → Agenter) ----------
+/** Er IP-en innenfor nettet? Støtter IPv4 og IPv6, med og uten prefiks. */
+function ip_in_cidr(string $ip, string $cidr): bool {
+    [$net, $bits] = array_pad(explode('/', $cidr, 2), 2, null);
+    $a = @inet_pton($ip); $b = @inet_pton((string)$net);
+    if ($a === false || $b === false || strlen($a) !== strlen($b)) return false;
+    $max = strlen($a) * 8;
+    $bits = $bits === null ? $max : (int)$bits;
+    if ($bits < 0 || $bits > $max) return false;
+    $bytes = intdiv($bits, 8); $rest = $bits % 8;
+    if (substr($a, 0, $bytes) !== substr($b, 0, $bytes)) return false;
+    if ($rest === 0) return true;
+    $mask = chr((0xFF << (8 - $rest)) & 0xFF);
+    return (($a[$bytes] & $mask) === ($b[$bytes] & $mask));
+}
+/** Rens en liste fra admin: «10.0.0.0/8, 192.168.1.5» → gyldige nett, eller unntak med hva som er feil */
+function agents_clean_allow(string $in): array {
+    $out = [];
+    foreach (preg_split('/[\s,;]+/', trim($in)) ?: [] as $x) {
+        if ($x === '') continue;
+        [$net, $bits] = array_pad(explode('/', $x, 2), 2, null);
+        $bin = @inet_pton($net);
+        $max = $bin === false ? 0 : strlen($bin) * 8;
+        if ($bin === false || ($bits !== null && (!ctype_digit($bits) || (int)$bits > $max))) throw new RuntimeException("Ugyldig nett: $x");
+        $out[] = $bits === null ? $net : $net . '/' . (int)$bits;
+    }
+    if (count($out) > 100) throw new RuntimeException('Maks 100 nett.');
+    return array_values(array_unique($out));
+}
+function agents_set_allow(array $list): void {
+    agents_update(function ($d) use ($list) { $d['allow'] = $list; return $d; });
+}
+/** Tom liste = alle som når agent.php (styres da bare av nginx/brannmur + token) */
+function agent_ip_allowed(string $ip): bool {
+    $allow = agents_conf()['allow'];
+    if (!$allow) return true;
+    foreach ($allow as $c) if (ip_in_cidr($ip, (string)$c)) return true;
+    return false;
 }
 
 function agent_clean_meta(array $m): array {

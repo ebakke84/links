@@ -21,7 +21,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') agent_out(405, 'error=bare PO
 $a = (string)($_GET['a'] ?? '');
 $raw = (string)file_get_contents('php://input', false, null, 0, AGENT_MAX_REPORT + 1);
 if (strlen($raw) > AGENT_MAX_REPORT) agent_out(413, 'error=rapporten er for stor');
-$ip = (string)($_SERVER['REMOTE_ADDR'] ?? '');
+$ip = (string)($_SERVER['REMOTE_ADDR'] ?? '');   // klientens ekte IP også bak proxy (nginx real_ip)
+if (!agent_ip_allowed($ip)) agent_out(403, "error=$ip er ikke blant tillatte nett for agenter (Admin → Agenter → Tillatte nett)");
 
 try {
     if ($a === 'enroll') {

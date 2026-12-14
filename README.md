@@ -166,7 +166,7 @@ Bak proxy hentes ekte klient-IP fra proxyen, og trafikk som går utenom proxyen,
 | `--import-links FIL` | Importer `links.json` fra den gamle portalen ved første installasjon |
 | `--no-oui` | Ikke last ned MAC-produsentlisten |
 | `--scanner` / `--no-scanner` | Installer / fjern sårbarhetsskanneren |
-| `--agent-allow LISTE` | Nett agentene kan rapportere fra (tom = som `--site-allow`) |
+| `--agent-allow LISTE` | Ekstra IP-begrensning i nginx for agent-endepunktet. Vanligvis styrer du dette i **Admin → Agenter → Tillatte nett** i stedet (se [Agenter](#agenter)) |
 | `--reconfigure` | Endre lagrede valg |
 | `--reset-passwords` | Sett nytt basic auth- og admin-passord |
 | `--uninstall [--purge]` | Fjern appen (`--purge`: også lenker/data, logger, systembruker) |
@@ -389,10 +389,28 @@ powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url https:/
 - Windows: `C:\ProgramData\LinkPortalAgent` (bare SYSTEM og administratorer har tilgang) og den planlagte oppgaven «Link Portal Agent» som SYSTEM hver time.
 - Avinstaller med `linkportal-agent --uninstall` eller `-Uninstall`, og slett maskinen i admin.
 
+### Tillatte nett
+
+Hvilke IP-adresser som kan registrere seg og sende rapporter, styres i **Admin → Agenter → Tillatte nett**:
+
+- **Tom liste:** alle maskiner som når `agent.php`, slipper til, men de må ha gyldig token.
+- **Med nett** (f.eks. `10.20.0.0/16`, `172.16.5.0/24`, `192.168.10.15`, også IPv6): bare disse slipper til. Andre får 403 med en melding om hvorfor.
+- Endringen gjelder med en gang, uten omstart og uten å røre nginx. Siden viser også hvilke registrerte agenter som havner utenfor listen.
+- Bak en proxy brukes klientens ekte IP. Det gjelder bare når proxyen er klarert i installasjonen (`--proxy`/`--trusted-proxies`).
+
+**Forholdet til nginx:** listen i admin sjekkes i PHP, etter nginx. Har du begrenset hele portalen med `--site-allow`, stopper nginx agentene fra andre nett før de når PHP. Da må de også slippes inn i nginx:
+
+```bash
+sudo ./install.sh --agent-allow 10.20.0.0/16,172.16.5.0/24   # nginx slipper disse nettene til agent.php
+sudo ./install.sh --agent-allow ""                           # tilbake til samme regel som resten av nettstedet
+```
+
+Bruker du bare basic auth (ingen `--site-allow`), trenger du ikke `--agent-allow`. Da styres alt fra admin.
+
 ### Sikkerhet
 
 - Registreringsnøkkelen brukes bare første gang. Hver maskin får sin egen token, som lagres som SHA-256 i portalen. Sletter du maskinen i admin, slutter tokenet å virke. Nøkkelen kan byttes uten at installerte agenter påvirkes.
-- `agent.php` ligger utenfor basic auth (agentene kan ikke logge inn der), men krever token og kan begrenses til egne nett med `--agent-allow`. Rapporten er maks 8 MB, og samme agent kan ikke rapportere oftere enn hvert 20. sekund.
+- `agent.php` ligger utenfor basic auth, fordi agentene ikke kan logge inn der. Den krever token, rapporten er maks 8 MB, og samme agent kan ikke rapportere oftere enn hvert 20. sekund.
 - Agenten sender aldri passord, hasher eller filinnhold. På Linux leser den `/etc/shadow` bare for å se om kontoer er låst eller mangler passord.
 - CVE-matchingen skjer på portalserveren mot `api.osv.dev`, så serveren må nå den. Svarene caches (12 t per pakkeversjon, 14 d per sårbarhet). Agenten selv snakker bare med portalen.
 - Bare sårbarheter som distroen har rettet, blir funn. Kjente CVE-er uten rettelse vises bare som et tall, ellers drukner det i støy.
@@ -429,6 +447,44 @@ Lagrede valg, passord, lenker og innstillinger beholdes. Er MAC-produsentlisten 
 
 - **Endre oppsett:** `sudo ./install.sh --reconfigure`
 - **Glemt passord:** `sudo ./install.sh --reset-passwords`
+
+### Teste en versjon som ikke er i `main` ennå
+
+Nye funksjoner kommer først i en egen gren (en pull request). Slik prøver du den før den er merget:
+
+```bash
+cd ~/links
+git fetch origin
+git checkout vuln-agents-fgt-history      # navnet på grenen står i pull requesten
+git pull                                  # hent siste endring i grenen
+sudo ./install.sh
+```
+
+Etter at pull requesten er merget, går du tilbake til `main`:
+
+```bash
+git checkout main && git pull
+sudo ./install.sh
+```
+
+Gå tilbake til forrige versjon hvis noe ikke virker:
+
+```bash
+git checkout main          # eller en bestemt versjon: git checkout <commit>
+sudo ./install.sh
+```
+
+Data i `/var/lib/linkportal` (lenker, innstillinger, oppsett, historikk) røres ikke av `git checkout` eller `install.sh`. Det er bare koden i `/var/www/linkportal` som byttes ut. Ny data som en nyere versjon har laget (f.eks. `agents.json` eller `fgt-hist/`), blir bare liggende ubrukt i en eldre versjon.
+
+### Oppgradere til versjonen med agenter og FortiGate-historikk
+
+Ingen manuelle steg. `sudo ./install.sh` gjør dette:
+
+- legger inn de nye filene (`agent.php`, `agents.php`, `vuln.php`, `bin/fgt-collect.php`, `agent/`)
+- legger til `agent.php` og agentskriptene i nginx-filen for portalen, utenfor basic auth. De andre nettstedene røres ikke.
+- oppretter og starter `linkportal-fgt.timer`, som logger FortiGate hvert minutt. Den gjør ingenting hvis du ikke har lagt inn noen FortiGate.
+
+Dette beholdes uendret: lenker, innstillinger, forsideoppsettet, FortiGate-enhetene, skanneresultater og DNS. Historikken i FortiGate-vinduet starter når timeren kommer i gang, og bygger seg opp over 7 dager. Agenter blir det først når du installerer dem på maskinene (Admin → Agenter).
 
 ## Data og backup
 

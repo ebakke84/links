@@ -114,8 +114,9 @@ Tilgang (portalen har portskanner og ping fra serveren – den skal ikke stå å
   --no-basic-auth          Ingen basic auth foran siden (krever --site-allow)
   --basic-auth-user NAVN   Brukernavn for basic auth (standard: admin)
   --admin-allow LISTE      Begrens admin.php i tillegg til IP-nett
-  --agent-allow LISTE      Nett som agentene (Linux/Windows) kan rapportere fra. Agent-endepunktet
-                           bruker egne tokens og ligger utenfor basic auth. Tom = som --site-allow
+  --agent-allow LISTE      Slipp agentnett gjennom nginx til agent.php (trengs bare med --site-allow).
+                           Hvilke nett som godtas, styres ellers i Admin → Agenter → Tillatte nett.
+                           Tom = samme regel som resten av nettstedet
   --site-open              Tillat siden uten basic auth og IP-begrensning (frarådes)
   --insecure-http          Tillat HTTP uten SSL og uten proxy (kun for test)
 
