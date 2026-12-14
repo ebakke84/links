@@ -31,10 +31,22 @@ function scan_config(): array {
     return [
         'targets'  => array_values(array_filter($c['targets'] ?? [], 'is_array')),
         'schedule' => array_merge(['mode' => 'daily', 'hour' => 2, 'weekday' => 7, 'set_at' => time()], (array)($c['schedule'] ?? [])),
-        'options'  => array_merge(['rate' => 300, 'top_ports' => 1000, 'default_login' => false], (array)($c['options'] ?? [])),
+        'options'  => array_merge(['rate' => 300, 'top_ports' => 1000, 'default_login' => false, 'scope' => 'known'], (array)($c['options'] ?? [])),
     ];
 }
 function scan_save_config(array $c): void { write_json('scan.json', $c); }
+/** Stopp en skanning som kjører: runneren ser etter denne filen og avslutter nmap/Nuclei */
+function scan_stop(): void {
+    $f = data_file('scan-stop.trigger');
+    file_put_contents($f, (string)time());
+    @chmod($f, 0640);
+}
+const SCAN_SCOPES = [
+    'known' => ['Kjente sårbarheter (anbefalt)', 'CVE-er, CISA KEV, sårbarheter, eksponerte filer og feilkonfigurasjon. Typisk 5–20 min.'],
+    'smart' => ['Smart (raskest)', 'Finner teknologien på hver webport og kjører bare maler for den (Nuclei -as). Ofte under 5 min, men sjekker færre ting.'],
+    'all'   => ['Alt (grundig)', 'Alle maler fra lav alvorlighet og opp. Kan ta flere timer på mange porter.'],
+];
+
 function scan_trigger(): void { @file_put_contents(data_file('scan-now.trigger'), date('c') . "\n"); }
 
 /** IPv4 CIDR → [start, slutt] som heltall */

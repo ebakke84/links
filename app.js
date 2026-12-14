@@ -59,9 +59,15 @@ function toast(msg, type = 'ok', ms = 2600) {
         document.getElementById('scan-dot').className = 'dot wn pulse';
         document.getElementById('scan-phase').textContent = s.pending ? 'Venter på at skanningen starter …' : (s.phase || 'Skanner');
         const el = Math.max(0, s.now - s.started);
+        const dur = (x) => (x >= 3600 ? `${Math.floor(x / 3600)} t ${Math.floor((x % 3600) / 60)} min` : `${Math.floor(x / 60)} min ${x % 60} s`);
+        // Grovt anslag på gjenstående tid når vi har litt fremdrift å regne på
+        const eta = s.pct >= 8 && s.pct < 100 ? Math.round((el * (100 - s.pct)) / s.pct) : null;
+        const stale = s.updated && s.now - s.updated > 120 ? ' · ingen fremdrift på ' + dur(s.now - s.updated) : '';
         document.getElementById('scan-sub').textContent = s.pending ? 'Starter innen noen sekunder'
-          : `Startet ${s.started_txt} · ${Math.floor(el / 60)} min ${el % 60} s` + (s.targets > 1 ? ` · mål ${s.target} av ${s.targets}` : '') + ` · ${s.pct} %`;
-        document.getElementById('scan-btn').disabled = true;
+          : `Startet ${s.started_txt} · ${dur(el)}` + (s.targets > 1 ? ` · mål ${s.target} av ${s.targets}` : '') + ` · ${s.pct} %`
+            + (eta != null ? ` · ca. ${dur(eta)} igjen` : '') + (s.detail ? ` · ${s.detail}` : '') + stale;
+        document.getElementById('scan-btn').hidden = true;
+        const stop = document.getElementById('scan-stop'); if (stop) stop.hidden = s.pending;
         if (prog) prog.hidden = s.pending;
         setBar(s.pct);
       } else if (active || seenRun) {

@@ -48,6 +48,23 @@ function status(array $s, bool $throttle = false): void {
 function progress(float $phaseFrom, float $phaseTo, float $pct): void {
     status(['pct' => (int)round($phaseFrom + ($phaseTo - $phaseFrom) * max(0, min(100, $pct)) / 100)], true);
 }
+/** Har admin trykket «Stopp» etter at denne skanningen startet? (sjekkes maks én gang i sekundet) */
+function stop_requested(): bool {
+    static $last = 0.0, $res = false;
+    if ($res || microtime(true) - $last < 1) return $res;
+    $last = microtime(true);
+    $f = data_file('scan-stop.trigger');
+    clearstatcache(true, $f);
+    return $res = is_file($f) && filemtime($f) >= (int)($GLOBALS['started'] ?? PHP_INT_MAX);
+}
+/** Avslutt pent etter «Stopp»: forrige resultat beholdes */
+function finish_stopped(): never {
+    global $started;
+    logln('Stoppet av admin');
+    status(['state' => 'idle', 'phase' => '', 'pct' => 0, 'finished' => time(), 'detail' => '',
+            'message' => 'Skanningen ble stoppet etter ' . scan_fmt_dur(time() - $started) . ' – viser resultatene fra forrige fullførte skanning.']);
+    exit(0);
+}
 /** Kjør kommando uten skall; returnerer [exit-kode, stdout+stderr]. $onOut får hver ny bit av utdataene. */
 function run(array $cmd, int $timeout = 0, ?callable $onOut = null): array {
     $p = proc_open($cmd, [1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes);
@@ -60,6 +77,7 @@ function run(array $cmd, int $timeout = 0, ?callable $onOut = null): array {
         $st = proc_get_status($p);
         if (!$st['running']) { $out .= (string)stream_get_contents($pipes[1]); break; }
         if ($timeout && time() - $start > $timeout) { proc_terminate($p); $out .= "\n[avbrutt etter {$timeout} s]"; break; }
+        if (stop_requested()) { proc_terminate($p); usleep(300000); proc_terminate($p, 9); proc_close($p); finish_stopped(); }
         usleep(200000);
     }
     fclose($pipes[1]);
@@ -80,8 +98,9 @@ if (!$force && !$manual && !$due) exit(0);
 
 $targets = array_values(array_filter($scfg['targets'], fn($t) => !empty($t['enabled'])));
 $started = time();
+$GLOBALS['started'] = $started;
 file_put_contents("$dir/scan.log", '');
-status(['state' => 'running', 'phase' => 'Starter', 'started' => $started, 'reason' => $manual || $force ? 'manuell' : 'tidsplan',
+status(['state' => 'running', 'phase' => 'Starter', 'pct' => 0, 'detail' => '', 'started' => $started, 'reason' => $manual || $force ? 'manuell' : 'tidsplan',
         'target' => 0, 'targets' => count($targets), 'finished' => $prevSt['finished'] ?? null, 'message' => '']);
 logln('Start (' . ($manual || $force ? 'manuell' : 'tidsplan') . '), ' . count($targets) . ' mål');
 
@@ -165,8 +184,12 @@ if ($nPorts && $tplCount === 0) {
     $errors[] = 'Nuclei ble ikke kjørt: ' . $tplErr;
 } elseif ($nPorts) {
     status(['phase' => "Ser etter sårbarheter på $nPorts åpne porter", 'target' => count($targets), 'pct' => 60]);
-    $nucProg = function (string $chunk) {   // -stats -sj skriver JSON-linjer med «percent»
+    $nucProg = function (string $chunk) {   // -stats -sj skriver JSON-linjer med «percent», «requests» og «total»
         if (preg_match_all('/"percent"\s*:\s*"?(\d+)/', $chunk, $mm)) progress(60, 99, (float)end($mm[1]));
+        if (preg_match_all('/"requests"\s*:\s*"?(\d+)"?\s*,.*?"total"\s*:\s*"?(\d+)/', $chunk, $mm) || preg_match_all('/"total"\s*:\s*"?(\d+)"?.*?"requests"\s*:\s*"?(\d+)/', $chunk, $mm2)) {
+            if (!empty($mm[1])) { $req = (int)end($mm[1]); $tot = (int)end($mm[2]); } else { $tot = (int)end($mm2[1]); $req = (int)end($mm2[2]); }
+            if ($tot > 0) status(['detail' => number_format($req, 0, ',', ' ') . ' av ' . number_format($tot, 0, ',', ' ') . ' forespørsler'], true);
+        }
     };
     $list = "$dir/nuclei-targets.txt"; $outF = "$dir/nuclei-out.jsonl";
     $lines = [];
@@ -174,11 +197,20 @@ if ($nPorts && $tplCount === 0) {
     file_put_contents($list, implode("\n", $lines) . "\n");
     @unlink($outF);
     $etags = 'dos,fuzz,intrusive,bruteforce' . (!empty($opt['default_login']) ? '' : ',default-login');
+    // Omfang: «known» = kjente sårbarheter (standard), «smart» = bare maler for teknologien som finnes, «all» = alt
+    $scope = $opt['scope'] ?? 'known';
+    $scopeArgs = match ($scope) {
+        'smart' => ['-as'],
+        'all'   => [],
+        default => ['-tags', 'cve,kev,vuln,exposure,misconfig' . (!empty($opt['default_login']) ? ',default-login' : '')],
+    };
+    $conc = $scope === 'all' ? '15' : '25';
+    logln("Nuclei-omfang: $scope");
     [$rc, $o] = run([$nuclei, '-t', $tplDir, '-l', $list, '-jsonl', '-o', $outF, '-silent', '-nc', '-duc',
         '-ni',                                   // ingen interactsh: ingenting sendes til eksterne OAST-tjenester
         '-severity', implode(',', SCAN_SEVERITIES), '-etags', $etags,
-        '-rl', (string)min(150, $rate), '-c', '15', '-bs', '15', '-timeout', '5', '-retries', '1', '-mhe', '5',
-        '-stats', '-sj', '-si', '5'], 14400, $nucProg);
+        '-rl', (string)min(300, $rate), '-c', $conc, '-bs', $conc, '-timeout', '5', '-retries', '1', '-mhe', '5',
+        '-stats', '-sj', '-si', '5', ...$scopeArgs], 14400, $nucProg);
     if ($rc !== 0) { $errors[] = "Nuclei feilet (exit $rc): " . why($o) . ($tplErr ? " – $tplErr" : ''); logln("nuclei exit $rc: " . trim(substr($o, -1500))); }
     elseif ($tplErr) $errors[] = ucfirst($tplErr) . ' (skannet med malene som lå der fra før)';
     foreach (is_file($outF) ? file($outF, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : [] as $line) {
@@ -245,6 +277,6 @@ $runs = glob("$dir/runs/*.json") ?: [];
 sort($runs);
 foreach (array_slice($runs, 0, max(0, count($runs) - SCAN_KEEP_RUNS)) as $f) @unlink($f);
 
-status(['state' => 'idle', 'phase' => '', 'pct' => 100, 'finished' => $finished, 'message' => $errors ? implode('; ', $errors) : '']);
+status(['state' => 'idle', 'phase' => '', 'pct' => 100, 'detail' => '', 'finished' => $finished, 'message' => $errors ? implode('; ', $errors) : '']);
 logln("Ferdig på " . scan_fmt_dur($finished - $started) . ': ' . count($findings) . ' funn (' .
       implode(', ', array_map(fn($s) => "$s {$counts[$s]}", SCAN_SEVERITIES)) . ')');

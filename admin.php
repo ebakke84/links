@@ -40,7 +40,8 @@ if (isset($_GET['json'])) {
         $pending = is_file($trg) && filemtime($trg) > (int)($st['started'] ?? 0) && ($st['state'] ?? '') !== 'running';
         echo json_encode(['state' => $st['state'] ?? 'idle', 'pending' => $pending, 'phase' => (string)($st['phase'] ?? ''), 'pct' => (int)($st['pct'] ?? 0),
             'target' => (int)($st['target'] ?? 0), 'targets' => (int)($st['targets'] ?? 0), 'started' => (int)($st['started'] ?? 0),
-            'finished' => (int)($st['finished'] ?? 0), 'message' => (string)($st['message'] ?? ''), 'now' => time(),
+            'finished' => (int)($st['finished'] ?? 0), 'message' => (string)($st['message'] ?? ''), 'now' => time(), 'detail' => (string)($st['detail'] ?? ''),
+            'updated' => (int)($st['updated'] ?? 0),
             'started_txt' => scan_fmt_time($st['started'] ?? null)]);
         exit;
     }
@@ -282,7 +283,8 @@ if ($a !== '') {
                                   'weekday' => max(1, min(7, (int)($_POST['weekday'] ?? 7))), 'set_at' => time()];
                 $c['options'] = ['rate' => max(50, min(2000, (int)($_POST['rate'] ?? 300))),
                                  'top_ports' => (int)($_POST['top_ports'] ?? 1000) === 100 ? 100 : 1000,
-                                 'default_login' => isset($_POST['default_login'])];
+                                 'default_login' => isset($_POST['default_login']),
+                                 'scope' => isset(SCAN_SCOPES[$_POST['scope'] ?? '']) ? $_POST['scope'] : 'known'];
                 scan_save_config($c);
                 flash('Tidsplan og valg er lagret.');
                 break;
@@ -331,6 +333,11 @@ if ($a !== '') {
             case 'device_name':
                 set_device_name((string)($_POST['ip'] ?? ''), (string)($_POST['name'] ?? ''));
                 flash('Navnet er lagret.');
+                break;
+
+            case 'scan_stop':
+                scan_stop();
+                flash('Skanningen stoppes – resultatene fra forrige fullførte skanning beholdes.');
                 break;
 
             case 'scan_now':
@@ -765,7 +772,9 @@ end</pre>
     </div>
   </div>
   <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="scan_now"><input type="hidden" name="p" value="scan">
-    <button class="btn primary" id="scan-btn" <?= $running || $pending ? 'disabled' : '' ?>><svg class="i"><use href="#i-go"/></svg> Skann nå</button></form>
+    <button class="btn primary" id="scan-btn" <?= $running || $pending ? 'hidden' : '' ?>><svg class="i"><use href="#i-go"/></svg> Skann nå</button></form>
+  <form method="post" class="inline" id="scan-stop" <?= $running ? '' : 'hidden' ?> data-confirm="Stoppe skanningen? Resultatene fra forrige fullførte skanning beholdes."><?= csrf_field() ?><input type="hidden" name="a" value="scan_stop"><input type="hidden" name="p" value="scan">
+    <button class="btn danger">■ Stopp</button></form>
   <div class="scan-prog" <?= $running ? '' : 'hidden' ?>><span id="scan-bar" data-pct="<?= (int)($st['pct'] ?? 0) ?>"></span></div>
 </div>
 <?php if (!empty($st['message']) && !$running): ?><div class="flash warn">Siste kjøring: <?= h($st['message']) ?></div><?php endif; ?>
@@ -887,6 +896,7 @@ end</pre>
       <option value="1000" <?= (int)$scfg['options']['top_ports'] === 1000 ? 'selected' : '' ?>>1000 vanligste</option>
       <option value="100" <?= (int)$scfg['options']['top_ports'] === 100 ? 'selected' : '' ?>>100 vanligste (raskt)</option></select></label>
     <label>Maks pakker per sekund<input type="number" name="rate" min="50" max="2000" value="<?= (int)$scfg['options']['rate'] ?>"></label>
+    <label class="wide">Omfang for Nuclei<select name="scope"><?php foreach (SCAN_SCOPES as $k => [$lbl, $desc]): ?><option value="<?= $k ?>" <?= ($scfg['options']['scope'] ?? 'known') === $k ? 'selected' : '' ?>><?= h($lbl) ?> – <?= h($desc) ?></option><?php endforeach; ?></select></label>
     <label class="check wide"><input type="checkbox" name="default_login" <?= !empty($scfg['options']['default_login']) ? 'checked' : '' ?>> Test standardpassord <span class="muted">(prøver innlogging – kan låse kontoer)</span></label>
     <div class="wide"><button class="btn primary">Lagre</button></div>
   </form>
