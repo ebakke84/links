@@ -89,12 +89,23 @@ $top  = in_array((int)$opt['top_ports'], [100, 1000], true) ? (int)$opt['top_por
 
 // ---------- 1. Oppdater Nuclei-malene ----------
 status(['phase' => 'Oppdaterer sårbarhetsmaler']);
-[$rc, $o] = run([$nuclei, '-update-templates', '-duc', '-silent', '-nc'], 600);
-logln("nuclei -update-templates: exit $rc " . trim(substr($o, -600)));
+// Fast mappe for malene (ikke avhengig av HOME/standardstier), oppdateres før hver skanning.
+// NB: ikke -duc her – den slår av selve mal-oppdateringen i nyere Nuclei.
+$tplDir = "$dir/nuclei-templates";
+[$rc, $o] = run([$nuclei, '-update-templates', '-update-template-dir', $tplDir, '-nc'], 900);
+logln("nuclei -update-templates: exit $rc " . trim(substr($o, -800)));
+$tplCount = 0;
+if (is_dir($tplDir)) {
+    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($tplDir, FilesystemIterator::SKIP_DOTS));
+    foreach ($it as $f) if (str_ends_with($f->getFilename(), '.yaml') && ++$tplCount >= 50) break;
+}
 $tplErr = $rc !== 0 ? 'oppdatering av maler feilet: ' . why($o) : '';
+if ($tplCount === 0) $tplErr = "fant ingen maler i $tplDir etter oppdatering" . ($rc !== 0 || $o !== '' ? ': ' . why($o) : '') . ' – sjekk at serveren når github.com';
+logln("maler i $tplDir: " . ($tplCount >= 50 ? '50+' : $tplCount));
 [, $o] = run([$nuclei, '-version', '-duc', '-nc'], 60);
 $nucleiVer = preg_match('/Nuclei Engine Version:\s*(v[\d.]+)/i', $o, $m) ? $m[1] : '';
-$tplVer    = preg_match('/Templates Version:\s*(v[\d.]+)/i', $o, $m) ? $m[1] : '';
+if ($tplCount && is_file("$tplDir/.version")) $tplVerFile = trim((string)file_get_contents("$tplDir/.version"));
+$tplVer    = preg_match('/Templates Version:\s*(v[\d.]+)/i', $o, $m) ? $m[1] : ($tplVerFile ?? '');
 
 // ---------- 2. nmap: verter, åpne porter og versjoner ----------
 $hosts = []; $errors = [];
@@ -137,7 +148,9 @@ logln(count($hosts) . " verter, $nPorts åpne porter");
 
 // ---------- 3. Nuclei mot det som er funnet ----------
 $findings = [];
-if ($nPorts) {
+if ($nPorts && $tplCount === 0) {
+    $errors[] = 'Nuclei ble ikke kjørt: ' . $tplErr;
+} elseif ($nPorts) {
     status(['phase' => "Ser etter sårbarheter på $nPorts åpne porter", 'target' => count($targets)]);
     $list = "$dir/nuclei-targets.txt"; $outF = "$dir/nuclei-out.jsonl";
     $lines = [];
@@ -145,7 +158,7 @@ if ($nPorts) {
     file_put_contents($list, implode("\n", $lines) . "\n");
     @unlink($outF);
     $etags = 'dos,fuzz,intrusive,bruteforce' . (!empty($opt['default_login']) ? '' : ',default-login');
-    [$rc, $o] = run([$nuclei, '-l', $list, '-jsonl', '-o', $outF, '-silent', '-nc', '-duc',
+    [$rc, $o] = run([$nuclei, '-t', $tplDir, '-l', $list, '-jsonl', '-o', $outF, '-silent', '-nc', '-duc',
         '-ni',                                   // ingen interactsh: ingenting sendes til eksterne OAST-tjenester
         '-severity', implode(',', SCAN_SEVERITIES), '-etags', $etags,
         '-rl', (string)min(150, $rate), '-c', '15', '-bs', '15', '-timeout', '5', '-retries', '1', '-mhe', '5'], 14400);

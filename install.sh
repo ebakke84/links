@@ -1715,7 +1715,18 @@ UNIT
         | write_file "$SCAN_APP_CONF" "$APP_USER:$APP_USER" 640
     systemctl daemon-reload
     systemctl enable --quiet --now linkportal-scan.timer linkportal-scan-now.path
-    ok "tjenester aktivert – velg nett og tidsplan i Admin → Sårbarheter"
+    ok "tjenester aktivert – velg nett og tidsplan i Admin → Nettverksskann"
+    # Last ned malene allerede nå, så feil (f.eks. ingen tilgang til github.com) synes ved installasjon
+    local tpl=$SCAN_DIR/nuclei-templates
+    if ! find "$tpl" -name '*.yaml' -print -quit 2>/dev/null | grep -q .; then
+        info "laster ned Nuclei-maler (første gang, 1–3 min) …"
+        if timeout 900 runuser -u "$SCAN_USER" -- env HOME="$SCAN_DIR" "$SCAN_NUCLEI" -update-templates -update-template-dir "$tpl" -nc >/dev/null 2>&1 \
+           && find "$tpl" -name '*.yaml' -print -quit | grep -q .; then
+            ok "Nuclei-maler lastet ned til $tpl ($(find "$tpl" -name '*.yaml' | wc -l) maler)"
+        else
+            warn "fikk ikke lastet ned Nuclei-maler – sjekk at serveren når github.com (prøves igjen ved hver skanning)"
+        fi
+    fi
 }
 
 remove_scanner() {
