@@ -224,6 +224,13 @@ function fgt_status(array $d): array {
                 if ($in !== null || $out !== null) { $haveRate = true; $totIn += (int)$in; $totOut += (int)$out; }
                 $ifs[] = ['name' => $n, 'alias' => $i['alias'], 'up' => $i['up'], 'speed' => $i['speed'], 'in' => $in, 'out' => $out];
             }
+            // Alle grensesnitt med rate – til detaljvinduet og historikken (ikke sendt til forsiden hvert 10. s)
+            $all = [];
+            foreach ($m['ifs'] as $n => $i) {
+                $ok = isset($prevIfs[$n]) && $dt < 300;
+                $all[] = ['name' => (string)$n, 'alias' => $i['alias'], 'up' => $i['up'], 'speed' => $i['speed'],
+                          'in' => $ok ? fgt_rate($i['in'], $prevIfs[$n]['in'], $dt) : null, 'out' => $ok ? fgt_rate($i['out'], $prevIfs[$n]['out'], $dt) : null];
+            }
             $hist = $c['hist'] ?? [];
             if ($haveRate) { $hist[] = [(int)$now, $totIn, $totOut]; $hist = array_slice($hist, -FGT_HISTORY); }
             $vpnUp = count(array_filter($m['vpn'])); $vpnDown = array_keys(array_filter($m['vpn'], fn($u) => !$u));
@@ -235,7 +242,8 @@ function fgt_status(array $d): array {
                 'vpn_up' => $vpnUp, 'vpn_total' => count($m['vpn']), 'vpn_down' => $vpnDown,
                 'ifs' => $ifs, 'hist' => $hist,
             ]);
-            $c = ['ts' => $now, 'raw_ts' => $now, 'raw' => ['ifs' => array_map(fn($i) => ['in' => $i['in'], 'out' => $i['out']], $m['ifs'])], 'hist' => $hist, 'view' => $view];
+            $c = ['ts' => $now, 'raw_ts' => $now, 'raw' => ['ifs' => array_map(fn($i) => ['in' => $i['in'], 'out' => $i['out']], $m['ifs'])], 'hist' => $hist, 'view' => $view,
+                  'detail' => ['ifs' => $all, 'vpn' => $m['vpn'], 'mem_mb' => $m['mem_mb']]];
         } catch (Throwable $e) {
             $view['error'] = $e->getMessage();
             $c['ts'] = $now; $c['view'] = $view;            // feil caches også, så en død enhet ikke bremser hver forespørsel
@@ -245,6 +253,155 @@ function fgt_status(array $d): array {
         return $view;
     } finally {
         if ($lock) { flock($lock, LOCK_UN); fclose($lock); }
+    }
+}
+
+/** Siste fulle måling (alle grensesnitt og tunneler) fra cachen */
+function fgt_detail_cached(array $d): array {
+    $file = data_file('fgt-cache-' . preg_replace('/[^a-z0-9]/', '', $d['id']) . '.json');
+    $c = is_file($file) ? (json_decode((string)file_get_contents($file), true) ?: []) : [];
+    return (array)($c['detail'] ?? []);
+}
+
+// =====================================================================
+//  Historikk (7 dager, ett punkt i minuttet) og hendelser
+//  Skrives av bin/fgt-collect.php (systemd-timer), leses av detaljvinduet.
+// =====================================================================
+const FGT_HIST_DAYS = 7;
+function fgt_hist_dir(string $id): string {
+    $dir = data_file('fgt-hist/' . preg_replace('/[^a-z0-9]/', '', $id));
+    if (!is_dir($dir)) @mkdir($dir, 0750, true);
+    return $dir;
+}
+
+/** Les historikk for et tidsrom og slå sammen til maks $points punkter (snitt per bøtte) */
+function fgt_history(string $id, int $seconds, int $points = 360): array {
+    $dir = fgt_hist_dir($id);
+    $now = time(); $from = $now - $seconds;
+    $rows = [];
+    for ($day = strtotime('today', $from); $day <= $now; $day += 86400) {
+        $f = $dir . '/' . date('Ymd', $day) . '.jsonl';
+        if (!is_file($f)) continue;
+        foreach (file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {
+            $r = json_decode($line, true);
+            if (is_array($r) && ($r['t'] ?? 0) >= $from) $rows[] = $r;
+        }
+    }
+    $step = max(60, (int)ceil($seconds / $points / 60) * 60);
+    $keys = ['cpu', 'mem', 'ses', 'sr', 'in', 'out', 'vu', 'vt'];
+    $b = [];
+    foreach ($rows as $r) {
+        $k = intdiv((int)$r['t'], $step) * $step;
+        $x = &$b[$k];
+        $x['n'] = ($x['n'] ?? 0) + 1;
+        $x['ok'] = min($x['ok'] ?? 1, (int)($r['ok'] ?? 0));
+        foreach ($keys as $kk) if (isset($r[$kk]) && $r[$kk] !== null) { $x[$kk][0] = ($x[$kk][0] ?? 0) + $r[$kk]; $x[$kk][1] = ($x[$kk][1] ?? 0) + 1; }
+        foreach ((array)($r['if'] ?? []) as $n => $io) {
+            if ($io[0] !== null) { $x['if'][$n][0] = ($x['if'][$n][0] ?? 0) + $io[0]; $x['if'][$n][2] = ($x['if'][$n][2] ?? 0) + 1; }
+            if ($io[1] !== null) { $x['if'][$n][1] = ($x['if'][$n][1] ?? 0) + $io[1]; }
+        }
+        unset($x);
+    }
+    ksort($b);
+    // Fyll hull med null, så grafene viser brudd når enheten ikke svarte eller innsamleren sto
+    $out = ['t' => [], 'ok' => []] + array_fill_keys($keys, []);
+    $ifs = [];
+    foreach ($b as $x) foreach (array_keys($x['if'] ?? []) as $n) $ifs[$n] = true;
+    $ifOut = array_fill_keys(array_keys($ifs), ['in' => [], 'out' => []]);
+    $start = intdiv($from, $step) * $step + $step;
+    for ($t = $start; $t <= $now; $t += $step) {
+        $x = $b[$t] ?? null;
+        $out['t'][] = $t;
+        $out['ok'][] = $x ? $x['ok'] : null;
+        foreach ($keys as $kk) $out[$kk][] = isset($x[$kk]) ? round($x[$kk][0] / $x[$kk][1], $kk === 'cpu' || $kk === 'mem' ? 1 : 0) : null;
+        foreach ($ifOut as $n => $_) {
+            $io = $x['if'][$n] ?? null;
+            $ifOut[$n]['in'][] = $io && ($io[2] ?? 0) ? (int)round($io[0] / $io[2]) : null;
+            $ifOut[$n]['out'][] = $io && ($io[2] ?? 0) ? (int)round(($io[1] ?? 0) / $io[2]) : null;
+        }
+    }
+    return ['step' => $step, 'series' => $out, 'ifs' => $ifOut, 'samples' => count($rows)];
+}
+
+function fgt_events(string $id, int $since, int $max = 300): array {
+    $f = fgt_hist_dir($id) . '/events.jsonl';
+    if (!is_file($f)) return [];
+    $out = [];
+    foreach (array_reverse(file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: []) as $line) {
+        $e = json_decode($line, true);
+        if (!is_array($e) || ($e['t'] ?? 0) < $since) break;
+        $out[] = $e;
+        if (count($out) >= $max) break;
+    }
+    return $out;
+}
+
+/** Én måling: lagre punkt, sammenlign med forrige tilstand og logg hendelser */
+function fgt_collect(array $d): array {
+    $v = fgt_status($d);
+    $det = fgt_detail_cached($d);
+    $dir = fgt_hist_dir($d['id']);
+    $now = time();
+    $row = ['t' => $now, 'ok' => $v['ok'] ? 1 : 0];
+    if ($v['ok']) {
+        $in = 0; $out = 0; $have = false;
+        foreach ($v['ifs'] as $i) if ($i['in'] !== null) { $have = true; $in += $i['in']; $out += (int)$i['out']; }
+        $row += ['cpu' => $v['cpu'], 'mem' => $v['mem'], 'disk' => $v['disk'], 'ses' => $v['sessions'], 'sr' => $v['ses_rate'],
+                 'in' => $have ? $in : null, 'out' => $have ? $out : null, 'vu' => $v['vpn_up'], 'vt' => $v['vpn_total']];
+        $ifs = [];
+        $ranked = $det['ifs'] ?? [];
+        usort($ranked, fn($a, $b) => ((int)$b['in'] + (int)$b['out']) <=> ((int)$a['in'] + (int)$a['out']));
+        $picked = array_column($v['ifs'], 'name');
+        foreach ($ranked as $i) {
+            if ($i['in'] === null) continue;
+            if (count($ifs) >= 16 && !in_array($i['name'], $picked, true)) continue;
+            $ifs[$i['name']] = [$i['in'], $i['out']];
+        }
+        if ($ifs) $row['if'] = $ifs;
+    }
+    file_put_contents($dir . '/' . date('Ymd', $now) . '.jsonl', json_encode($row) . "\n", FILE_APPEND | LOCK_EX);
+
+    // --- Hendelser ---
+    $sf = $dir . '/state.json';
+    $old = is_file($sf) ? (json_decode((string)file_get_contents($sf), true) ?: []) : [];
+    $new = ['ok' => $v['ok']];
+    $ev = [];
+    $log = function (string $level, string $text) use (&$ev, $now) { $ev[] = ['t' => $now, 'l' => $level, 'm' => $text]; };
+    if ($old && ($old['ok'] ?? null) !== $v['ok']) $log($v['ok'] ? 'ok' : 'dn', $v['ok'] ? 'Svarer på SNMP igjen' : 'Svarer ikke på SNMP: ' . ($v['error'] ?? ''));
+    if ($v['ok']) {
+        $new += ['vpn' => $det['vpn'] ?? [], 'ifs' => array_column($det['ifs'] ?? [], 'up', 'name'), 'uptime' => $v['uptime'], 'version' => $v['version'],
+                 'ha_sync' => $v['ha_mode'] > 1 ? count(array_filter($v['ha'], fn($m) => $m['sync'])) : null, 'ha_n' => count($v['ha']),
+                 'cpu_high' => ($old['cpu_high'] ?? false) ? (int)$v['cpu'] >= 80 : (int)$v['cpu'] >= 90];
+        if (isset($old['vpn'])) {
+            foreach ($new['vpn'] as $n => $up) if (isset($old['vpn'][$n]) && $old['vpn'][$n] !== $up) $log($up ? 'ok' : 'dn', "VPN «{$n}» " . ($up ? 'er oppe' : 'gikk ned'));
+            foreach (array_diff_key($old['vpn'], $new['vpn']) as $n => $_) $log('info', "VPN «{$n}» er fjernet");
+            foreach (array_diff_key($new['vpn'], $old['vpn']) as $n => $up) $log('info', "Ny VPN-tunnel «{$n}»");
+        }
+        if (isset($old['ifs'])) foreach ($new['ifs'] as $n => $up) if (isset($old['ifs'][$n]) && $old['ifs'][$n] !== $up) $log($up ? 'ok' : 'wn', "Grensesnitt {$n} " . ($up ? 'er oppe' : 'gikk ned'));
+        if (isset($old['uptime']) && $v['uptime'] + 120 < $old['uptime']) $log('wn', 'Enheten har startet på nytt');
+        if (!empty($old['version']) && $old['version'] !== $v['version']) $log('info', 'Ny FortiOS-versjon: ' . $v['version']);
+        if (isset($old['ha_sync']) && $new['ha_sync'] !== null && $new['ha_sync'] < $new['ha_n'] && ($old['ha_sync'] ?? 0) >= ($old['ha_n'] ?? 0)) $log('dn', 'HA er ikke synkronisert');
+        if (isset($old['ha_sync']) && $new['ha_sync'] !== null && $new['ha_sync'] >= $new['ha_n'] && ($old['ha_sync'] ?? 0) < ($old['ha_n'] ?? 0)) $log('ok', 'HA er synkronisert igjen');
+        if (isset($old['ha_n']) && $old['ha_n'] !== $new['ha_n']) $log('wn', "Antall HA-medlemmer endret: {$old['ha_n']} → {$new['ha_n']}");
+        if (isset($old['cpu_high']) && $old['cpu_high'] !== $new['cpu_high']) $log($new['cpu_high'] ? 'wn' : 'ok', $new['cpu_high'] ? "Høy CPU: {$v['cpu']} %" : "CPU normal igjen: {$v['cpu']} %");
+    } else {
+        $new = array_merge($old, ['ok' => false]);
+    }
+    if (!$old) $log('info', 'Historikk startet');
+    if ($ev) file_put_contents($dir . '/events.jsonl', implode("\n", array_map('json_encode', $ev)) . "\n", FILE_APPEND | LOCK_EX);
+    file_put_contents($sf, json_encode($new));
+    return $ev;
+}
+
+/** Slett historikk eldre enn 7 dager */
+function fgt_prune(string $id): void {
+    $dir = fgt_hist_dir($id);
+    $limit = date('Ymd', strtotime('-' . FGT_HIST_DAYS . ' days'));
+    foreach (glob($dir . '/2*.jsonl') ?: [] as $f) if (basename($f, '.jsonl') < $limit) @unlink($f);
+    $ef = $dir . '/events.jsonl';
+    if (is_file($ef) && filesize($ef) > 400000) {
+        $keep = array_filter(file($ef, FILE_IGNORE_NEW_LINES) ?: [], fn($l) => (json_decode($l, true)['t'] ?? 0) > time() - FGT_HIST_DAYS * 86400);
+        file_put_contents($ef, implode("\n", array_slice($keep, -3000)) . "\n", LOCK_EX);
     }
 }
 

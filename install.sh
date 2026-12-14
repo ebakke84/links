@@ -33,7 +33,7 @@ readonly OUI=$DATA_DIR/oui.csv
 readonly OUI_URL=https://standards-oui.ieee.org/oui/oui.csv
 SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly SRC_DIR
-readonly APP_FILES=(index.php api.php admin.php lib.php dns.php fortigate.php scanner.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE bin/set-password.php bin/scan.php)
+readonly APP_FILES=(index.php api.php admin.php lib.php dns.php fortigate.php scanner.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE bin/set-password.php bin/scan.php bin/fgt-collect.php agent.php agents.php vuln.php agent/linkportal-agent.sh agent/linkportal-agent.ps1)
 # Navn vi bruker i nginx sin felles http-kontekst – må ikke finnes fra før
 readonly NGINX_NAMES='linkportal_(post_key|post|admin|api|ssl|noquery|from_proxy|https)'
 
@@ -50,6 +50,7 @@ TRUSTED_PROXIES=""     # for PROXY=other
 ORIGIN_LOCK=yes        # bak proxy: avvis trafikk som ikke kommer fra proxyen
 SITE_ALLOW=""
 ADMIN_ALLOW=""
+AGENT_ALLOW=""          # nett agentene kan rapportere fra (tom = som resten av nettstedet)
 BASIC_AUTH=yes         # basic auth foran HELE siden (portalen har ingen egen innlogging)
 BASIC_USER=admin
 SITE_OPEN=no           # tillat siden uten basic auth og uten IP-begrensning (frarådes)
@@ -113,6 +114,8 @@ Tilgang (portalen har portskanner og ping fra serveren – den skal ikke stå å
   --no-basic-auth          Ingen basic auth foran siden (krever --site-allow)
   --basic-auth-user NAVN   Brukernavn for basic auth (standard: admin)
   --admin-allow LISTE      Begrens admin.php i tillegg til IP-nett
+  --agent-allow LISTE      Nett som agentene (Linux/Windows) kan rapportere fra. Agent-endepunktet
+                           bruker egne tokens og ligger utenfor basic auth. Tom = som --site-allow
   --site-open              Tillat siden uten basic auth og IP-begrensning (frarådes)
   --insecure-http          Tillat HTTP uten SSL og uten proxy (kun for test)
 
@@ -154,6 +157,7 @@ parse_args() {
             --no-origin-lock)   ORIGIN_LOCK=no; SET[ORIGIN_LOCK]=1 ;;
             --site-allow)       SITE_ALLOW=${2-}; SET[SITE_ALLOW]=1; shift ;;
             --admin-allow)      ADMIN_ALLOW=${2-}; SET[ADMIN_ALLOW]=1; shift ;;
+            --agent-allow)      AGENT_ALLOW=${2-}; SET[AGENT_ALLOW]=1; shift ;;
             --no-basic-auth)    BASIC_AUTH=no; SET[BASIC_AUTH]=1 ;;
             --basic-auth-user)  BASIC_USER=${2:?}; SET[BASIC_USER]=1; shift ;;
             --site-open)        SITE_OPEN=yes; SET[SITE_OPEN]=1 ;;
@@ -238,7 +242,7 @@ confirm() {
 }
 
 # ---------- Lagrede valg ----------
-readonly SAVED_VARS=(DOMAIN TLS EMAIL CERT KEY PROXY TRUSTED_PROXIES ORIGIN_LOCK SITE_ALLOW ADMIN_ALLOW BASIC_AUTH BASIC_USER SITE_OPEN INSECURE_HTTP PHPV DNS DNS_LISTEN DNS_ALLOW DNS_FORWARD DNS_ZONE SCANNER)
+readonly SAVED_VARS=(DOMAIN TLS EMAIL CERT KEY PROXY TRUSTED_PROXIES ORIGIN_LOCK SITE_ALLOW ADMIN_ALLOW AGENT_ALLOW BASIC_AUTH BASIC_USER SITE_OPEN INSECURE_HTTP PHPV DNS DNS_LISTEN DNS_ALLOW DNS_FORWARD DNS_ZONE SCANNER)
 load_conf() {
     [[ -f $CONF_FILE ]] || return 0
     INSTALLED=yes
@@ -523,6 +527,7 @@ validate() {
     [[ $PROXY =~ ^(none|cloudflare|other)$ ]]   || die "--proxy må være none, cloudflare eller other"
     valid_cidr_list "$SITE_ALLOW"      || die "ugyldig IP-liste (site-allow): $SITE_ALLOW"
     valid_cidr_list "$ADMIN_ALLOW"     || die "ugyldig IP-liste (admin-allow): $ADMIN_ALLOW"
+    valid_cidr_list "$AGENT_ALLOW"     || die "ugyldig IP-liste (agent-allow): $AGENT_ALLOW"
     valid_cidr_list "$TRUSTED_PROXIES" || die "ugyldig IP-liste (trusted-proxies): $TRUSTED_PROXIES"
     [[ $BASIC_USER =~ ^[A-Za-z0-9._-]{1,32}$ ]] || die "ugyldig brukernavn for basic auth"
     if [[ -n $EMAIL && ! $EMAIL =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]]; then die "ugyldig e-post: $EMAIL"; fi
@@ -676,7 +681,7 @@ deploy_code() {
     step "Kode → $APP_DIR"
     local new=$APP_DIR.new old=$APP_DIR.old f
     rm -rf "$new" "$old"
-    install -d -o root -g root -m 755 "$new" "$new/bin" "$new/vendor"
+    install -d -o root -g root -m 755 "$new" "$new/bin" "$new/vendor" "$new/agent"
     for f in "${APP_FILES[@]}"; do install -o root -g root -m 644 "$SRC_DIR/$f" "$new/$f"; done
     [[ -d $APP_DIR ]] && mv "$APP_DIR" "$old"
     mv "$new" "$APP_DIR"
@@ -795,6 +800,26 @@ app_server_body() {
     [[ -n $https_param ]] && echo "$https_param"
     echo "        fastcgi_read_timeout 120s;"
     echo "        fastcgi_pass unix:$FPM_SOCK;"
+    echo "    }"
+    echo
+    echo "    # Agenter (Linux/Windows): egne tokens, derfor utenfor basic auth"
+    echo "    location = /agent.php {"
+    echo "        auth_basic off;"
+    if [[ -n $AGENT_ALLOW ]]; then allow_lines "$AGENT_ALLOW" "        "
+    elif [[ -n $SITE_ALLOW ]]; then echo "        # (arver IP-begrensningen for nettstedet)"; fi
+    echo "        client_max_body_size 8m;   # pakkeliste fra agenten"
+    echo "        limit_req zone=linkportal_api burst=60 nodelay;"
+    echo "        limit_req_status 429;"
+    echo "        include snippets/fastcgi-php.conf;"
+    [[ -n $https_param ]] && echo "$https_param"
+    echo "        fastcgi_read_timeout 130s;"
+    echo "        fastcgi_pass unix:$FPM_SOCK;"
+    echo "    }"
+    echo "    location ~ ^/agent/linkportal-agent\\.(sh|ps1)\$ {"
+    echo "        auth_basic off;"
+    if [[ -n $AGENT_ALLOW ]]; then allow_lines "$AGENT_ALLOW" "        "; fi
+    echo "        default_type text/plain;"
+    echo "        charset utf-8;"
     echo "    }"
     echo
     echo "    location = /style.css          { expires 1h; }"
@@ -993,7 +1018,7 @@ verify() {
     [[ $TLS == custom ]] && k=(-k)
     local base="$scheme://$DOMAIN"
     _get() { curl -s "${k[@]}" --resolve "$DOMAIN:$port:127.0.0.1" -o /dev/null -w '%{http_code}' --max-time 10 "$base/$1" 2>/dev/null || true; }
-    for f in lib.php config.php bin/set-password.php .git/config README.md install.sh deploy/php-fpm-linkportal.conf links.json settings.json dns.json dns.php fortigate.php fortigate.json scanner.php scan.json bin/scan.php; do
+    for f in lib.php config.php bin/set-password.php .git/config README.md install.sh deploy/php-fpm-linkportal.conf links.json settings.json dns.json dns.php fortigate.php fortigate.json scanner.php scan.json bin/scan.php agents.php agents.json accepted.json vuln.php bin/fgt-collect.php; do
         code=$(_get "$f"); if [[ $code == 200 ]]; then warn "/$f svarer 200 – skal ikke være tilgjengelig!"; bad=1; fi
     done
     (( bad == 0 )) && ok "interne filer er ikke tilgjengelige"
@@ -1476,6 +1501,64 @@ verify_dns() {
 }
 
 # ============================================================
+#  FORTIGATE-HISTORIKK: et punkt i minuttet (7 dager) – systemd-timer, ingen cron
+# ============================================================
+readonly FGT_UNIT=/etc/systemd/system/linkportal-fgt.service
+readonly FGT_TIMER=/etc/systemd/system/linkportal-fgt.timer
+
+setup_fgt_collector() {
+    step "FortiGate-historikk"
+    local f
+    for f in "$FGT_UNIT" "$FGT_TIMER"; do
+        [[ -e $f ]] && ! has_marker "$f" && die "$f finnes og er ikke laget av dette skriptet"
+    done
+    write_file "$FGT_UNIT" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – logg FortiGate-data (SNMPv3)
+
+[Service]
+Type=oneshot
+User=$APP_USER
+Group=$APP_USER
+Environment=LINKPORTAL_DATA=$DATA_DIR
+ExecStart=/usr/bin/php$PHPV $APP_DIR/bin/fgt-collect.php
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=$DATA_DIR
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+Nice=5
+TimeoutStartSec=55
+UNIT
+    write_file "$FGT_TIMER" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – FortiGate-historikk hvert minutt
+
+[Timer]
+OnCalendar=*:*:00
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable --quiet --now linkportal-fgt.timer
+    ok "linkportal-fgt.timer: et punkt i minuttet, 7 dager i $DATA_DIR/fgt-hist (gjør ingenting uten FortiGate i admin)"
+}
+
+remove_fgt_collector() {
+    has_marker "$FGT_UNIT" || return 0
+    systemctl disable --now --quiet linkportal-fgt.timer 2>/dev/null || true
+    local f; for f in "$FGT_TIMER" "$FGT_UNIT"; do has_marker "$f" && rm -f "$f"; done
+    systemctl daemon-reload
+}
+
+# ============================================================
 #  SÅRBARHETSSKANNER (valgfritt): nmap + Nuclei
 #   - Kjører som egen systembruker (linkportal-scan) via systemd, aldri i PHP-FPM
 #   - CAP_NET_RAW/CAP_NET_ADMIN bare for skanne-tjenesten (SYN-skann), ingen setuid
@@ -1685,6 +1768,7 @@ uninstall() {
     if has_marker "$LOGROTATE"; then rm -f "$LOGROTATE"; fi
     remove_dns
     remove_scanner
+    remove_fgt_collector
     rm -rf "$APP_DIR" "$CONF_DIR"
     ok "kode og lagrede valg fjernet"
     if [[ $PURGE == yes ]]; then
@@ -1743,10 +1827,12 @@ main() {
     download_oui
     if [[ $DNS == yes ]]; then setup_dns; else remove_dns; fi
     if [[ $SCANNER == yes ]]; then setup_scanner; else remove_scanner; fi
+    setup_fgt_collector
     save_conf
     verify
     verify_dns
     verify_scanner
+    systemctl is-active --quiet linkportal-fgt.timer && ok "FortiGate-historikk logges hvert minutt" || warn "linkportal-fgt.timer er ikke aktiv"
     summary
 }
 

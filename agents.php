@@ -1,0 +1,510 @@
+<?php
+// Link Portal – agenter på Linux og Windows.
+// Agenten sender en tekstrapport hver time (agent.php). Her lagres den, og funn regnes ut:
+//   - kjente sårbarheter i installerte pakker (OSV.dev for Debian/Ubuntu)
+//   - manglende sikkerhetsoppdateringer (fra pakkehåndtereren / Windows Update på maskinen)
+//   - herdingssjekker, OS uten støtte, ventende omstart
+declare(strict_types=1);
+require_once __DIR__ . '/vuln.php';
+
+const AGENT_VERSION_MIN   = 1;
+const AGENT_ONLINE_SEC    = 3 * 3600;          // rapporterer hver time – borte etter 3 t
+const AGENT_MAX_REPORT    = 8 * 1024 * 1024;
+const AGENT_MIN_INTERVAL  = 20;                // sekunder mellom rapporter fra samme agent
+const OSV_QUERY_TTL       = 12 * 3600;         // nye CVE-er fanges opp innen et halvt døgn
+const OSV_MAX_FETCH       = 1500;              // maks nye sårbarhetsdetaljer per rapport (resten neste gang)
+
+/** Herdingssjekker: tittel, alvorlighet per OS (null = bare info, aldri et funn) og tiltak */
+const AGENT_CHECKS = [
+    'firewall'          => ['Vertsbrannmuren er ikke aktiv', ['linux' => 'medium', 'windows' => 'high'],
+                            'Linux: slå på ufw/nftables. Windows: slå på Windows-brannmuren for alle profiler.'],
+    'ssh_root'          => ['SSH tillater innlogging som root med passord', 'high', 'Sett «PermitRootLogin prohibit-password» eller «no» i sshd_config.'],
+    'ssh_password'      => ['SSH tillater innlogging med passord', 'medium', 'Bruk nøkler og sett «PasswordAuthentication no».'],
+    'auto_updates'      => ['Automatiske sikkerhetsoppdateringer er av', 'low', 'Installer og aktiver unattended-upgrades (Debian/Ubuntu) eller dnf-automatic.'],
+    'uid0'              => ['Flere kontoer med full root-tilgang (UID 0)', 'critical', 'Bare «root» skal ha UID 0. Fjern eller endre de andre kontoene.'],
+    'empty_password'    => ['Kontoer uten passord', 'critical', 'Sett passord eller lås kontoene (passwd -l).'],
+    'insecure_services' => ['Usikre tjenester lytter (telnet, FTP, rsh)', 'high', 'Slå av tjenestene og bruk SSH/SFTP.'],
+    'disk_encryption'   => ['Disken er ikke kryptert', null, ''],
+    'smb1'              => ['SMBv1 er slått på', 'high', 'Slå av SMBv1: Set-SmbServerConfiguration -EnableSMB1Protocol $false'],
+    'rdp_nla'           => ['Fjernskrivebord er på uten NLA', 'high', 'Krev nettverksgodkjenning (NLA) for Fjernskrivebord.'],
+    'bitlocker'         => ['Systemdisken er ikke kryptert med BitLocker', 'medium', 'Slå på BitLocker for systemdisken.'],
+    'antivirus'         => ['Antivirus / sanntidsbeskyttelse er av', 'critical', 'Slå på Microsoft Defender eller sørg for at annet antivirus kjører.'],
+    'av_signatures'     => ['Antivirus-definisjonene er utdatert', 'medium', 'Sjekk at Defender får oppdateringer (Update-MpSignature).'],
+    'uac'               => ['UAC (brukerkontokontroll) er slått av', 'high', 'Sett EnableLUA = 1 og start på nytt.'],
+    'guest'             => ['Gjestekontoen er aktivert', 'medium', 'Deaktiver gjestekontoen.'],
+];
+
+/** Korte navn til tabellen over sjekker */
+const AGENT_CHECK_LABEL = [
+    'firewall' => 'Vertsbrannmur', 'ssh_root' => 'SSH: root-innlogging', 'ssh_password' => 'SSH: passordinnlogging',
+    'auto_updates' => 'Automatiske sikkerhetsoppdateringer', 'uid0' => 'Kontoer med UID 0', 'empty_password' => 'Kontoer uten passord',
+    'insecure_services' => 'Usikre tjenester', 'disk_encryption' => 'Diskkryptering', 'smb1' => 'SMBv1', 'rdp_nla' => 'Fjernskrivebord (NLA)',
+    'bitlocker' => 'BitLocker', 'antivirus' => 'Antivirus', 'av_signatures' => 'Antivirus-definisjoner', 'uac' => 'UAC', 'guest' => 'Gjestekonto',
+];
+
+/** Slutt på sikkerhetsoppdateringer (standard støtte). Windows: byggnummer. */
+const AGENT_EOL = [
+    'ubuntu'  => ['16.04' => '2021-04-30', '18.04' => '2023-05-31', '20.04' => '2025-05-31', '22.04' => '2027-06-01', '24.04' => '2029-05-31'],
+    'debian'  => ['9' => '2022-06-30', '10' => '2024-06-30', '11' => '2026-08-31', '12' => '2028-06-30'],
+    'winsrv'  => ['9200' => '2023-10-10', '9600' => '2023-10-10', '14393' => '2027-01-12', '17763' => '2029-01-09', '20348' => '2031-10-14'],
+    'winpc'   => ['19044' => '2024-06-11', '19045' => '2025-10-14', '22621' => '2024-10-08', '22631' => '2025-11-11', '26100' => '2026-10-13', '26200' => '2027-10-12'],
+];
+
+// =====================================================================
+//  Konfigurasjon og registrering
+// =====================================================================
+function agents_conf(): array {
+    $c = read_json('agents.json', []);
+    return ['key' => (string)($c['key'] ?? ''), 'agents' => (array)($c['agents'] ?? [])];
+}
+function agents_update(callable $fn): array {
+    $r = update_json('agents.json', fn($d) => $fn(['key' => (string)($d['key'] ?? ''), 'agents' => (array)($d['agents'] ?? [])]));
+    @chmod(data_file('agents.json'), 0600);   // inneholder registreringsnøkkelen
+    return $r;
+}
+/** Registreringsnøkkel som agentene bruker første gang (lages ved behov) */
+function agents_enroll_key(bool $rotate = false): string {
+    $c = agents_conf();
+    if ($c['key'] !== '' && !$rotate) return $c['key'];
+    $key = bin2hex(random_bytes(20));
+    agents_update(function ($d) use ($key) { $d['key'] = $key; return $d; });
+    return $key;
+}
+
+function agent_clean_meta(array $m): array {
+    $out = [];
+    foreach ($m as $k => $v) {
+        if (!preg_match('/^[a-z0-9_]{1,32}$/', (string)$k)) continue;
+        $out[$k] = str_cut(trim(preg_replace('/[\x00-\x1f]/', ' ', (string)$v) ?? ''), 300);
+    }
+    return $out;
+}
+
+/** Første kontakt: gyldig nøkkel gir egen token. Samme vertsnavn + OS gjenbruker agenten (reinstallasjon). */
+function agent_enroll(string $key, array $meta, string $ip): array {
+    $c = agents_conf();
+    if ($c['key'] === '' || !hash_equals($c['key'], $key)) throw new RuntimeException('Ugyldig registreringsnøkkel', 403);
+    $meta = agent_clean_meta($meta);
+    $host = strtolower($meta['hostname'] ?? '');
+    if ($host === '' || !preg_match('/^[a-z0-9._-]{1,100}$/', $host)) throw new RuntimeException('Mangler gyldig vertsnavn', 400);
+    $token = bin2hex(random_bytes(32));
+    $id = null;
+    agents_update(function ($d) use ($host, $meta, $ip, $token, &$id) {
+        if (count($d['agents']) >= 2000) throw new RuntimeException('For mange agenter', 409);
+        foreach ($d['agents'] as $aid => $a) {
+            if (($a['hostname'] ?? '') === $host && ($a['os_family'] ?? '') === ($meta['os_family'] ?? '')) { $id = (string)$aid; break; }
+        }
+        $id ??= bin2hex(random_bytes(6));
+        $d['agents'][$id] = array_merge($d['agents'][$id] ?? ['name' => '', 'created' => time(), 'last_seen' => 0], [
+            'id' => $id, 'hostname' => $host, 'os_family' => $meta['os_family'] ?? '', 'th' => hash('sha256', $token), 'enrolled_ip' => $ip,
+        ]);
+        return $d;
+    });
+    return [$id, $token];
+}
+
+function agent_by_token(string $token): ?array {
+    if (!preg_match('/^[a-f0-9]{64}$/', $token)) return null;
+    $th = hash('sha256', $token);
+    foreach (agents_conf()['agents'] as $a) if (hash_equals((string)($a['th'] ?? ''), $th)) return $a;
+    return null;
+}
+
+function agent_file(string $id): string {
+    if (!preg_match('/^[a-f0-9]{12}$/', $id)) throw new RuntimeException('Ugyldig agent-id');
+    return 'agents/' . $id . '.json';
+}
+function agent_data(string $id): ?array {
+    $d = read_json(agent_file($id), null);
+    return is_array($d) ? $d : null;
+}
+function agent_save_data(string $id, array $data): void {
+    if (!is_dir(data_file('agents'))) @mkdir(data_file('agents'), 0750);
+    write_json(agent_file($id), $data);
+}
+function agent_delete(string $id): void {
+    agents_update(function ($d) use ($id) { unset($d['agents'][$id]); return $d; });
+    @unlink(data_file(agent_file($id)));
+    @unlink(data_file('agents/' . $id . '.sum.json'));
+    unaccept_prefix('agt:' . $id . ':');
+}
+function agent_rename(string $id, string $name): void {
+    agents_update(function ($d) use ($id, $name) {
+        if (isset($d['agents'][$id])) $d['agents'][$id]['name'] = str_cut(trim($name), 80);
+        return $d;
+    });
+}
+function agent_display(array $a): string { return ($a['name'] ?? '') !== '' ? $a['name'] : ($a['hostname'] ?? '?'); }
+
+// =====================================================================
+//  Rapportformat (tekst – agentene trenger verken jq eller Python)
+//
+//    LPAGENT 1
+//    @meta        key=value
+//    @packages    navn \t versjon \t kildepakke \t kildeversjon \t ekstra
+//    @updates     id \t nå \t ny \t sikkerhet(0/1) \t alvorlighet \t tittel \t CVE,CVE
+//    @ports       proto \t adresse \t port \t prosess
+//    @users       navn \t admin(0/1) \t aktiv(0/1) \t detaljer
+//    @checks      id \t pass|fail|info|na \t detaljer
+// =====================================================================
+function agent_parse_report(string $raw): array {
+    $raw = str_replace("\r", '', $raw);
+    if (!str_starts_with($raw, 'LPAGENT ')) throw new RuntimeException('Ukjent rapportformat', 400);
+    $limits = ['packages' => 30000, 'updates' => 3000, 'ports' => 3000, 'users' => 2000, 'checks' => 200, 'meta' => 200];
+    $cols = ['packages' => ['name', 'version', 'source', 'source_version', 'extra'],
+             'updates'  => ['id', 'current', 'new', 'security', 'severity', 'title', 'cves'],
+             'ports'    => ['proto', 'address', 'port', 'process'],
+             'users'    => ['name', 'admin', 'enabled', 'detail'],
+             'checks'   => ['id', 'status', 'detail']];
+    $r = ['meta' => [], 'packages' => [], 'updates' => [], 'ports' => [], 'users' => [], 'checks' => []];
+    $sec = null;
+    foreach (explode("\n", $raw) as $i => $line) {
+        if ($i === 0) { $r['format'] = (int)substr($line, 8); continue; }
+        if ($line === '') continue;
+        if ($line[0] === '@') { $sec = substr($line, 1); if (!isset($r[$sec])) $sec = null; continue; }
+        if ($sec === null || count($r[$sec]) >= $limits[$sec]) continue;
+        if ($sec === 'meta') {
+            $p = strpos($line, '=');
+            if ($p) $r['meta'][substr($line, 0, $p)] = substr($line, $p + 1);
+            continue;
+        }
+        $f = explode("\t", $line);
+        $row = [];
+        foreach ($cols[$sec] as $j => $c) $row[$c] = str_cut(trim((string)($f[$j] ?? '')), $c === 'title' || $c === 'detail' ? 300 : 200);
+        if ($row[$cols[$sec][0]] === '') continue;
+        $r[$sec][] = $row;
+    }
+    $r['meta'] = agent_clean_meta($r['meta']);
+    if (($r['meta']['hostname'] ?? '') === '') throw new RuntimeException('Rapporten mangler vertsnavn', 400);
+    return $r;
+}
+
+/** Lagre rapporten med en gang (svaret til agenten), funnene regnes ut etterpå */
+function agent_store_report(array $agent, array $rep, string $ip): void {
+    $id = $agent['id'];
+    $old = agent_data($id) ?? [];
+    $data = array_merge($old, ['report' => $rep, 'received' => time(), 'ip' => $ip, 'processing' => true]);
+    agent_save_data($id, $data);
+    agents_update(function ($d) use ($id, $rep, $ip) {
+        if (!isset($d['agents'][$id])) return $d;
+        $m = $rep['meta'];
+        $d['agents'][$id] = array_merge($d['agents'][$id], ['last_seen' => time(), 'ip' => $ip, 'hostname' => strtolower($m['hostname']),
+            'os' => $m['os_name'] ?? '', 'os_family' => $m['os_family'] ?? '', 'agent_version' => $m['agent_version'] ?? '']);
+        return $d;
+    });
+}
+
+// =====================================================================
+//  Funn
+// =====================================================================
+function sev_rank(string $s): int { return ['critical' => 4, 'high' => 3, 'medium' => 2, 'low' => 1][$s] ?? 0; }
+function sev_max(string $a, string $b): string { return sev_rank($a) >= sev_rank($b) ? $a : $b; }
+
+/** CVSS 3.x basisscore fra vektor */
+function cvss3_score(string $vec): ?float {
+    if (!preg_match('#^CVSS:3\.[01]/(.+)$#', $vec, $m)) return null;
+    $v = [];
+    foreach (explode('/', $m[1]) as $p) { [$k, $x] = array_pad(explode(':', $p, 2), 2, ''); $v[$k] = $x; }
+    foreach (['AV', 'AC', 'PR', 'UI', 'S', 'C', 'I', 'A'] as $k) if (!isset($v[$k])) return null;
+    $changed = $v['S'] === 'C';
+    $av = ['N' => .85, 'A' => .62, 'L' => .55, 'P' => .2][$v['AV']] ?? null;
+    $ac = ['L' => .77, 'H' => .44][$v['AC']] ?? null;
+    $ui = ['N' => .85, 'R' => .62][$v['UI']] ?? null;
+    $pr = ['N' => .85, 'L' => $changed ? .68 : .62, 'H' => $changed ? .5 : .27][$v['PR']] ?? null;
+    $cia = fn($x) => ['H' => .56, 'L' => .22, 'N' => 0.0][$x] ?? null;
+    [$c, $i, $a] = [$cia($v['C']), $cia($v['I']), $cia($v['A'])];
+    if (in_array(null, [$av, $ac, $ui, $pr, $c, $i, $a], true)) return null;
+    $iss = 1 - (1 - $c) * (1 - $i) * (1 - $a);
+    $impact = $changed ? 7.52 * ($iss - 0.029) - 3.25 * (($iss - 0.02) ** 15) : 6.42 * $iss;
+    if ($impact <= 0) return 0.0;
+    $expl = 8.22 * $av * $ac * $pr * $ui;
+    $raw = $changed ? min(1.08 * ($impact + $expl), 10) : min($impact + $expl, 10);
+    return ceil(round($raw * 100000) / 10000) / 10;
+}
+function cvss_level(?float $s): ?string {
+    if ($s === null) return null;
+    return $s >= 9 ? 'critical' : ($s >= 7 ? 'high' : ($s >= 4 ? 'medium' : ($s > 0 ? 'low' : null)));
+}
+
+/** OSV-økosystem for maskinen, eller null hvis det ikke støttes */
+function osv_ecosystem(array $m): ?string {
+    $id = strtolower($m['os_id'] ?? ''); $v = (string)($m['os_version'] ?? '');
+    if ($id === 'ubuntu' && preg_match('/^(\d+)\.(\d+)/', $v, $x)) {
+        $lts = (int)$x[1] % 2 === 0 && $x[2] === '04';
+        return 'Ubuntu:' . $x[1] . '.' . $x[2] . ($lts ? ':LTS' : '');
+    }
+    if ($id === 'debian' && preg_match('/^(\d+)/', $v, $x)) return 'Debian:' . $x[1];
+    return null;
+}
+function osv_base(): string { return rtrim(getenv('LINKPORTAL_OSV_URL') ?: 'https://api.osv.dev', '/'); }
+
+function osv_http(string $method, string $path, ?array $body = null): array {
+    $ch = curl_init(osv_base() . $path);
+    curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 60, CURLOPT_CONNECTTIMEOUT => 8,
+        CURLOPT_CUSTOMREQUEST => $method, CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'User-Agent: linkportal-agent-matcher']]);
+    if ($body !== null) curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($body));
+    $res = curl_exec($ch);
+    $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+    if ($res === false || $code !== 200) throw new RuntimeException('OSV svarte ikke (' . ($res === false ? curl_error($ch) : "HTTP $code") . ')');
+    $j = json_decode((string)$res, true);
+    if (!is_array($j)) throw new RuntimeException('Ugyldig svar fra OSV');
+    return $j;
+}
+
+/** Hvilke sårbarhets-ID-er gjelder for pakke@versjon. Cachet per økosystem i 12 t. */
+function osv_query(string $eco, array $pkgs): array {
+    if (!is_dir(data_file('osv'))) @mkdir(data_file('osv'), 0750);
+    $cf = 'osv/q-' . substr(sha1($eco), 0, 12) . '.json';
+    $cache = read_json($cf, []);
+    $now = time(); $todo = []; $out = [];
+    foreach ($pkgs as $name => $ver) {
+        $k = "$name@$ver";
+        if (isset($cache[$k]) && $cache[$k][0] > $now - OSV_QUERY_TTL) $out[$name] = $cache[$k][1];
+        else $todo[] = [$name, $ver];
+    }
+    foreach (array_chunk($todo, 800) as $chunk) {
+        $res = osv_http('POST', '/v1/querybatch', ['queries' => array_map(fn($p) => ['package' => ['name' => $p[0], 'ecosystem' => $eco], 'version' => $p[1]], $chunk)]);
+        foreach ($chunk as $i => [$name, $ver]) {
+            $ids = array_values(array_filter(array_map(fn($v) => (string)($v['id'] ?? ''), $res['results'][$i]['vulns'] ?? [])));
+            $cache["$name@$ver"] = [$now, $ids];
+            $out[$name] = $ids;
+        }
+    }
+    if ($todo) {
+        $cache = array_filter($cache, fn($e) => $e[0] > $now - 7 * 86400);   // rydd gamle versjoner
+        write_json($cf, $cache);
+    }
+    return $out;
+}
+
+/** Detaljer for sårbarheter (cachet på disk; hentes parallelt) */
+function osv_details(array $ids): array {
+    $dir = data_file('osv/v');
+    if (!is_dir($dir)) @mkdir($dir, 0750, true);
+    $out = []; $miss = [];
+    foreach (array_unique($ids) as $id) {
+        if (!preg_match('/^[A-Za-z0-9._:-]{3,80}$/', $id)) continue;
+        $f = "$dir/" . str_replace(':', '_', $id) . '.json';
+        if (is_file($f) && filemtime($f) > time() - 14 * 86400 && ($j = json_decode((string)file_get_contents($f), true))) $out[$id] = $j;
+        else $miss[] = $id;
+    }
+    $miss = array_slice($miss, 0, OSV_MAX_FETCH);
+    $mh = curl_multi_init(); $handles = []; $queue = $miss;
+    $start = function () use (&$queue, &$handles, $mh) {
+        $id = array_shift($queue);
+        $ch = curl_init(osv_base() . '/v1/vulns/' . rawurlencode($id));
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 30, CURLOPT_CONNECTTIMEOUT => 8, CURLOPT_HTTPHEADER => ['User-Agent: linkportal-agent-matcher']]);
+        curl_multi_add_handle($mh, $ch);
+        $handles[(int)$ch] = [$ch, $id];
+    };
+    for ($n = 0; $n < 12 && $queue; $n++) $start();
+    do {
+        curl_multi_exec($mh, $running);
+        while ($info = curl_multi_info_read($mh)) {
+            [$ch, $id] = $handles[(int)$info['handle']];
+            $body = curl_multi_getcontent($ch);
+            if ((int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE) === 200 && ($j = json_decode((string)$body, true))) {
+                $slim = osv_slim($j);
+                @file_put_contents("$dir/" . str_replace(':', '_', $id) . '.json', json_encode($slim));
+                $out[$id] = $slim;
+            }
+            curl_multi_remove_handle($mh, $ch);
+            unset($handles[(int)$info['handle']]);
+            if ($queue) $start();
+        }
+        if ($running) curl_multi_select($mh, 1.0);
+    } while ($running || $handles);
+    curl_multi_close($mh);
+    return $out;
+}
+
+/** Bare det vi trenger fra en OSV-post */
+function osv_slim(array $j): array {
+    $sev = null; $score = null;
+    foreach ((array)($j['severity'] ?? []) as $s) {
+        if (($s['type'] ?? '') === 'CVSS_V3' && ($x = cvss3_score((string)($s['score'] ?? ''))) !== null) { $score = $x; $sev = cvss_level($x); }
+        if (($s['type'] ?? '') === 'Ubuntu' && !$sev) $sev = ['critical' => 'critical', 'high' => 'high', 'medium' => 'medium', 'low' => 'low', 'negligible' => 'low'][strtolower((string)($s['score'] ?? ''))] ?? null;
+    }
+    $fixed = [];
+    foreach ((array)($j['affected'] ?? []) as $a) {
+        $k = ($a['package']['ecosystem'] ?? '') . '|' . ($a['package']['name'] ?? '');
+        foreach ((array)($a['ranges'] ?? []) as $r) foreach ((array)($r['events'] ?? []) as $e) if (isset($e['fixed'])) $fixed[$k] = (string)$e['fixed'];
+        if (!$sev && !empty($a['ecosystem_specific']['urgency'])) {
+            $sev = ['high' => 'high', 'medium' => 'medium', 'low' => 'low', 'unimportant' => 'low', 'not yet assigned' => null][strtolower((string)$a['ecosystem_specific']['urgency'])] ?? null;
+        }
+    }
+    $cves = array_values(array_filter(array_merge([(string)($j['id'] ?? '')], (array)($j['aliases'] ?? []), (array)($j['upstream'] ?? [])), fn($x) => str_starts_with((string)$x, 'CVE-')));
+    return ['id' => (string)($j['id'] ?? ''), 'cves' => array_values(array_unique($cves)), 'summary' => str_cut((string)($j['summary'] ?? $j['details'] ?? ''), 240),
+            'sev' => $sev, 'score' => $score, 'fixed' => $fixed, 'published' => substr((string)($j['published'] ?? ''), 0, 10)];
+}
+
+function agent_eol(array $m): ?array {
+    $fam = $m['os_family'] ?? ''; $id = strtolower($m['os_id'] ?? '');
+    $date = null; $label = $m['os_name'] ?? '';
+    if ($fam === 'windows') {
+        $build = (string)(int)($m['os_build'] ?? '');
+        $server = stripos($label, 'server') !== false;
+        $date = AGENT_EOL[$server ? 'winsrv' : 'winpc'][$build] ?? null;
+        if ($date && !$server && preg_match('/enterprise|education/i', $label) && (int)$build >= 22000) $date = date('Y-m-d', strtotime("$date +1 year"));
+    } elseif (isset(AGENT_EOL[$id])) {
+        $v = $id === 'debian' ? (string)(int)($m['os_version'] ?? '') : (string)($m['os_version'] ?? '');
+        $date = AGENT_EOL[$id][$v] ?? null;
+    }
+    return $date ? ['date' => $date, 'ts' => strtotime($date . ' 23:59:59')] : null;
+}
+
+/** Regn ut funn for agenten (kjøres etter at agenten har fått svar) */
+function agent_process(string $id): void {
+    $data = agent_data($id);
+    if (!$data || empty($data['report'])) return;
+    $r = $data['report']; $m = $r['meta']; $fam = $m['os_family'] ?? 'linux';
+    $find = [];
+    $add = function (string $key, string $sev, string $title, string $detail = '', string $fix = '', array $cves = [], string $kind = 'check') use (&$find) {
+        $find[$key] = ['key' => $key, 'severity' => $sev, 'title' => $title, 'detail' => $detail, 'fix' => $fix, 'cves' => $cves, 'kind' => $kind];
+    };
+
+    // --- Kjente sårbarheter i pakker (OSV) ---
+    $osv = ['status' => 'ikke støttet for dette OS-et', 'unfixed' => 0, 'vulns' => 0];
+    $covered = [];
+    $eco = $fam === 'linux' ? osv_ecosystem($m) : null;
+    if ($eco) {
+        try {
+            $src = [];
+            foreach ($r['packages'] as $p) {
+                $n = $p['source'] !== '' ? $p['source'] : $p['name'];
+                $v = $p['source_version'] !== '' ? $p['source_version'] : $p['version'];
+                if ($n !== '' && $v !== '') $src[$n] = $v;
+            }
+            $hits = osv_query($eco, $src);
+            $det = osv_details(array_merge([], ...array_values($hits)));
+            foreach ($hits as $pkg => $ids) {
+                if (!$ids) continue;
+                $byCve = []; $sev = 'low'; $fix = '';
+                foreach ($ids as $vid) {
+                    $d = $det[$vid] ?? null;
+                    if (!$d) continue;
+                    $fx = $d['fixed']["$eco|$pkg"] ?? '';
+                    if ($fx === '') { $osv['unfixed']++; continue; }       // ingen rettelse fra distroen ennå – bare telles
+                    $s = $d['sev'] ?? 'medium';
+                    foreach ($d['cves'] ?: [$d['id']] as $c) {
+                        if (!isset($byCve[$c]) || sev_rank($s) > sev_rank($byCve[$c]['sev'])) $byCve[$c] = ['sev' => $s, 'sum' => $d['summary'], 'score' => $d['score']];
+                    }
+                    $sev = sev_max($sev, $s);
+                    if (strcmp($fx, $fix) > 0) $fix = $fx;
+                }
+                if (!$byCve) continue;
+                uasort($byCve, fn($a, $b) => sev_rank($b['sev']) <=> sev_rank($a['sev']));
+                $osv['vulns'] += count($byCve);
+                $covered[$pkg] = true;
+                $lines = [];
+                foreach (array_slice($byCve, 0, 12, true) as $c => $x) $lines[] = $c . ' (' . (VULN_SEV_NO[$x['sev']] ?? $x['sev']) . ($x['score'] ? ' ' . $x['score'] : '') . ')' . ($x['sum'] ? ': ' . $x['sum'] : '');
+                if (count($byCve) > 12) $lines[] = '… og ' . (count($byCve) - 12) . ' til';
+                $add("pkg:$pkg@$fix", $sev, "$pkg {$src[$pkg]} – " . count($byCve) . ' kjent' . (count($byCve) === 1 ? '' : 'e') . ' sårbarhet' . (count($byCve) === 1 ? '' : 'er'),
+                    implode("\n", $lines), "Oppdater til $fix eller nyere (apt upgrade).", array_keys($byCve), 'cve');
+            }
+            $osv['status'] = 'ok';
+        } catch (Throwable $e) {
+            $osv['status'] = 'feil: ' . $e->getMessage();
+        }
+    }
+
+    // --- Manglende oppdateringer ---
+    $srcOf = [];
+    foreach ($r['packages'] as $p) $srcOf[$p['name']] = $p['source'] !== '' ? $p['source'] : $p['name'];
+    $secUpd = 0; $allUpd = count($r['updates']); $bySrc = [];
+    $msrc = ['critical' => 'critical', 'important' => 'high', 'moderate' => 'medium', 'low' => 'low'];
+    foreach ($r['updates'] as $u) {
+        if ($u['security'] !== '1') continue;
+        $secUpd++;
+        if ($fam === 'windows') {
+            $sev = $msrc[strtolower($u['severity'])] ?? 'medium';
+            $cves = array_values(array_filter(array_map('trim', explode(',', $u['cves']))));
+            $add('kb:' . $u['id'], $sev, $u['title'] !== '' ? $u['title'] : 'Sikkerhetsoppdatering ' . $u['id'],
+                $cves ? 'Retter ' . implode(', ', array_slice($cves, 0, 15)) . (count($cves) > 15 ? ' …' : '') : '', 'Installer via Windows Update.', $cves, 'update');
+        } else {
+            $src = $srcOf[$u['id']] ?? $u['id'];
+            if (!isset($covered[$src])) $bySrc[$src][] = $u;      // samles per kildepakke (som distroens sikkerhetsvarsler)
+        }
+    }
+    foreach ($bySrc as $src => $us) {
+        $new = max(array_column($us, 'new'));
+        $names = array_column($us, 'id');
+        $add("upd:$src@$new", 'medium', 'Sikkerhetsoppdatering venter: ' . $src . (count($us) > 1 ? ' (' . count($us) . ' pakker)' : ''),
+            implode(', ', array_slice($names, 0, 20)) . (count($names) > 20 ? ' …' : '') . "\n{$us[0]['current']} → $new", 'Kjør apt upgrade / dnf upgrade.', [], 'update');
+    }
+    if (($m['reboot_required'] ?? '0') === '1') {
+        $add('reboot', 'medium', 'Venter på omstart for å fullføre oppdateringer', $m['reboot_reason'] ?? '', 'Start maskinen på nytt i et passende vindu.');
+    }
+
+    // --- OS uten støtte ---
+    if ($eol = agent_eol($m)) {
+        $left = (int)floor(($eol['ts'] - time()) / 86400);
+        if ($left < 0) $add('eol', 'high', 'Operativsystemet får ikke lenger sikkerhetsoppdateringer', ($m['os_name'] ?? '') . ' – støtte sluttet ' . date('d.m.Y', $eol['ts']) . '.', 'Oppgrader til en støttet versjon (eller kjøp utvidet støtte, f.eks. Ubuntu Pro/ESU).', [], 'eol');
+        elseif ($left < 120) $add('eol-soon', 'low', 'Støtten for operativsystemet slutter om ' . $left . ' dager', ($m['os_name'] ?? '') . ' – ' . date('d.m.Y', $eol['ts']) . '.', 'Planlegg oppgradering.', [], 'eol');
+    }
+
+    // --- Herding ---
+    foreach ($r['checks'] as $c) {
+        if ($c['status'] !== 'fail' || !isset(AGENT_CHECKS[$c['id']])) continue;
+        [$title, $sev, $fix] = AGENT_CHECKS[$c['id']];
+        if (is_array($sev)) $sev = $sev[$fam] ?? 'medium';
+        if ($sev === null) continue;
+        $add('chk:' . $c['id'], $sev, $title, $c['detail'], $fix, [], 'check');
+    }
+
+    uasort($find, fn($a, $b) => [sev_rank($b['severity']), $a['title']] <=> [sev_rank($a['severity']), $b['title']]);
+    $now = time();
+    $seen = (array)($data['seen'] ?? []);
+    foreach ($find as $k => $_) $seen[$k] ??= $now;
+    $seen = array_intersect_key($seen, $find);
+    $data = agent_data($id) ?? $data;   // kan ha kommet ny rapport i mellomtiden
+    $data['findings'] = array_values($find);
+    $data['seen'] = $seen;
+    $data['osv'] = $osv + ['eco' => $eco];
+    $data['updates_total'] = $allUpd;
+    $data['updates_security'] = $secUpd;
+    $data['eol'] = $eol;
+    $data['processed'] = $now;
+    $data['processing'] = false;
+    agent_save_data($id, $data);
+    // Lite sammendrag til oversikten og forsiden (så de slipper å lese hele rapporten for hver maskin)
+    write_json('agents/' . $id . '.sum.json', [
+        'f' => array_map(fn($f) => [$f['key'], $f['severity']], array_values($find)),
+        'updates_security' => $secUpd, 'updates_total' => $allUpd, 'eol' => $eol,
+        'os_name' => $m['os_name'] ?? '', 'reboot' => ($m['reboot_required'] ?? '0') === '1',
+    ]);
+}
+function agent_sum(string $id): array {
+    agent_file($id);
+    return read_json('agents/' . $id . '.sum.json', []);
+}
+
+// =====================================================================
+//  Oversikt
+// =====================================================================
+function agent_counts(string $id, ?array $data): array {
+    $c = array_fill_keys(VULN_SEVERITIES, 0);
+    if (isset($data['f'])) { foreach ($data['f'] as [$k, $sev]) if (!is_accepted("agt:$id:$k") && isset($c[$sev])) $c[$sev]++; return $c; }
+    foreach ((array)($data['findings'] ?? []) as $f) if (!is_accepted("agt:$id:" . $f['key']) && isset($c[$f['severity']])) $c[$f['severity']]++;
+    return $c;
+}
+function agents_list(): array {
+    $out = [];
+    foreach (agents_conf()['agents'] as $id => $a) {
+        $d = agent_sum((string)$id);
+        $out[] = $a + ['data' => $d, 'counts' => agent_counts((string)$id, $d), 'online' => ($a['last_seen'] ?? 0) > time() - AGENT_ONLINE_SEC];
+    }
+    usort($out, fn($a, $b) => strcasecmp(agent_display($a), agent_display($b)));
+    return $out;
+}
+function agents_summary(): ?array {
+    $list = agents_list();
+    if (!$list) return null;
+    $c = array_fill_keys(VULN_SEVERITIES, 0); $off = 0; $upd = 0;
+    foreach ($list as $a) {
+        foreach (VULN_SEVERITIES as $s) $c[$s] += $a['counts'][$s];
+        if (!$a['online']) $off++;
+        $upd += (int)($a['data']['updates_security'] ?? 0);
+    }
+    return ['total' => count($list), 'offline' => $off, 'counts' => $c, 'security_updates' => $upd];
+}

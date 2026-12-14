@@ -139,8 +139,7 @@ function settings(bool $reload = false): array {
 }
 function setting(string $k, $default = null) { return settings()[$k] ?? $default; }
 
-/** Forsidens widget-oppsett: rekkefølge, bredde (av 12), kompakt og skjult. null = standardoppsett. */
-const DASH_WIDTHS = [3, 4, 6, 8, 12];
+/** Forsidens widget-oppsett: rekkefølge, bredde (2–12 av 12 kolonner), høyde (px eller auto), kompakt og skjult. null = standardoppsett. */
 function dash_clean($in): ?array {
     if (!is_array($in) || !isset($in['items']) || !is_array($in['items'])) return null;
     $out = []; $seen = [];
@@ -149,8 +148,9 @@ function dash_clean($in): ?array {
         $id = str_cut(trim($it['id']), 160);
         if ($id === '' || isset($seen[$id]) || !preg_match('/^(fgt|grp|status|vuln)(:|$)/', $id)) continue;
         $seen[$id] = true;
-        $out[] = ['id' => $id, 'w' => in_array((int)($it['w'] ?? 0), DASH_WIDTHS, true) ? (int)$it['w'] : 6,
-                  'c' => !empty($it['c']), 'h' => !empty($it['h'])];
+        $w = (int)($it['w'] ?? 6);
+        $hgt = isset($it['hgt']) && $it['hgt'] !== null ? max(80, min(2000, (int)$it['hgt'])) : null;
+        $out[] = ['id' => $id, 'w' => $w >= 2 && $w <= 12 ? $w : 6, 'c' => !empty($it['c']), 'h' => !empty($it['h']), 'hgt' => $hgt];
     }
     return ['items' => $out];
 }

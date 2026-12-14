@@ -3,6 +3,7 @@
 // Skanningen kjører ALDRI i PHP-FPM: admin skriver bare oppsett og en trigger-fil, og en egen
 // systemd-tjeneste (linkportal-scan) med egen bruker gjør jobben med nmap og Nuclei.
 declare(strict_types=1);
+require_once __DIR__ . '/vuln.php';
 
 const SCAN_SEVERITIES  = ['critical', 'high', 'medium', 'low'];
 const SCAN_MAX_ADDRS   = 4096;      // største mål: /20
@@ -100,12 +101,15 @@ function scan_summary(): ?array {
     if (!scan_enabled()) return null;
     $l = scan_read('latest.json');
     $st = scan_read('status.json') ?? [];
+    // Tellinger uten funn som er godkjent
+    $counts = array_fill_keys(SCAN_SEVERITIES, 0);
+    foreach ((array)($l['findings'] ?? []) as $f) if (!is_accepted('net:' . $f['key']) && isset($counts[$f['severity']])) $counts[$f['severity']]++;
     return [
         'running'  => ($st['state'] ?? '') === 'running',
         'finished' => $l['finished'] ?? null,
-        'counts'   => array_merge(array_fill_keys(SCAN_SEVERITIES, 0), (array)($l['counts'] ?? [])),
+        'counts'   => $counts,
         'hosts'    => isset($l['hosts']) ? count($l['hosts']) : null,
-        'new'      => count($l['changes']['new_findings'] ?? []),
+        'new'      => count(array_filter($l['changes']['new_findings'] ?? [], fn($k) => !is_accepted('net:' . $k))),
         'ports'    => $l['ports'] ?? null,
         'phase'    => (string)($st['phase'] ?? ''),
         'next'     => scan_config()['schedule']['mode'] === 'off' ? null : scan_next_slot(scan_config()['schedule'], time()),

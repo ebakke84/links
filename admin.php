@@ -4,6 +4,7 @@ require __DIR__ . '/lib.php';
 require __DIR__ . '/dns.php';
 require __DIR__ . '/fortigate.php';
 require __DIR__ . '/scanner.php';
+require __DIR__ . '/agents.php';
 admin_session_start();
 
 $hash   = (string)setting('admin_hash', '');
@@ -52,6 +53,7 @@ if ($a !== '') {
     $back = 'admin.php?p=' . rawurlencode((string)($_POST['p'] ?? 'labels'));
     $zone = strtolower(trim((string)($_POST['z'] ?? '')));
     if ($zone !== '' && dns_valid_zone($zone)) $back .= '&z=' . rawurlencode($zone);
+    if (preg_match('/^[a-f0-9]{12}$/', (string)($_POST['id'] ?? '')) && ($_POST['p'] ?? '') === 'agents') $back .= '&id=' . $_POST['id'];
     try {
         switch ($a) {
             case 'labels_save':
@@ -193,7 +195,9 @@ if ($a !== '') {
                 $id = (string)($_POST['id'] ?? '');
                 fgt_save_devices(array_values(array_filter(fgt_devices(), fn($d) => $d['id'] !== $id)));
                 @unlink(data_file('fgt-cache-' . preg_replace('/[^a-z0-9]/', '', $id) . '.json'));
-                flash('Enheten er fjernet.');
+                $hd = data_file('fgt-hist/' . preg_replace('/[^a-z0-9]/', '', $id));
+                if ($id !== '' && is_dir($hd)) { array_map('unlink', glob($hd . '/*') ?: []); @rmdir($hd); }
+                flash('Enheten og historikken er fjernet.');
                 break;
 
             case 'fgt_test':
@@ -239,6 +243,37 @@ if ($a !== '') {
                 flash('Tidsplan og valg er lagret.');
                 break;
 
+            case 'accept':
+                accept_finding((string)($_POST['key'] ?? ''), (string)($_POST['note'] ?? ''), (string)($_POST['title'] ?? ''), (string)($_POST['sev'] ?? ''), (string)($_POST['where'] ?? ''));
+                flash('Funnet er godkjent og telles ikke lenger. Du finner det under «Godkjent».');
+                break;
+
+            case 'unaccept':
+                unaccept_finding((string)($_POST['key'] ?? ''));
+                flash('Godkjenningen er fjernet.');
+                break;
+
+            case 'agent_rename':
+                agent_rename((string)($_POST['id'] ?? ''), (string)($_POST['name'] ?? ''));
+                flash('Navnet er lagret.');
+                break;
+
+            case 'agent_delete':
+                agent_delete((string)($_POST['id'] ?? ''));
+                flash('Agenten er slettet.');
+                $back = 'admin.php?p=agents';
+                break;
+
+            case 'agent_rotate':
+                agents_enroll_key(true);
+                flash('Ny registreringsnøkkel er laget. Bruk de nye kommandoene for nye maskiner.');
+                break;
+
+            case 'device_name':
+                set_device_name((string)($_POST['ip'] ?? ''), (string)($_POST['name'] ?? ''));
+                flash('Navnet er lagret.');
+                break;
+
             case 'scan_now':
                 if (!scan_enabled()) throw new RuntimeException('Skanneren er ikke installert.');
                 if (!array_filter(scan_config()['targets'], fn($t) => !empty($t['enabled']))) throw new RuntimeException('Legg til minst ett aktivt mål først.');
@@ -265,7 +300,8 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     <a href="?p=data" class="<?= $p === 'data' ? 'on' : '' ?>">Data</a>
     <?php if (dns_enabled()): ?><a href="?p=dns" class="<?= $p === 'dns' ? 'on' : '' ?>">DNS</a><?php endif; ?>
     <a href="?p=fgt" class="<?= $p === 'fgt' ? 'on' : '' ?>">FortiGate</a>
-    <a href="?p=scan" class="<?= $p === 'scan' ? 'on' : '' ?>">Sårbarheter</a>
+    <a href="?p=scan" class="<?= $p === 'scan' ? 'on' : '' ?>">Nettverksskann</a>
+    <a href="?p=agents" class="<?= $p === 'agents' ? 'on' : '' ?>">Agenter</a>
   </nav>
 </div>
 
@@ -576,8 +612,14 @@ end</pre>
     $running = ($st['state'] ?? '') === 'running';
     $sch = $scfg['schedule'];
     $next = scan_next_slot($sch, time());
-    $counts = array_merge(array_fill_keys(SCAN_SEVERITIES, 0), (array)($l['counts'] ?? []));
+    $counts = array_fill_keys(SCAN_SEVERITIES, 0);
+    $accNet = array_filter(accepted_all(), fn($k) => str_starts_with((string)$k, 'net:'), ARRAY_FILTER_USE_KEY);
+    foreach ((array)($l['findings'] ?? []) as $f) if (!isset($accNet['net:' . $f['key']])) $counts[$f['severity']]++;
     $ch = $l['changes'] ?? [];
+    $where = function (string $matched, string $ip) {   // «https://10.0.0.5:443 (NAS)»
+        $n = device_name($ip);
+        return $matched . ($n !== '' ? " ($n)" : '');
+    };
     $newKeys = array_flip($ch['new_findings'] ?? []);
     $sevF = in_array($_GET['sev'] ?? '', SCAN_SEVERITIES, true) ? $_GET['sev'] : ''; ?>
 <?php if (!scan_enabled()): ?>
@@ -609,7 +651,7 @@ end</pre>
   <a class="sev-tile sev-<?= $s ?><?= $sevF === $s ? ' on' : '' ?>" href="?p=scan<?= $sevF === $s ? '' : '&amp;sev=' . $s ?>#funn"><b><?= (int)$counts[$s] ?></b><span><?= SCAN_SEV_NO[$s] ?></span></a>
   <?php endforeach; ?>
   <div class="sev-tile"><b><?= count($l['hosts']) ?></b><span>Verter</span></div>
-  <div class="sev-tile"><b><?= (int)$l['ports'] ?></b><span>Åpne porter</span></div>
+  <div class="sev-tile"><b><?= count($accNet) ?></b><span>Godkjent</span></div>
 </div>
 
 <?php if (empty($ch['first'])):
@@ -631,7 +673,7 @@ end</pre>
 
 <div class="card" id="funn">
   <h2>Funn<?= $sevF ? ' – ' . SCAN_SEV_NO[$sevF] : '' ?> <span class="muted">– Nuclei <?= h($l['nuclei'] ?: '') ?>, maler <?= h($l['templates'] ?: '') ?></span></h2>
-  <?php $list = array_filter($l['findings'], fn($f) => !$sevF || $f['severity'] === $sevF);
+  <?php $list = array_filter($l['findings'], fn($f) => (!$sevF || $f['severity'] === $sevF) && !isset($accNet['net:' . $f['key']]));
   if (!$list): ?><p class="muted small">Ingen funn<?= $sevF ? ' med denne alvorlighetsgraden' : '' ?>. 👍</p><?php else: ?>
   <div class="findings">
   <?php foreach ($list as $f): ?>
@@ -639,7 +681,7 @@ end</pre>
       <summary>
         <span class="sev-pill sev-<?= h($f['severity']) ?>"><?= SCAN_SEV_NO[$f['severity']] ?? h($f['severity']) ?></span>
         <span class="f-name"><?= h($f['name']) ?><?= isset($newKeys[$f['key']]) ? ' <span class="tag new">ny</span>' : '' ?></span>
-        <span class="mono small f-where"><?= h($f['matched']) ?></span>
+        <span class="mono small f-where"><?= h($where($f['matched'], $f['ip'])) ?></span>
       </summary>
       <div class="f-body">
         <?php if ($f['cve'] || $f['cvss']): ?><p class="small">
@@ -650,6 +692,7 @@ end</pre>
         <?php if ($f['extracted']): ?><p class="small mono"><?= h(implode(', ', array_map('strval', $f['extracted']))) ?></p><?php endif; ?>
         <p class="small muted">Mal: <span class="mono"><?= h($f['id']) ?></span>
         <?php foreach ($f['refs'] as $r): if (!preg_match('#^https?://#i', $r)) continue; ?> · <a href="<?= h($r) ?>" target="_blank" rel="noopener noreferrer"><?= h(parse_url($r, PHP_URL_HOST) ?: $r) ?></a><?php endforeach; ?></p>
+        <?= accept_form('net:' . $f['key'], 'scan', ['title' => $f['name'], 'severity' => $f['severity']], $where($f['matched'], $f['ip'])) ?>
       </div>
     </details>
   <?php endforeach; ?>
@@ -657,15 +700,19 @@ end</pre>
   <?php endif; ?>
 </div>
 
+<?= accepted_section($accNet, 'scan') ?>
+
 <div class="card">
-  <h2>Verter og åpne porter</h2>
+  <h2>Verter og åpne porter <span class="muted">– gi enhetene navn, så vises de i funn og på tvers av skanninger</span></h2>
   <?php if (!$l['hosts']): ?><p class="muted small">Fant ingen verter som svarte.</p><?php else: ?>
   <table class="list admin">
     <thead><tr><th>IP</th><th>Navn</th><th>Nett</th><th>Åpne porter</th></tr></thead>
     <tbody>
     <?php foreach ($l['hosts'] as $ip => $hh): ?>
       <tr><td class="mono"><?= h((string)$ip) ?><?= in_array((string)$ip, $ch['new_hosts'] ?? [], true) ? ' <span class="tag new">ny</span>' : '' ?></td>
-        <td class="small"><?= h($hh['name']) ?></td><td class="small muted"><?= h($hh['target']) ?></td>
+        <td class="small"><form method="post" class="name-form"><?= csrf_field() ?><input type="hidden" name="a" value="device_name"><input type="hidden" name="p" value="scan"><input type="hidden" name="ip" value="<?= h((string)$ip) ?>">
+          <input name="name" maxlength="80" value="<?= h(device_name((string)$ip)) ?>" placeholder="<?= h($hh['name'] ?: 'Gi navn …') ?>"><button class="btn small ghost" title="Lagre navn"><svg class="i"><use href="#i-check"/></svg></button></form></td>
+        <td class="small muted"><?= h($hh['target']) ?></td>
         <td class="ports"><?php foreach ($hh['ports'] as $pp): ?><span class="port" title="<?= h(trim($pp['service'] . ' ' . $pp['version'])) ?>"><b><?= (int)$pp['port'] ?></b> <?= h($pp['service']) ?><?= $pp['version'] !== '' ? ' <i>' . h($pp['version']) . '</i>' : '' ?></span><?php endforeach; ?><?= !$hh['ports'] ? '<span class="muted small">–</span>' : '' ?></td></tr>
     <?php endforeach; ?>
     </tbody>
@@ -719,6 +766,234 @@ end</pre>
     <div class="wide"><button class="btn primary">Lagre</button></div>
   </form>
   <p class="muted small">Skanningen er laget for å være skånsom: ingen DoS-, fuzzing- eller inntrengende maler, og ingen tilbakekall til eksterne tjenester (Nuclei kjører med <code>-ni</code>). Den sjekker kjente sårbarheter (CVE), feilkonfigurasjon, utdaterte versjoner og eksponerte paneler.</p>
+</div>
+<?php endif; ?>
+<?php elseif ($p === 'agents'):
+    $base = (($_SERVER['HTTPS'] ?? '') === 'on' || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https' ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? 'portal');
+    $ago = function (?int $ts): string {
+        if (!$ts) return 'aldri';
+        $d = time() - $ts;
+        return $d < 90 ? 'nå nettopp' : ($d < 5400 ? round($d / 60) . ' min siden' : ($d < 172800 ? round($d / 3600) . ' t siden' : round($d / 86400) . ' d siden'));
+    };
+    $aid = (string)($_GET['id'] ?? '');
+    $conf = agents_conf();
+    if ($aid !== '' && isset($conf['agents'][$aid])):
+        $ag = $conf['agents'][$aid] + ['id' => $aid];
+        $d  = agent_data($aid) ?? [];
+        $rp = $d['report'] ?? ['meta' => [], 'packages' => [], 'updates' => [], 'ports' => [], 'users' => [], 'checks' => []];
+        $m  = $rp['meta'];
+        $online = ($ag['last_seen'] ?? 0) > time() - AGENT_ONLINE_SEC;
+        $acc = array_filter(accepted_all(), fn($k) => str_starts_with((string)$k, "agt:$aid:"), ARRAY_FILTER_USE_KEY);
+        $findings = array_filter((array)($d['findings'] ?? []), fn($f) => !isset($acc["agt:$aid:" . $f['key']]));
+        $counts = agent_counts($aid, $d);
+        $sevF = in_array($_GET['sev'] ?? '', VULN_SEVERITIES, true) ? $_GET['sev'] : '';
+        $hid = '<input type="hidden" name="id" value="' . h($aid) . '">';
+        $upt = (int)($m['uptime'] ?? 0); ?>
+<p><a href="?p=agents" class="back-link"><svg class="i"><use href="#i-left"/></svg> Alle agenter</a></p>
+<div class="card agent-head">
+  <div class="ah-title">
+    <span class="dot <?= $online ? 'up' : 'down' ?>"></span>
+    <div>
+      <h2><?= h(agent_display($ag)) ?> <span class="tag"><?= ($ag['os_family'] ?? '') === 'windows' ? 'Windows' : 'Linux' ?></span></h2>
+      <div class="muted small"><?= h($m['os_name'] ?? '') ?> · sist rapport <?= h($ago($ag['last_seen'] ?? 0)) ?><?= !empty($d['processing']) ? ' · regner ut funn …' : '' ?></div>
+    </div>
+    <form method="post" class="name-form ah-rename"><?= csrf_field() ?><input type="hidden" name="a" value="agent_rename"><input type="hidden" name="p" value="agents"><?= $hid ?>
+      <input name="name" maxlength="80" value="<?= h($ag['name'] ?? '') ?>" placeholder="Visningsnavn (valgfritt)"><button class="btn small ghost" title="Lagre navn"><svg class="i"><use href="#i-check"/></svg></button></form>
+  </div>
+  <dl class="agent-meta">
+    <div><dt>Vertsnavn</dt><dd class="mono"><?= h($m['fqdn'] ?? $ag['hostname'] ?? '') ?></dd></div>
+    <div><dt>IP</dt><dd class="mono"><?= h(str_replace(',', ', ', $m['ips'] ?? '')) ?: h($ag['ip'] ?? '') ?></dd></div>
+    <div><dt><?= ($ag['os_family'] ?? '') === 'windows' ? 'Bygg' : 'Kjerne' ?></dt><dd class="mono"><?= h($m['kernel'] ?? '') ?></dd></div>
+    <div><dt>Oppetid</dt><dd><?= $upt ? h(intdiv($upt, 86400) . ' d ' . intdiv($upt % 86400, 3600) . ' t') : '–' ?></dd></div>
+    <div><dt>Maskin</dt><dd><?= h($m['cpu'] ?? '') ?><?= !empty($m['mem_mb']) ? ' · ' . round((int)$m['mem_mb'] / 1024) . ' GB minne' : '' ?></dd></div>
+    <div><dt>Disk</dt><dd><?= h($m['disk_root'] ?? '–') ?></dd></div>
+    <div><dt><?= ($ag['os_family'] ?? '') === 'windows' ? 'Domene' : 'Plattform' ?></dt><dd><?= h(($ag['os_family'] ?? '') === 'windows' ? ($m['domain'] ?? '') : ($m['virt'] ?? '')) ?></dd></div>
+    <div><dt>Oppdateringer</dt><dd><?= (int)($d['updates_security'] ?? 0) ?> sikkerhet · <?= (int)($d['updates_total'] ?? 0) ?> totalt<?= ($m['reboot_required'] ?? '0') === '1' ? ' · <span class="tag warn">omstart</span>' : '' ?></dd></div>
+    <div><dt>Sist oppdatert</dt><dd><?= !empty($m['last_upgrade']) ? h(date('d.m.Y', (int)$m['last_upgrade'])) : '–' ?></dd></div>
+    <div><dt>Støtte til</dt><dd><?= !empty($d['eol']) ? h(date('d.m.Y', (int)$d['eol']['ts'])) : '<span class="muted">ukjent</span>' ?></dd></div>
+    <div><dt>CVE-database</dt><dd><?= h(($d['osv']['status'] ?? '–') === 'ok' ? 'OSV · ' . ($d['osv']['eco'] ?? '') . ((int)($d['osv']['unfixed'] ?? 0) ? ' · ' . (int)$d['osv']['unfixed'] . ' uten rettelse ennå' : '') : (($ag['os_family'] ?? '') === 'windows' ? 'Windows Update' : ($d['osv']['status'] ?? '–'))) ?></dd></div>
+    <div><dt>Agent</dt><dd>v<?= h($m['agent_version'] ?? '?') ?> · registrert <?= h(date('d.m.Y', (int)($ag['created'] ?? 0))) ?></dd></div>
+  </dl>
+</div>
+
+<div class="sev-tiles">
+  <?php foreach (VULN_SEVERITIES as $s): ?>
+  <a class="sev-tile sev-<?= $s ?><?= $sevF === $s ? ' on' : '' ?>" href="?p=agents&amp;id=<?= h($aid) ?><?= $sevF === $s ? '' : '&amp;sev=' . $s ?>#funn"><b><?= (int)$counts[$s] ?></b><span><?= VULN_SEV_NO[$s] ?></span></a>
+  <?php endforeach; ?>
+  <div class="sev-tile"><b><?= count($rp['packages']) ?></b><span><?= ($ag['os_family'] ?? '') === 'windows' ? 'Programmer' : 'Pakker' ?></span></div>
+  <div class="sev-tile"><b><?= count($acc) ?></b><span>Godkjent</span></div>
+</div>
+
+<div class="card" id="funn">
+  <h2>Funn<?= $sevF ? ' – ' . VULN_SEV_NO[$sevF] : '' ?></h2>
+  <?php $list = array_filter($findings, fn($f) => !$sevF || $f['severity'] === $sevF);
+  if (!$d): ?><p class="muted small">Venter på første rapport fra agenten.</p>
+  <?php elseif (!$list): ?><p class="muted small">Ingen funn<?= $sevF ? ' med denne alvorlighetsgraden' : '' ?>. 👍</p>
+  <?php else: ?>
+  <?php
+    // Mange ventende oppdateringer samles i én gruppe, så viktige funn ikke drukner
+    $upd = array_filter($list, fn($f) => $f['kind'] === 'update');
+    $groupUpd = count($upd) > 4;
+    $main = $groupUpd ? array_filter($list, fn($f) => $f['kind'] !== 'update') : $list;
+    $renderList = [['items' => $main, 'group' => false]];
+    if ($groupUpd) $renderList[] = ['items' => $upd, 'group' => true];
+  ?>
+  <?php foreach ($renderList as $blk):
+    if (!$blk['items']) continue;
+    if ($blk['group']):
+      $top = array_reduce($blk['items'], fn($c, $f) => sev_max($c, $f['severity']), 'low'); ?>
+  <details class="finding-group sev-<?= h($top) ?>">
+    <summary><span class="sev-pill sev-<?= h($top) ?>"><?= VULN_SEV_NO[$top] ?></span><span class="f-name"><?= count($blk['items']) ?> sikkerhetsoppdateringer venter</span>
+      <span class="small muted"><?= ($ag['os_family'] ?? '') === 'windows' ? 'Installer via Windows Update' : 'Løses med apt upgrade / dnf upgrade' ?></span></summary>
+  <?php endif; ?>
+  <div class="findings">
+  <?php foreach ($blk['items'] as $f): $isNew = ($d['seen'][$f['key']] ?? 0) > time() - 86400 && ($d['seen'][$f['key']] ?? 0) > (int)($ag['created'] ?? 0) + 7200; ?>
+    <details class="finding sev-<?= h($f['severity']) ?>">
+      <summary>
+        <span class="sev-pill sev-<?= h($f['severity']) ?>"><?= VULN_SEV_NO[$f['severity']] ?></span>
+        <span class="f-name"><?= h($f['title']) ?><?= $isNew ? ' <span class="tag new">ny</span>' : '' ?></span>
+        <span class="small f-where"><?= h(['cve' => 'Sårbar pakke', 'update' => 'Oppdatering', 'check' => 'Herding', 'eol' => 'OS-støtte'][$f['kind']] ?? '') ?></span>
+      </summary>
+      <div class="f-body">
+        <?php if ($f['cves']): ?><p class="small"><?php foreach (array_slice($f['cves'], 0, 20) as $c): ?><a class="tag chg" href="https://nvd.nist.gov/vuln/detail/<?= h(rawurlencode($c)) ?>" target="_blank" rel="noopener noreferrer"><?= h($c) ?></a><?php endforeach; ?></p><?php endif; ?>
+        <?php if ($f['detail'] !== ''): ?><p class="small f-detail"><?= nl2br(h($f['detail'])) ?></p><?php endif; ?>
+        <?php if ($f['fix'] !== ''): ?><p class="small"><strong>Tiltak:</strong> <?= h($f['fix']) ?></p><?php endif; ?>
+        <?= accept_form("agt:$aid:" . $f['key'], 'agents', $f, agent_display($ag), $hid) ?>
+      </div>
+    </details>
+  <?php endforeach; ?>
+  </div>
+  <?php if ($blk['group']): ?></details><?php endif; ?>
+  <?php endforeach; ?>
+  <?php endif; ?>
+</div>
+
+<?= accepted_section($acc, 'agents', $hid) ?>
+
+<div class="agent-grid">
+  <div class="card">
+    <h2>Herding</h2>
+    <?php if (!$rp['checks']): ?><p class="muted small">Ingen data.</p><?php else: ?>
+    <table class="list admin checks">
+      <tbody>
+      <?php foreach ($rp['checks'] as $c): ?>
+        <tr class="chk-<?= h($c['status']) ?>">
+          <td class="chk-ico"><?= ['pass' => '<span class="ok">✓</span>', 'fail' => '<span class="bad">✕</span>', 'info' => '<span class="inf">i</span>'][$c['status']] ?? '<span class="muted">–</span>' ?></td>
+          <td><?= h(AGENT_CHECK_LABEL[$c['id']] ?? $c['id']) ?></td>
+          <td class="small muted"><?= h($c['detail']) ?></td>
+        </tr>
+      <?php endforeach; ?>
+      </tbody>
+    </table>
+    <?php endif; ?>
+  </div>
+
+  <div class="card">
+    <h2>Brukere <span class="muted">– <?= ($ag['os_family'] ?? '') === 'windows' ? 'lokale og medlemmer av Administratorer' : 'med innlogging eller sudo' ?></span></h2>
+    <?php if (!$rp['users']): ?><p class="muted small">Ingen data.</p><?php else: ?>
+    <table class="list admin">
+      <thead><tr><th>Bruker</th><th>Rolle</th><th>Detaljer</th></tr></thead>
+      <tbody>
+      <?php foreach ($rp['users'] as $u): ?>
+        <tr class="<?= $u['enabled'] === '1' ? '' : 'off' ?>"><td class="mono"><?= h($u['name']) ?></td>
+          <td><?= $u['admin'] === '1' ? '<span class="tag warn">admin</span>' : '<span class="tag">bruker</span>' ?><?= $u['enabled'] === '1' ? '' : ' <span class="tag">deaktivert</span>' ?></td>
+          <td class="small muted"><?= h($u['detail']) ?></td></tr>
+      <?php endforeach; ?>
+      </tbody>
+    </table>
+    <?php endif; ?>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Porter som lytter <span class="muted">– <?= count($rp['ports']) ?></span></h2>
+  <?php if (!$rp['ports']): ?><p class="muted small">Ingen data.</p><?php else: ?>
+  <div class="port-list">
+    <?php foreach ($rp['ports'] as $pt):
+      $local = preg_match('/^(127\.|::1$|localhost)/', $pt['address']);
+      $all = in_array($pt['address'], ['0.0.0.0', '::', '*', '[::]'], true); ?>
+    <span class="port<?= $local ? ' lo' : '' ?>" title="<?= h($pt['proto'] . ' ' . $pt['address'] . ':' . $pt['port']) ?>"><b><?= h($pt['port']) ?></b>/<?= h($pt['proto']) ?> <?= h($pt['process']) ?> <i><?= $local ? 'lokal' : ($all ? 'alle' : h($pt['address'])) ?></i></span>
+    <?php endforeach; ?>
+  </div>
+  <?php endif; ?>
+</div>
+
+<?php if ($rp['updates']): ?>
+<details class="card">
+  <summary><h2>Ventende oppdateringer <span class="muted">– <?= count($rp['updates']) ?>, <?= (int)($d['updates_security'] ?? 0) ?> sikkerhet</span></h2></summary>
+  <table class="list admin">
+    <thead><tr><th><?= ($ag['os_family'] ?? '') === 'windows' ? 'KB' : 'Pakke' ?></th><th><?= ($ag['os_family'] ?? '') === 'windows' ? 'Tittel' : 'Versjon' ?></th><th></th></tr></thead>
+    <tbody>
+    <?php foreach ($rp['updates'] as $u): ?>
+      <tr><td class="mono small"><?= h($u['id']) ?></td>
+        <td class="small"><?= h($u['title'] !== '' ? $u['title'] : $u['current'] . ' → ' . $u['new']) ?></td>
+        <td class="r"><?= $u['security'] === '1' ? '<span class="tag gone">sikkerhet' . ($u['severity'] !== '' ? ' · ' . h($u['severity']) : '') . '</span>' : '' ?></td></tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+</details>
+<?php endif; ?>
+
+<details class="card">
+  <summary><h2><?= ($ag['os_family'] ?? '') === 'windows' ? 'Installerte programmer' : 'Installerte pakker' ?> <span class="muted">– <?= count($rp['packages']) ?></span></h2></summary>
+  <table class="list admin">
+    <thead><tr><th>Navn</th><th>Versjon</th><th><?= ($ag['os_family'] ?? '') === 'windows' ? 'Utgiver' : 'Kildepakke' ?></th></tr></thead>
+    <tbody>
+    <?php foreach ($rp['packages'] as $pk): ?>
+      <tr><td class="small"><?= h($pk['name']) ?></td><td class="mono small"><?= h($pk['version']) ?></td><td class="small muted"><?= h(($ag['os_family'] ?? '') === 'windows' ? $pk['extra'] : $pk['source']) ?></td></tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+</details>
+
+<div class="card danger-zone">
+  <h2>Fjern agenten</h2>
+  <p class="muted small">Sletter all data og tilbakekaller tokenet. Agenten på maskinen får «ukjent agent» ved neste rapport – avinstaller den med <code><?= ($ag['os_family'] ?? '') === 'windows' ? '-Uninstall' : 'linkportal-agent --uninstall' ?></code>.</p>
+  <form method="post" data-confirm="Slette <?= h(agent_display($ag)) ?> og alle dataene?"><?= csrf_field() ?><input type="hidden" name="a" value="agent_delete"><input type="hidden" name="p" value="agents"><?= $hid ?><button class="btn danger">Slett agenten</button></form>
+</div>
+
+<?php else:
+    $list = agents_list();
+    $sum = agents_summary();
+    $key = agents_enroll_key(); ?>
+<?php if ($list): ?>
+<div class="sev-tiles">
+  <?php foreach (VULN_SEVERITIES as $s): ?><div class="sev-tile sev-<?= $s ?>"><b><?= (int)$sum['counts'][$s] ?></b><span><?= VULN_SEV_NO[$s] ?></span></div><?php endforeach; ?>
+  <div class="sev-tile"><b><?= (int)$sum['total'] - (int)$sum['offline'] ?><small>/<?= (int)$sum['total'] ?></small></b><span>Agenter på nett</span></div>
+  <div class="sev-tile"><b><?= (int)$sum['security_updates'] ?></b><span>Sikkerhetsoppdat.</span></div>
+</div>
+<div class="card">
+  <h2>Maskiner</h2>
+  <table class="list admin agents">
+    <thead><tr><th>Maskin</th><th>OS</th><th>IP</th><th>Sist sett</th><th>Funn</th><th>Oppdateringer</th></tr></thead>
+    <tbody>
+    <?php foreach ($list as $ag): $dd = $ag['data'] ?? []; ?>
+      <tr>
+        <td><a href="?p=agents&amp;id=<?= h($ag['id']) ?>" class="agent-link"><span class="dot <?= $ag['online'] ? 'up' : 'down' ?>"></span><strong><?= h(agent_display($ag)) ?></strong></a>
+          <?php if (($ag['name'] ?? '') !== ''): ?><span class="muted small mono"> <?= h($ag['hostname']) ?></span><?php endif; ?></td>
+        <td class="small"><?= h(($dd['os_name'] ?? '') ?: ($ag['os'] ?? '')) ?><?= !empty($dd['eol']) && $dd['eol']['ts'] < time() ? ' <span class="tag gone">uten støtte</span>' : '' ?></td>
+        <td class="mono small"><?= h($ag['ip'] ?? '') ?></td>
+        <td class="small<?= $ag['online'] ? '' : ' bad' ?>"><?= h($ago($ag['last_seen'] ?? 0)) ?></td>
+        <td class="nowrap"><?php $any = false; foreach (VULN_SEVERITIES as $s): if (!$ag['counts'][$s]) continue; $any = true; ?><span class="vc-pill sev-<?= $s ?>"><b><?= (int)$ag['counts'][$s] ?></b> <?= VULN_SEV_NO[$s] ?></span> <?php endforeach; ?><?= $any ? '' : '<span class="vc-pill ok">Ingen</span>' ?></td>
+        <td class="small"><?= (int)($dd['updates_security'] ?? 0) ?> sikk. / <?= (int)($dd['updates_total'] ?? 0) ?><?= !empty($dd['reboot']) ? ' <span class="tag warn">omstart</span>' : '' ?></td>
+      </tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+</div>
+<?php endif; ?>
+
+<div class="card">
+  <h2>Installer agent <span class="muted">– Linux (Debian/Ubuntu/RHEL) og Windows (10/11, Server 2016+)</span></h2>
+  <p class="muted small">Agenten samler inn OS, pakker/programmer, ventende oppdateringer, herding, brukere og porter, og sender til portalen hver time. Den trenger bare å nå <code><?= h($base) ?>/agent.php</code>. Den kjører som root/SYSTEM, men sender aldri passord eller filinnhold.</p>
+  <h3>Linux (som root)</h3>
+  <pre class="mono small code">curl -fsSL <?= h($base) ?>/agent/linkportal-agent.sh | sudo bash -s -- --install --url <?= h($base) ?> --key <?= h($key) ?></pre>
+  <h3>Windows (PowerShell som administrator)</h3>
+  <pre class="mono small code">iwr <?= h($base) ?>/agent/linkportal-agent.ps1 -UseBasicParsing -OutFile $env:TEMP\lpa.ps1
+powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url <?= h($base) ?> -Key <?= h($key) ?></pre>
+  <p class="muted small">Selvsignert sertifikat? Legg til <code>--insecure</code> / <code>-Insecure</code>. Står maskinene i andre nett enn de som har tilgang til portalen, må de slippes inn med <code>sudo ./install.sh --agent-allow 10.0.0.0/8,…</code>.
+  Samme vertsnavn registreres som samme agent ved reinstallasjon.</p>
+  <form method="post" class="inline" data-confirm="Lage ny registreringsnøkkel? Agenter som alt er installert, fortsetter å virke."><?= csrf_field() ?><input type="hidden" name="a" value="agent_rotate"><input type="hidden" name="p" value="agents"><button class="btn small">Lag ny registreringsnøkkel</button></form>
 </div>
 <?php endif; ?>
 <?php endif;

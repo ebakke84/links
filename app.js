@@ -298,7 +298,9 @@ function portal(CFG) {
         const el = byId.get(it.id);
         if (!el) return;
         grid.appendChild(el);   // rekkefølge
-        WIDTHS.forEach((w) => el.classList.toggle('span-' + w, it.w === w));
+        el.dataset.span = String(it.w);
+        el.style.height = it.hgt ? it.hgt + 'px' : '';
+        el.classList.toggle('w-fixh', !!it.hgt);
         el.classList.toggle('w-compact', !!it.c);
         el.classList.toggle('w-off', !!it.h);
         if (editing) decorate(el, it);
@@ -323,7 +325,7 @@ function portal(CFG) {
       list.forEach((el, i) => { el.style.gridRowEnd = 'span ' + Math.max(1, Math.ceil((hs[i] + GAP) / ROW)); });
       const rows = new Map();
       list.forEach((el, i) => {
-        if (!el.matches('.fw-card, .w-status, .w-vuln')) return;
+        if (!el.matches('.fw-card, .w-status, .w-vuln') || el.classList.contains('w-fixh')) return;
         const k = el.offsetTop;
         if (!rows.has(k)) rows.set(k, []);
         rows.get(k).push(i);
@@ -354,7 +356,14 @@ function portal(CFG) {
         <button type="button" data-dmove="1" title="Flytt fremover">${icon('right')}</button>
         <span class="w-sizes">${WIDTHS.map((w) => `<button type="button" data-dw="${w}" class="${it.w === w ? 'on' : ''}" title="Bredde ${WLABEL[w]}">${WLABEL[w]}</button>`).join('')}</span>
         ${COMPACTABLE(it.id) ? `<button type="button" data-dc title="${it.c ? 'Utvidet visning' : 'Kompakt visning'}">${icon(it.c ? 'expand' : 'shrink')}</button>` : ''}
+        ${it.hgt ? `<button type="button" data-dah title="Automatisk høyde (${it.hgt} px nå)">↕ auto</button>` : ''}
         <button type="button" data-dh title="Skjul">${icon('eyeoff')}</button>`;
+      if (!el.querySelector(':scope > .w-rs')) {
+        const h = document.createElement('span');
+        h.className = 'w-rs';
+        h.title = 'Dra for å endre bredde og høyde · dobbeltklikk for automatisk høyde';
+        el.appendChild(h);
+      }
     }
     function renderHidden() {
       const off = items().filter((it) => it.h && grid.querySelector(`[data-w="${CSS.escape(it.id)}"]`));
@@ -388,7 +397,7 @@ function portal(CFG) {
       $('dash-bar').hidden = !on;
       $('dash-edit').classList.toggle('on', on);
       if (!on) {
-        els().forEach((el) => { el.draggable = false; el.querySelector(':scope > .w-ctl')?.remove(); });
+        els().forEach((el) => { el.draggable = false; el.querySelector(':scope > .w-ctl')?.remove(); el.querySelector(':scope > .w-rs')?.remove(); });
         $('dash-saved').textContent = '';
       }
       apply();
@@ -416,6 +425,7 @@ function portal(CFG) {
         if (b.dataset.dw) s[i].w = +b.dataset.dw;
         else if ('dc' in b.dataset) s[i].c = !s[i].c;
         else if ('dh' in b.dataset) s[i].h = true;
+        else if ('dah' in b.dataset) s[i].hgt = null;
         else if (b.dataset.dmove) {
           // hopp over skjulte og widgets som ikke vises nå
           const vis = (x) => !x.h && grid.querySelector(`[data-w="${CSS.escape(x.id)}"]:not([hidden])`);
@@ -426,6 +436,43 @@ function portal(CFG) {
         }
       });
     }, true);
+
+    // Endre størrelse: håndtaket nede til høyre. Bredden snapper til kolonner (2–12), høyden er fri.
+    grid.addEventListener('pointerdown', (e) => {
+      const hnd = e.target.closest('.w-rs');
+      if (!editing || !hnd) return;
+      e.preventDefault(); e.stopPropagation();
+      const el = hnd.closest('.w'), id = el.dataset.w;
+      const gr = grid.getBoundingClientRect(), r0 = el.getBoundingClientRect();
+      const colW = (gr.width - 11 * GAP) / 12;
+      const single = getComputedStyle(grid).gridTemplateColumns.split(' ').length < 12 || window.innerWidth <= 760;
+      el.draggable = false; el.classList.add('resizing');
+      hnd.setPointerCapture(e.pointerId);
+      let cols = +el.dataset.span || 6, hgt = Math.round(r0.height);
+      const move = (ev) => {
+        if (!single) cols = Math.max(2, Math.min(12, Math.round((ev.clientX - r0.left + GAP) / (colW + GAP))));
+        hgt = Math.max(90, Math.min(2000, Math.round(ev.clientY - r0.top)));
+        el.dataset.span = String(cols);
+        el.style.height = hgt + 'px';
+        el.classList.add('w-fixh');
+        el.dataset.sizeTip = `${cols}/12 · ${hgt} px`;
+        pack();
+      };
+      const up = () => {
+        hnd.removeEventListener('pointermove', move);
+        hnd.removeEventListener('pointerup', up);
+        el.classList.remove('resizing'); delete el.dataset.sizeTip;
+        change((st) => { const it = st.find((x) => x.id === id); if (it) { it.w = cols; it.hgt = hgt; } });
+      };
+      hnd.addEventListener('pointermove', move);
+      hnd.addEventListener('pointerup', up);
+    });
+    grid.addEventListener('dblclick', (e) => {
+      const hnd = e.target.closest('.w-rs');
+      if (!editing || !hnd) return;
+      const id = hnd.closest('.w').dataset.w;
+      change((st) => { const it = st.find((x) => x.id === id); if (it) it.hgt = null; });
+    });
 
     // Dra og slipp (mus/styreflate). På mobil brukes pilene.
     grid.addEventListener('dragstart', (e) => {
@@ -1507,6 +1554,157 @@ function portal(CFG) {
     pollFw();
     setInterval(pollFw, CFG.fgt.interval * 1000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) pollFw(); });
+  }
+
+  // -------------------------------------------------------------
+  //  Detaljvindu for brannmur: historikk (7 dager), grensesnitt, VPN, HA og hendelser
+  // -------------------------------------------------------------
+  const fwDlg = $('fw-dlg');
+  let fdId = null, fdRange = '24h', fdTimer = null, fdIf = '';
+  const fmtTime = (t, range) => {
+    const d = new Date(t * 1000);
+    return range === '7d' ? d.toLocaleDateString('nb-NO', { weekday: 'short', day: 'numeric' }) + ' ' + d.toLocaleTimeString('nb-NO', { hour: '2-digit', minute: '2-digit' })
+      : d.toLocaleTimeString('nb-NO', { hour: '2-digit', minute: '2-digit' });
+  };
+  const fmtNum = (v, unit) => (v == null ? '–' : unit === 'bps' ? fmtBps(v) : unit === '%' ? `${Math.round(v)} %` : nf.format(Math.round(v)));
+
+  // Linjegraf i SVG med akser, brudd ved manglende data og hover-verdier
+  function lineChart(title, t, series, unit, opts = {}) {
+    // Bredden i viewBox = faktisk bredde i piksler, så tekst og streker ikke strekkes
+    const W = Math.max(280, Math.round(opts.w || 640)), H = opts.h || 170, L = unit === 'bps' ? 74 : 44, R = 8, T = 10, B = 22;
+    const vals = series.flatMap((s) => s.v.filter((x) => x != null));
+    let max = opts.max ?? Math.max(1, ...vals) * 1.08;
+    if (opts.max == null) {   // «pent» steg: 1, 2, 2,5 eller 5 × 10^n, heltall for antall
+      const raw = max / 4, p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
+      let step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+      if (unit === 'n') step = Math.max(1, Math.ceil(step));
+      max = step * 4;
+    }
+    const n = t.length;
+    const x = (i) => L + (n > 1 ? (i / (n - 1)) * (W - L - R) : 0);
+    const y = (v) => T + (1 - v / max) * (H - T - B);
+    const path = (v) => { let d = '', pen = false; v.forEach((val, i) => { if (val == null) { pen = false; return; } d += `${pen ? 'L' : 'M'}${x(i).toFixed(1)},${y(val).toFixed(1)}`; pen = true; }); return d; };
+    const area = (v) => { const segs = []; let cur = []; v.forEach((val, i) => { if (val == null) { if (cur.length) segs.push(cur); cur = []; } else cur.push(i); }); if (cur.length) segs.push(cur);
+      return segs.filter((s) => s.length > 1).map((s) => `M${x(s[0]).toFixed(1)},${y(0)}` + s.map((i) => `L${x(i).toFixed(1)},${y(v[i]).toFixed(1)}`).join('') + `L${x(s[s.length - 1]).toFixed(1)},${y(0)}Z`).join(''); };
+    let grid = '';
+    for (let k = 0; k <= 4; k++) { const v = (max * k) / 4, yy = y(v); grid += `<line class="ch-grid" x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/><text class="ch-y" x="${L - 6}" y="${yy + 3}">${esc(fmtNum(v, unit))}</text>`; }
+    for (let k = 0; k < 5 && n > 1; k++) { const i = Math.round((k / 4) * (n - 1)); grid += `<text class="ch-x" x="${x(i)}" y="${H - 5}" text-anchor="${k === 0 ? 'start' : k === 4 ? 'end' : 'middle'}">${esc(fmtTime(t[i], fdRange))}</text>`; }
+    // Perioder uten svar (ok = 0) skraveres
+    let gaps = '';
+    if (opts.ok) opts.ok.forEach((o, i) => { if (o === 0) gaps += `<rect class="ch-down" x="${x(i) - (W - L - R) / Math.max(1, n - 1) / 2}" y="${T}" width="${Math.max(1, (W - L - R) / Math.max(1, n - 1))}" height="${H - T - B}"/>`; });
+    const lines = series.map((s, k) => `${k === 0 && opts.area ? `<path class="ch-area" d="${area(s.v)}"/>` : ''}<path class="ch-line ${s.cls}" d="${path(s.v)}"/>`).join('');
+    const legend = series.map((s) => `<span class="ch-k ${s.cls}">${esc(s.name)}</span>`).join('');
+    const data = esc(JSON.stringify({ t, s: series.map((s) => ({ n: s.name, c: s.cls, v: s.v })), unit, L, R, W }));
+    return `<div class="chart"><div class="ch-head"><b>${esc(title)}</b><span class="ch-legend">${legend}</span></div>
+      <div class="ch-wrap" data-chart="${data}"><svg viewBox="0 0 ${W} ${H}" class="ch-svg">${gaps}${grid}${lines}<line class="ch-cursor" x1="0" x2="0" y1="${T}" y2="${H - B}" visibility="hidden"/></svg><div class="ch-tip" hidden></div></div></div>`;
+  }
+  // Hover: finn nærmeste punkt og vis verdiene
+  fwDlg?.addEventListener('mousemove', (e) => {
+    const w = e.target.closest('.ch-wrap');
+    fwDlg.querySelectorAll('.ch-wrap').forEach((o) => { if (o !== w) { o.querySelector('.ch-tip').hidden = true; o.querySelector('.ch-cursor').setAttribute('visibility', 'hidden'); } });
+    if (!w) return;
+    const d = JSON.parse(w.dataset.chart), r = w.getBoundingClientRect();
+    const sx = ((e.clientX - r.left) / r.width) * d.W;
+    const n = d.t.length; if (n < 2) return;
+    const i = Math.max(0, Math.min(n - 1, Math.round(((sx - d.L) / (d.W - d.L - d.R)) * (n - 1))));
+    const cx = d.L + (i / (n - 1)) * (d.W - d.L - d.R);
+    const cur = w.querySelector('.ch-cursor'); cur.setAttribute('x1', cx); cur.setAttribute('x2', cx); cur.setAttribute('visibility', 'visible');
+    const tip = w.querySelector('.ch-tip');
+    tip.innerHTML = `<b>${esc(new Date(d.t[i] * 1000).toLocaleString('nb-NO', { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}</b>` + d.s.map((s) => `<span class="ch-k ${s.c}">${esc(s.n)}: ${esc(fmtNum(s.v[i], d.unit))}</span>`).join('');
+    tip.hidden = false;
+    const px = (cx / d.W) * r.width;
+    tip.style.left = Math.min(r.width - tip.offsetWidth - 4, Math.max(4, px + 12)) + 'px';
+  });
+  fwDlg?.addEventListener('mouseleave', () => fwDlg.querySelectorAll('.ch-tip').forEach((t) => { t.hidden = true; }));
+
+  async function loadFwDetail() {
+    if (!fdId) return;
+    let d;
+    try { d = await api({ a: 'fgt_detail', id: fdId, range: fdRange }); if (d.error) throw new Error(d.error); }
+    catch (e) { $('fd-body').innerHTML = errBox('Kunne ikke hente data: ' + e.message); return; }
+    const v = d.dev, h = d.hist, s = h.series;
+    $('fd-name').textContent = v.name;
+    $('fd-dot').className = 'dot ' + (v.ok ? 'up' : 'down');
+    $('fd-sub').textContent = [fmtModel(v.serial), fmtVer(v.version), v.sysname, v.serial, v.host].filter(Boolean).join(' · ');
+    const ifNames = Object.keys(h.ifs);
+    if (fdIf && !h.ifs[fdIf]) fdIf = '';
+    const trIn = fdIf ? h.ifs[fdIf].in : s.in, trOut = fdIf ? h.ifs[fdIf].out : s.out;
+    const avg = (a) => { const f = a.filter((x) => x != null); return f.length ? f.reduce((p, c) => p + c, 0) / f.length : null; };
+    const peak = (a) => { const f = a.filter((x) => x != null); return f.length ? Math.max(...f) : null; };
+    const avail = s.ok.filter((o) => o != null); const up = avail.length ? (100 * avail.filter((o) => o === 1).length) / avail.length : null;
+    const evIco = { ok: '✓', dn: '✕', wn: '!', info: 'i' };
+    const allIfs = [...d.ifs].sort((a, b) => ((b.in || 0) + (b.out || 0)) - ((a.in || 0) + (a.out || 0)) || a.name.localeCompare(b.name));
+    const vpn = Object.entries(d.vpn || {}).sort((a, b) => (a[1] === b[1] ? a[0].localeCompare(b[0]) : a[1] ? 1 : -1));
+    const empty = !h.samples;
+    const bw = $('fd-body').clientWidth - 36, narrow = bw < 860;
+    const cw = { w: bw - 26, h: 210 }, hw = { w: narrow ? bw - 26 : (bw - 12) / 2 - 26 };
+
+    $('fd-body').innerHTML = `
+      <div class="fd-kpis">
+        <div><span>Tilgjengelighet</span><b class="${up != null && up < 99.5 ? 'wn' : ''}">${up == null ? '–' : up.toFixed(up >= 99.95 ? 0 : 2).replace('.', ',') + ' %'}</b><small>i perioden</small></div>
+        <div><span>Trafikk inn</span><b>${fmtBps(avg(trIn))}</b><small>snitt · topp ${fmtBps(peak(trIn))}</small></div>
+        <div><span>Trafikk ut</span><b>${fmtBps(avg(trOut))}</b><small>snitt · topp ${fmtBps(peak(trOut))}</small></div>
+        <div><span>CPU</span><b>${v.cpu ?? '–'} %</b><small>snitt ${fmtNum(avg(s.cpu), '%')} · topp ${fmtNum(peak(s.cpu), '%')}</small></div>
+        <div><span>Minne</span><b>${v.mem ?? '–'} %</b><small>${v.mem_mb ? Math.round(v.mem_mb / 1024) + ' GB' : ''}${v.disk != null ? ' · disk ' + v.disk + ' %' : ''}</small></div>
+        <div><span>Oppetid</span><b>${fmtUptime(v.uptime)}</b><small>${v.ha_mode > 1 ? `HA ${v.ha_mode === 2 ? 'A-A' : 'A-P'} · ${v.ha.length} medlemmer` : 'frittstående'}</small></div>
+      </div>
+      ${empty ? `<p class="fd-note muted small">Ingen historikk ennå. Innsamleren lagrer et punkt i minuttet (linkportal-fgt.timer) – grafene fylles etter hvert.</p>` : ''}
+      <div class="fd-charts">
+        <div class="fd-wide">
+          <div class="fd-ifsel">${['', ...ifNames].map((n) => `<button type="button" data-if="${esc(n)}" class="${n === fdIf ? 'on' : ''}">${n ? esc(n) : 'Sum WAN'}</button>`).join('')}</div>
+          ${lineChart('Trafikk' + (fdIf ? ' – ' + fdIf : ''), s.t, [{ name: 'Inn', cls: 'c-in', v: trIn }, { name: 'Ut', cls: 'c-out', v: trOut }], 'bps', { area: true, ok: s.ok, ...cw })}
+        </div>
+        ${lineChart('CPU og minne', s.t, [{ name: 'CPU', cls: 'c-cpu', v: s.cpu }, { name: 'Minne', cls: 'c-mem', v: s.mem }], '%', { max: 100, ok: s.ok, ...hw })}
+        ${lineChart('Sesjoner', s.t, [{ name: 'Sesjoner', cls: 'c-ses', v: s.ses }], 'n', { area: true, ok: s.ok, ...hw })}
+        ${s.vt.some((x) => x) ? lineChart('VPN-tunneler oppe', s.t, [{ name: 'Oppe', cls: 'c-vpn', v: s.vu }, { name: 'Totalt', cls: 'c-tot', v: s.vt }], 'n', { ok: s.ok, ...hw }) : ''}
+        ${lineChart('Nye sesjoner per sekund', s.t, [{ name: 'Nye/s', cls: 'c-sr', v: s.sr }], 'n', { ok: s.ok, ...hw })}
+      </div>
+      <div class="fd-grid">
+        <section class="fd-card">
+          <h3>Hendelser <span class="muted">– ${d.events.length}</span></h3>
+          ${d.events.length ? `<ul class="fd-events">${d.events.map((e) => `<li class="ev-${esc(e.l)}"><span class="ev-ico">${evIco[e.l] || 'i'}</span><span class="ev-m">${esc(e.m)}</span><time>${esc(new Date(e.t * 1000).toLocaleString('nb-NO', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}</time></li>`).join('')}</ul>` : '<p class="muted small">Ingen hendelser i perioden.</p>'}
+        </section>
+        <section class="fd-card">
+          <h3>Grensesnitt <span class="muted">– ${allIfs.filter((i) => i.up).length} av ${allIfs.length} oppe</span></h3>
+          <table class="fd-table"><thead><tr><th>Navn</th><th>Hastighet</th><th class="r">Inn</th><th class="r">Ut</th></tr></thead><tbody>
+          ${allIfs.map((i) => `<tr class="${i.up ? '' : 'off'}"><td><span class="dot ${i.up ? 'up' : 'down'}"></span> <b>${esc(i.name)}</b>${i.alias ? ` <span class="muted">${esc(i.alias)}</span>` : ''}</td><td class="muted">${i.speed ? (i.speed >= 1000 ? i.speed / 1000 + ' Gbit/s' : i.speed + ' Mbit/s') : '–'}</td><td class="r c-in">${fmtBps(i.in)}</td><td class="r c-out">${fmtBps(i.out)}</td></tr>`).join('')}
+          </tbody></table>
+        </section>
+        ${vpn.length ? `<section class="fd-card"><h3>IPsec-tunneler <span class="muted">– ${v.vpn_up} av ${v.vpn_total} oppe</span></h3>
+          <ul class="fd-vpn">${vpn.map(([n, u]) => `<li class="${u ? '' : 'down'}"><span class="dot ${u ? 'up' : 'down'}"></span>${esc(n)}<span class="muted">${u ? 'oppe' : 'nede'}</span></li>`).join('')}</ul></section>` : ''}
+        ${v.ha_mode > 1 ? `<section class="fd-card"><h3>HA-klynge <span class="muted">– ${v.ha_mode === 2 ? 'aktiv-aktiv' : 'aktiv-passiv'}</span></h3>
+          <table class="fd-table"><thead><tr><th>Medlem</th><th>Synk</th><th class="r">CPU</th><th class="r">Minne</th></tr></thead><tbody>
+          ${v.ha.map((m) => `<tr><td><b>${esc(m.name)}</b></td><td>${m.sync ? '<span class="tag new">synkronisert</span>' : '<span class="tag gone">ikke synk</span>'}</td><td class="r">${m.cpu} %</td><td class="r">${m.mem} %</td></tr>`).join('')}
+          </tbody></table></section>` : ''}
+      </div>`;
+  }
+  function openFw(id) {
+    fdId = id; fdIf = '';
+    $('fd-body').innerHTML = '<div class="fw-skel"></div>';
+    if (!fwDlg.open) fwDlg.showModal();
+    loadFwDetail();
+    clearInterval(fdTimer);
+    fdTimer = setInterval(() => { if (fwDlg.open && !document.hidden) loadFwDetail(); }, 60000);
+  }
+  if (fwDlg) {
+    $('groups').addEventListener('click', (e) => {
+      const card = e.target.closest('.fw-card');
+      if (!card || body.classList.contains('dash-edit') || e.target.closest('a,button,.w-ctl')) return;
+      openFw(card.dataset.fw);
+    });
+    $('fd-close').addEventListener('click', () => fwDlg.close());
+    fwDlg.addEventListener('close', () => { clearInterval(fdTimer); fdId = null; });
+    fwDlg.addEventListener('click', (e) => { if (e.target === fwDlg) fwDlg.close(); });
+    $('fd-range').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-r]'); if (!b) return;
+      fdRange = b.dataset.r;
+      $('fd-range').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+      loadFwDetail();
+    });
+    $('fd-body').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-if]'); if (!b) return;
+      fdIf = b.dataset.if; loadFwDetail();
+    });
   }
 
   // -------------------------------------------------------------

@@ -54,7 +54,7 @@ Kalkulatorene og verktøyene har hver sin undermeny, slik at bare ett verktøy v
 Lås opp (hengelåsen) og trykk **Tilpass**:
 
 - **Flytt:** dra et kort dit du vil ha det, eller bruk pilene ‹ › (fungerer også på mobil).
-- **Bredde:** ¼, ⅓, ½, ⅔ eller hel bredde. På smale skjermer legger kortene seg automatisk under hverandre.
+- **Størrelse:** dra i håndtaket nede til høyre. Bredden snapper til kolonner (2–12 av 12), høyden er fri, og innholdet scroller hvis kortet blir lavere enn innholdet. Dobbeltklikk på håndtaket eller trykk «↕ auto» for automatisk høyde. Knappene ¼, ⅓, ½, ⅔ og 1/1 gir raske bredder. På smale skjermer legger kortene seg under hverandre med automatisk høyde.
 - **Kompakt:** brannmur- og tjenestekortene kan vises uten graf og grensesnitt.
 - **Skjul:** skjulte kort ligger i linja øverst og kan hentes fram igjen.
 - **Tilbakestill** går tilbake til standardoppsettet.
@@ -72,7 +72,9 @@ Hengelåsen øverst bestemmer om lenkene kan endres. Er den låst, vises verken 
 - **Tekster:** alle menyer, knapper og overskrifter kan få egen tekst. Tomt felt gir standardteksten.
 - **Innstillinger:** sidetittel og undertittel, intervall for statussjekk, om siden er låst og om live status er på når den åpnes, og bytte av admin-passord.
 - **FortiGate:** legg til brannmurer med SNMPv3-bruker (authPriv: SHA256/SHA512 + AES), test tilkoblingen og velg hvilke grensesnitt som vises. Siden viser også FortiOS-kommandoene som trengs. Passordene lagres bare på serveren (`fortigate.json`, 600) og sendes aldri til nettleseren.
-- **Sårbarheter** (når skanneren er installert): velg nett som skal skannes og unntak, tidsplan (hver natt, ukentlig eller bare manuelt) og «Skann nå». Viser funn sortert etter alvorlighet med CVE-lenker og tiltak, verter og åpne porter med versjoner, og hva som er endret siden forrige skanning. Se [Sårbarhetsskanner](#sårbarhetsskanner).
+- **Nettverksskann** (når skanneren er installert): velg nett som skal skannes og unntak, tidsplan (hver natt, ukentlig eller bare manuelt) og «Skann nå». Viser funn sortert etter alvorlighet med CVE-lenker og tiltak, verter og åpne porter med versjoner, og hva som er endret siden forrige skanning. Gi enhetene navn, så vises navnet i funnene. Se [Sårbarhetsskanner](#sårbarhetsskanner).
+- **Agenter:** oversikt over Linux- og Windows-maskiner med agent, og en detaljside per maskin. Se [Agenter](#agenter).
+- **Godkjenne funn:** både nettverks- og agentfunn kan godkjennes med en kommentar («internt testmiljø», «kompenseres av brannmur»). Da telles de ikke lenger på forsiden, men ligger under «Godkjent» og kan angres.
 - **DNS** (når intern DNS er installert): legg til og slett soner, legg inn A- og CNAME-poster, og test oppslag mot DNS-serveren. Se [Intern DNS](#intern-dns).
 - **Data:** eksport og import av lenker (lim inn JSON, også fra den gamle portalen), gjenoppretting fra backup og oppdatering av MAC-produsentlisten.
 
@@ -164,6 +166,7 @@ Bak proxy hentes ekte klient-IP fra proxyen, og trafikk som går utenom proxyen,
 | `--import-links FIL` | Importer `links.json` fra den gamle portalen ved første installasjon |
 | `--no-oui` | Ikke last ned MAC-produsentlisten |
 | `--scanner` / `--no-scanner` | Installer / fjern sårbarhetsskanneren |
+| `--agent-allow LISTE` | Nett agentene kan rapportere fra (tom = som `--site-allow`) |
 | `--reconfigure` | Endre lagrede valg |
 | `--reset-passwords` | Sett nytt basic auth- og admin-passord |
 | `--uninstall [--purge]` | Fjern appen (`--purge`: også lenker/data, logger, systembruker) |
@@ -297,6 +300,17 @@ end
 
 Tillat SNMP bare på grensesnittet portalserveren når FortiGate gjennom. Begrens gjerne med en local-in-policy til portalserverens IP. Svarene caches i 8 sekunder, så flere åpne faner gir ikke mer SNMP-trafikk. En enhet som ikke svarer, vises med rødt kort og feilmelding.
 
+### Detaljer og historikk
+
+Klikk på et brannmurkort for detaljvinduet:
+
+- Tilgjengelighet, trafikk inn og ut (snitt og topp), CPU, minne og oppetid for valgt periode: 1 t, 6 t, 24 t eller 7 d.
+- Grafer for trafikk (sum WAN eller ett og ett grensesnitt), CPU og minne, sesjoner, nye sesjoner per sekund og VPN-tunneler. Hold musa over for verdier. Perioder uten svar er markert rødt.
+- **Hendelser:** enheten svarer ikke / svarer igjen, VPN-tunnel nede/oppe, grensesnitt nede/oppe, omstart, ny FortiOS-versjon, HA ute av synk og høy CPU (≥ 90 %).
+- Alle grensesnitt med hastighet og trafikk, alle IPsec-tunneler og HA-medlemmer.
+
+Historikken samles av `linkportal-fgt.timer` (systemd, hvert minutt, kjører som portalens bruker) uavhengig av om noen har siden åpen. Den lagres i 7 dager i `/var/lib/linkportal/fgt-hist/` (rundt 1–2 MB per brannmur).
+
 Hentes: sysName, FortiOS-versjon, serienummer, oppetid, CPU, minne, disk, sesjoner og sesjoner/s, HA-modus og medlemmer med synkstatus, IPsec-tunneler (fase 1, oppe/nede) og 64-bits trafikktellere per grensesnitt (`ifHCInOctets`/`ifHCOutOctets`). Uten valg i admin vises alle `wan*`-grensesnitt.
 
 ---
@@ -338,6 +352,50 @@ sudo ./install.sh --no-scanner          # fjern (resultatene beholdes)
 ```
 
 > Skann bare nett du selv har ansvar for.
+
+---
+
+## Agenter
+
+En liten agent på Linux- og Windows-maskiner samler inn sikkerhetsstatus og sender den til portalen hver time. Agenten trenger ingen ekstra programvare: bare bash og curl/wget på Linux, og PowerShell 5.1 på Windows.
+
+| Hva | Linux (Debian, Ubuntu, RHEL-familien) | Windows (10/11, Server 2016+) |
+|---|---|---|
+| OS og versjon | `/etc/os-release`, kjerne, oppetid, maskinvare | versjon, bygg (UBR), domene, maskinvare |
+| Kjente sårbarheter (CVE) | installerte pakker matches mot [OSV.dev](https://osv.dev) (Debian og Ubuntu) | manglende oppdateringer fra Windows Update, med CVE-ene Microsoft oppgir |
+| Oppdateringer | ventende og sikkerhetsoppdateringer (apt/dnf), omstart kreves | manglende KB-er med alvorlighet, omstart kreves |
+| Herding | brannmur, SSH root/passord, automatiske oppdateringer, UID 0, kontoer uten passord, telnet/FTP/rsh, diskkryptering | brannmurprofiler, SMBv1, RDP uten NLA, BitLocker, Defender og definisjoner, UAC, gjestekonto |
+| Brukere | kontoer med innlogging og sudo/wheel | lokale brukere og medlemmer av Administratorer (også domene) |
+| Porter | lyttende TCP/UDP med prosess | lyttende TCP/UDP med prosess |
+| Programvare | alle pakker | installerte programmer (register) |
+
+Portalen varsler også når et OS ikke lenger får sikkerhetsoppdateringer, eller når støtten slutter om under 120 dager.
+
+### Installere
+
+Kommandoene med URL og registreringsnøkkel ligger ferdig utfylt i **Admin → Agenter**.
+
+```bash
+# Linux (root)
+curl -fsSL https://portal/agent/linkportal-agent.sh | sudo bash -s -- --install --url https://portal --key NØKKEL
+```
+```powershell
+# Windows (PowerShell som administrator)
+iwr https://portal/agent/linkportal-agent.ps1 -UseBasicParsing -OutFile $env:TEMP\lpa.ps1
+powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url https://portal -Key NØKKEL
+```
+
+- Linux: `/usr/local/sbin/linkportal-agent`, `/etc/linkportal-agent.conf` (600) og `linkportal-agent.timer` hver time (cron hvis systemd mangler).
+- Windows: `C:\ProgramData\LinkPortalAgent` (bare SYSTEM og administratorer har tilgang) og den planlagte oppgaven «Link Portal Agent» som SYSTEM hver time.
+- Avinstaller med `linkportal-agent --uninstall` eller `-Uninstall`, og slett maskinen i admin.
+
+### Sikkerhet
+
+- Registreringsnøkkelen brukes bare første gang. Hver maskin får sin egen token, som lagres som SHA-256 i portalen. Sletter du maskinen i admin, slutter tokenet å virke. Nøkkelen kan byttes uten at installerte agenter påvirkes.
+- `agent.php` ligger utenfor basic auth (agentene kan ikke logge inn der), men krever token og kan begrenses til egne nett med `--agent-allow`. Rapporten er maks 8 MB, og samme agent kan ikke rapportere oftere enn hvert 20. sekund.
+- Agenten sender aldri passord, hasher eller filinnhold. På Linux leser den `/etc/shadow` bare for å se om kontoer er låst eller mangler passord.
+- CVE-matchingen skjer på portalserveren mot `api.osv.dev`, så serveren må nå den. Svarene caches (12 t per pakkeversjon, 14 d per sårbarhet). Agenten selv snakker bare med portalen.
+- Bare sårbarheter som distroen har rettet, blir funn. Kjente CVE-er uten rettelse vises bare som et tall, ellers drukner det i støy.
 
 ---
 

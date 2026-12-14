@@ -134,6 +134,20 @@ if ($api === 'layout') {
 // ---------------------------------------------------------------------
 //  FortiGate (SNMPv3) – live status til forsiden
 // ---------------------------------------------------------------------
+if ($api === 'fgt_detail') {
+    require __DIR__ . '/fortigate.php';
+    $id = (string)($_GET['id'] ?? '');
+    $dev = null;
+    foreach (fgt_devices() as $d) if ($d['id'] === $id) $dev = $d;
+    if (!$dev) fail(404, 'Ukjent enhet');
+    $ranges = ['1h' => 3600, '6h' => 21600, '24h' => 86400, '7d' => 7 * 86400];
+    $sec = $ranges[$_GET['range'] ?? '24h'] ?? 86400;
+    $view = fgt_status($dev);
+    $det = fgt_detail_cached($dev);
+    out(['dev' => $view, 'ifs' => $det['ifs'] ?? [], 'vpn' => $det['vpn'] ?? [], 'hist' => fgt_history($id, $sec), 'events' => fgt_events($id, time() - $sec),
+         'range' => $sec]);
+}
+
 if ($api === 'fgt') {
     require __DIR__ . '/fortigate.php';
     $devs = fgt_devices();

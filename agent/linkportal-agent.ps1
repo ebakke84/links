@@ -1,0 +1,384 @@
+<#
+  Link Portal-agent for Windows (Windows 10/11, Windows Server 2016 og nyere, PowerShell 5.1+)
+
+  Samler inn: OS og bygg, installert programvare, manglende Windows-oppdateringer (med CVE-er),
+  herding (brannmur, SMBv1, RDP/NLA, BitLocker, Defender, UAC, gjestekonto), lokale
+  administratorer og porter som lytter – og sender det til portalen hver time.
+  Ingen passord eller filinnhold sendes.
+
+  Installer (PowerShell som administrator):
+    iwr https://PORTAL/agent/linkportal-agent.ps1 -UseBasicParsing -OutFile $env:TEMP\lpa.ps1
+    powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url https://PORTAL -Key NØKKEL
+
+  Andre valg:  -Run (send nå)   -Print (vis rapporten)   -Uninstall
+#>
+[CmdletBinding()]
+param(
+    [switch]$Install,
+    [switch]$Uninstall,
+    [switch]$Run,
+    [switch]$Print,
+    [string]$Url = '',
+    [string]$Key = '',
+    [switch]$Insecure
+)
+
+$ErrorActionPreference = 'Stop'
+$AgentVersion = 1
+$Dir      = Join-Path $env:ProgramData 'LinkPortalAgent'
+$ConfFile = Join-Path $Dir 'agent.conf'
+$Script   = Join-Path $Dir 'linkportal-agent.ps1'
+$LogFile  = Join-Path $Dir 'agent.log'
+$TaskName = 'Link Portal Agent'
+
+function Write-Log([string]$msg) {
+    $line = '{0:yyyy-MM-dd HH:mm:ss} {1}' -f (Get-Date), $msg
+    Write-Host "linkportal-agent: $msg"
+    if (Test-Path $Dir) {
+        try {
+            Add-Content -Path $LogFile -Value $line -Encoding UTF8
+            $all = @(Get-Content -Path $LogFile -Encoding UTF8)
+            if ($all.Count -gt 300) { $all[-200..-1] | Set-Content -Path $LogFile -Encoding UTF8 }
+        } catch { }
+    }
+}
+
+function Clean($s) {
+    if ($null -eq $s) { return '' }
+    return (([string]$s) -replace '[\t\r\n]+', ' ').Trim()
+}
+function Row { param([Parameter(ValueFromRemainingArguments = $true)] $Fields)
+    return (($Fields | ForEach-Object { Clean $_ }) -join "`t")
+}
+
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin) { throw 'Må kjøres som administrator (eller SYSTEM).' }
+
+# TLS 1.2 i Windows PowerShell 5.1
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
+
+function Set-Insecure {
+    if ($PSVersionTable.PSVersion.Major -lt 6) {
+        [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
+    }
+}
+
+function Invoke-Post([string]$uri, [string]$body, [hashtable]$headers) {
+    $p = @{
+        Uri             = $uri
+        Method          = 'Post'
+        Body            = [Text.Encoding]::UTF8.GetBytes($body)
+        ContentType     = 'text/plain; charset=utf-8'
+        Headers         = $headers
+        UseBasicParsing = $true
+        TimeoutSec      = 180
+    }
+    if ($script:InsecureMode -and $PSVersionTable.PSVersion.Major -ge 6) { $p['SkipCertificateCheck'] = $true }
+    try {
+        $r = Invoke-WebRequest @p
+        return @{ Code = [int]$r.StatusCode; Body = [string]$r.Content }
+    } catch {
+        $code = 0; $text = $_.Exception.Message
+        if ($_.Exception.Response) {
+            try { $code = [int]$_.Exception.Response.StatusCode } catch { }
+            try {
+                $sr = New-Object IO.StreamReader($_.Exception.Response.GetResponseStream())
+                $text = $sr.ReadToEnd()
+            } catch { }
+        }
+        return @{ Code = $code; Body = $text }
+    }
+}
+
+function Read-Conf {
+    if (-not (Test-Path $ConfFile)) { throw "Mangler $ConfFile – kjør med -Install." }
+    $c = @{}
+    foreach ($l in Get-Content -Path $ConfFile -Encoding UTF8) {
+        $i = $l.IndexOf('=')
+        if ($i -gt 0) { $c[$l.Substring(0, $i)] = $l.Substring($i + 1) }
+    }
+    if (-not $c['URL'] -or -not $c['TOKEN']) { throw "$ConfFile er ufullstendig – kjør -Install på nytt." }
+    return $c
+}
+
+# ---------------------------------------------------------------------------
+#  Innsamling
+# ---------------------------------------------------------------------------
+function Get-Meta {
+    $os = Get-CimInstance Win32_OperatingSystem
+    $cs = Get-CimInstance Win32_ComputerSystem
+    $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $disp = if ($cv.DisplayVersion) { $cv.DisplayVersion } elseif ($cv.ReleaseId) { $cv.ReleaseId } else { '' }
+    $ips = @()
+    try {
+        $ips = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } |
+            ForEach-Object { '{0}/{1}' -f $_.IPAddress, $_.PrefixLength }
+    } catch { }
+    $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+    $sys = Get-CimInstance Win32_LogicalDisk -Filter ("DeviceID='{0}'" -f $env:SystemDrive)
+
+    $reboot = @()
+    if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') { $reboot += 'Windows Update' }
+    if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') { $reboot += 'komponentoppdatering' }
+    try {
+        $pfr = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction Stop).PendingFileRenameOperations
+        if ($pfr) { $reboot += 'filer som venter' }
+    } catch { }
+
+    $last = $null
+    try { $last = Get-HotFix -ErrorAction Stop | Where-Object { $_.InstalledOn } | Sort-Object InstalledOn -Descending | Select-Object -First 1 } catch { }
+
+    $lines = @('@meta')
+    $lines += 'hostname=' + (Clean $env:COMPUTERNAME.ToLower())
+    $lines += 'fqdn=' + (Clean ($cs.DNSHostName + $(if ($cs.PartOfDomain) { '.' + $cs.Domain } else { '' }))).ToLower()
+    $lines += 'os_family=windows'
+    $lines += 'os_id=windows'
+    $lines += 'os_name=' + (Clean ("{0} {1}" -f $os.Caption.Replace('Microsoft ', ''), $disp))
+    $lines += 'os_version=' + (Clean $os.Version)
+    $lines += 'os_build=' + (Clean $os.BuildNumber)
+    $lines += 'os_ubr=' + (Clean $cv.UBR)
+    $lines += 'kernel=' + (Clean ('{0}.{1}' -f $os.BuildNumber, $cv.UBR))
+    $lines += 'arch=' + (Clean $os.OSArchitecture)
+    $lines += 'uptime=' + [int]((Get-Date) - $os.LastBootUpTime).TotalSeconds
+    $lines += 'virt=' + (Clean ('{0} {1}' -f $cs.Manufacturer, $cs.Model))
+    $lines += 'cpu=' + (Clean ('{0} ({1} kjerner)' -f $cpu.Name, $cs.NumberOfLogicalProcessors))
+    $lines += 'mem_mb=' + [int]($cs.TotalPhysicalMemory / 1MB)
+    if ($sys) { $lines += 'disk_root=' + ('{0}% brukt av {1} GB' -f [int](100 - 100 * $sys.FreeSpace / [math]::Max(1, $sys.Size)), [int]($sys.Size / 1GB)) }
+    $lines += 'ips=' + (Clean ($ips -join ','))
+    $lines += 'domain=' + (Clean $(if ($cs.PartOfDomain) { $cs.Domain } else { 'arbeidsgruppe ' + $cs.Workgroup }))
+    $lines += 'agent_version=' + $AgentVersion
+    $lines += 'reboot_required=' + $(if ($reboot.Count) { 1 } else { 0 })
+    if ($reboot.Count) { $lines += 'reboot_reason=' + ($reboot -join ', ') }
+    if ($last) { $lines += 'last_upgrade=' + ([DateTimeOffset][datetime]$last.InstalledOn).ToUnixTimeSeconds() }
+    return $lines
+}
+
+function Get-Packages {
+    $lines = @('@packages')
+    $keys = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+              'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')
+    $seen = @{}
+    foreach ($k in $keys) {
+        foreach ($p in (Get-ItemProperty -Path $k -ErrorAction SilentlyContinue)) {
+            if (-not $p.DisplayName -or $p.SystemComponent -eq 1 -or $p.ParentKeyName) { continue }
+            $id = "$($p.DisplayName)|$($p.DisplayVersion)"
+            if ($seen.ContainsKey($id)) { continue }
+            $seen[$id] = $true
+            $lines += Row $p.DisplayName $p.DisplayVersion '' '' $p.Publisher
+        }
+    }
+    return $lines
+}
+
+function Get-Updates {
+    $lines = @('@updates')
+    try {
+        $session  = New-Object -ComObject Microsoft.Update.Session
+        $searcher = $session.CreateUpdateSearcher()
+        $result   = $searcher.Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+        foreach ($u in $result.Updates) {
+            $kb = ''
+            foreach ($x in $u.KBArticleIDs) { $kb = 'KB' + $x; break }
+            if (-not $kb) { $kb = $u.Identity.UpdateID }
+            $cves = @(); foreach ($c in $u.CveIDs) { $cves += [string]$c }
+            $cats = @(); foreach ($c in $u.Categories) { $cats += [string]$c.Name }
+            $sec = if ($u.MsrcSeverity -or ($cats -match 'Security|Critical')) { 1 } else { 0 }
+            $lines += Row $kb '' '' $sec $u.MsrcSeverity $u.Title ($cves -join ',')
+        }
+    } catch {
+        Write-Log "Windows Update-søk feilet: $($_.Exception.Message)"
+    }
+    return $lines
+}
+
+function Get-Ports {
+    $lines = @('@ports')
+    $names = @{}
+    foreach ($p in Get-Process -ErrorAction SilentlyContinue) { $names[[int]$p.Id] = $p.ProcessName }
+    $seen = @{}
+    try {
+        foreach ($c in Get-NetTCPConnection -State Listen -ErrorAction Stop) {
+            $k = "tcp|$($c.LocalAddress)|$($c.LocalPort)"
+            if ($seen.ContainsKey($k)) { continue }; $seen[$k] = $true
+            $lines += Row 'tcp' $c.LocalAddress $c.LocalPort $names[[int]$c.OwningProcess]
+        }
+        foreach ($c in Get-NetUDPEndpoint -ErrorAction Stop) {
+            if ($c.LocalPort -ge 49152) { continue }   # dynamiske porter er støy
+            $k = "udp|$($c.LocalAddress)|$($c.LocalPort)"
+            if ($seen.ContainsKey($k)) { continue }; $seen[$k] = $true
+            $lines += Row 'udp' $c.LocalAddress $c.LocalPort $names[[int]$c.OwningProcess]
+        }
+    } catch { }
+    return $lines
+}
+
+function Get-Users {
+    $lines = @('@users')
+    $adminSid = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    $group = $adminSid.Translate([Security.Principal.NTAccount]).Value.Split('\')[-1]
+    $members = @{}
+    try {
+        $g = [ADSI]("WinNT://$env:COMPUTERNAME/$group,group")
+        foreach ($m in $g.psbase.Invoke('Members')) {
+            $path = [string]$m.GetType().InvokeMember('AdsPath', 'GetProperty', $null, $m, $null)
+            $members[$path.Replace('WinNT://', '').Replace('/', '\')] = $true
+        }
+    } catch { }
+    try {
+        foreach ($u in Get-LocalUser -ErrorAction Stop) {
+            $full = "$env:COMPUTERNAME\$($u.Name)"
+            $isAdm = $members.Keys | Where-Object { $_ -ieq $full -or $_ -like "*\$env:COMPUTERNAME\$($u.Name)" }
+            $logon = if ($u.LastLogon) { 'sist innlogget ' + (Get-Date $u.LastLogon -Format 'dd.MM.yyyy') } else { 'aldri innlogget' }
+            $lines += Row $u.Name $(if ($isAdm) { 1 } else { 0 }) $(if ($u.Enabled) { 1 } else { 0 }) "lokal · $logon"
+        }
+    } catch { }
+    # Domenebrukere og -grupper i Administratorer
+    foreach ($m in $members.Keys) {
+        $parts = $m.Split('\')
+        if ($parts.Count -ge 2 -and $parts[-2] -ieq $env:COMPUTERNAME) { continue }   # lokal konto, vist over
+        $lines += Row ($parts[-2..-1] -join '\') 1 1 'domene (medlem av Administratorer)'
+    }
+    return $lines
+}
+
+function Get-Checks {
+    $lines = @('@checks')
+    $chk = { param($id, $st, $detail) $script:checkLines += Row $id $st $detail }
+    $script:checkLines = @()
+
+    # Brannmur
+    try {
+        $off = @(Get-NetFirewallProfile -ErrorAction Stop | Where-Object { -not $_.Enabled } | ForEach-Object { $_.Name })
+        if ($off.Count) { & $chk 'firewall' 'fail' ('av for profil: ' + ($off -join ', ')) } else { & $chk 'firewall' 'pass' 'på for alle profiler' }
+    } catch { & $chk 'firewall' 'na' $_.Exception.Message }
+
+    # SMBv1
+    try {
+        if ((Get-SmbServerConfiguration -ErrorAction Stop).EnableSMB1Protocol) { & $chk 'smb1' 'fail' 'EnableSMB1Protocol = True' } else { & $chk 'smb1' 'pass' '' }
+    } catch { & $chk 'smb1' 'na' '' }
+
+    # Fjernskrivebord og NLA
+    try {
+        $ts = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'
+        if ($ts.fDenyTSConnections -eq 1) { & $chk 'rdp_nla' 'pass' 'Fjernskrivebord er av' }
+        else {
+            $nla = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp').UserAuthentication
+            if ($nla -eq 1) { & $chk 'rdp_nla' 'pass' 'på, med NLA' } else { & $chk 'rdp_nla' 'fail' 'Fjernskrivebord er på uten NLA' }
+        }
+    } catch { & $chk 'rdp_nla' 'na' '' }
+
+    # BitLocker
+    try {
+        $bl = Get-BitLockerVolume -MountPoint $env:SystemDrive -ErrorAction Stop
+        if ([string]$bl.ProtectionStatus -eq 'On') { & $chk 'bitlocker' 'pass' ('{0}' -f $bl.EncryptionMethod) }
+        else { & $chk 'bitlocker' 'fail' ('{0}: {1}' -f $env:SystemDrive, $bl.VolumeStatus) }
+    } catch { & $chk 'bitlocker' 'na' 'BitLocker er ikke tilgjengelig' }
+
+    # Antivirus
+    $mp = $null
+    try { $mp = Get-MpComputerStatus -ErrorAction Stop } catch { }
+    if ($mp -and $mp.AntivirusEnabled) {
+        if ($mp.RealTimeProtectionEnabled) { & $chk 'antivirus' 'pass' 'Microsoft Defender med sanntidsbeskyttelse' }
+        else { & $chk 'antivirus' 'fail' 'Defender er på, men sanntidsbeskyttelse er av' }
+        if ($mp.AntivirusSignatureAge -gt 7) { & $chk 'av_signatures' 'fail' ('definisjonene er {0} dager gamle' -f $mp.AntivirusSignatureAge) }
+        else { & $chk 'av_signatures' 'pass' ('{0} dager' -f $mp.AntivirusSignatureAge) }
+    } else {
+        $other = @()
+        try { $other = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop) } catch { }
+        $active = @($other | Where-Object { (($_.productState -shr 12) -band 0xF) -eq 1 })
+        if ($active.Count) { & $chk 'antivirus' 'pass' (($active | ForEach-Object { $_.displayName }) -join ', ') }
+        elseif ($other.Count) { & $chk 'antivirus' 'fail' ((($other | ForEach-Object { $_.displayName }) -join ', ') + ' er ikke aktiv') }
+        elseif ($mp) { & $chk 'antivirus' 'fail' 'Defender er av og annet antivirus er ikke funnet' }
+        else { & $chk 'antivirus' 'info' 'ukjent antivirus (Defender er ikke installert)' }
+    }
+
+    # UAC
+    try {
+        $lua = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System').EnableLUA
+        if ($lua -eq 0) { & $chk 'uac' 'fail' 'EnableLUA = 0' } else { & $chk 'uac' 'pass' '' }
+    } catch { & $chk 'uac' 'na' '' }
+
+    # Gjestekonto
+    try {
+        $guest = Get-LocalUser -ErrorAction Stop | Where-Object { $_.SID.Value -like '*-501' }
+        if ($guest -and $guest.Enabled) { & $chk 'guest' 'fail' $guest.Name } else { & $chk 'guest' 'pass' '' }
+    } catch { & $chk 'guest' 'na' '' }
+
+    return $lines + $script:checkLines
+}
+
+function Build-Report {
+    $out = New-Object Collections.Generic.List[string]
+    $out.Add("LPAGENT $AgentVersion")
+    foreach ($part in @((Get-Meta), (Get-Packages), (Get-Updates), (Get-Ports), (Get-Users), (Get-Checks))) {
+        foreach ($l in $part) { $out.Add([string]$l) }
+    }
+    return ($out -join "`n") + "`n"
+}
+
+# ---------------------------------------------------------------------------
+#  Kjøring
+# ---------------------------------------------------------------------------
+function Invoke-Run {
+    $c = Read-Conf
+    $script:InsecureMode = $c['INSECURE'] -eq '1'
+    if ($script:InsecureMode) { Set-Insecure }
+    $report = Build-Report
+    $r = Invoke-Post ($c['URL'] + '/agent.php?a=report') $report @{ Authorization = 'Bearer ' + $c['TOKEN'] }
+    switch ($r.Code) {
+        200     { Write-Log ('rapport sendt ({0} linjer)' -f ($report -split "`n").Count) }
+        401     { Write-Log 'portalen kjenner ikke denne agenten (slettet?) – kjør -Install på nytt med registreringsnøkkelen'; exit 1 }
+        default { Write-Log ('sending feilet (HTTP {0}): {1}' -f $r.Code, $r.Body); exit 1 }
+    }
+}
+
+function Invoke-Install {
+    if ($Url -notmatch '^https?://') { throw '-Url https://portal mangler' }
+    if (-not $Key) { throw '-Key mangler (finnes i Admin → Agenter)' }
+    $base = $Url.TrimEnd('/')
+    $script:InsecureMode = [bool]$Insecure
+    if ($script:InsecureMode) { Set-Insecure }
+
+    # Egen mappe som bare SYSTEM og administratorer kan lese (token ligger her)
+    New-Item -ItemType Directory -Path $Dir -Force | Out-Null
+    & icacls.exe $Dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+
+    Write-Log "registrerer hos $base …"
+    $meta = "LPAGENT $AgentVersion`n" + ((Get-Meta) -join "`n") + "`n"
+    $r = Invoke-Post "$base/agent.php?a=enroll" $meta @{ 'X-Enroll-Key' = $Key }
+    if ($r.Code -ne 200) { throw "registrering feilet (HTTP $($r.Code)): $($r.Body)" }
+    $token = ''
+    foreach ($l in ($r.Body -split "`n")) { if ($l -like 'token=*') { $token = $l.Substring(6).Trim() } }
+    if ($token -notmatch '^[a-f0-9]{64}$') { throw 'fikk ikke token fra portalen' }
+
+    if ($PSCommandPath -and ((Resolve-Path $PSCommandPath).Path -ne $Script)) { Copy-Item -Path $PSCommandPath -Destination $Script -Force }
+    Set-Content -Path $ConfFile -Encoding UTF8 -Value @("URL=$base", "TOKEN=$token", ('INSECURE=' + $(if ($Insecure) { 1 } else { 0 })))
+
+    $action    = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Run' -f $Script)
+    $hourly    = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(3) -RepetitionInterval (New-TimeSpan -Hours 1) -RepetitionDuration (New-TimeSpan -Days 3650) -RandomDelay (New-TimeSpan -Minutes 10)
+    $boot      = New-ScheduledTaskTrigger -AtStartup
+    $boot.Delay = 'PT10M'
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    $settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($hourly, $boot) -Principal $principal -Settings $settings -Description 'Sender sikkerhetsstatus til Link Portal hver time' -Force | Out-Null
+    Write-Log "installert i $Dir med planlagt oppgave «$TaskName» (hver time)"
+    Start-ScheduledTask -TaskName $TaskName
+    Write-Log 'første rapport sendes nå (Windows Update-søket kan ta noen minutter) – se agent.log'
+}
+
+function Invoke-Uninstall {
+    try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop } catch { }
+    if (Test-Path $Dir) { Remove-Item -Path $Dir -Recurse -Force }
+    Write-Host 'linkportal-agent: fjernet (slett den også i Admin → Agenter)'
+}
+
+try {
+    if ($Install)       { Invoke-Install }
+    elseif ($Uninstall) { Invoke-Uninstall }
+    elseif ($Print)     { Build-Report }
+    else                { Invoke-Run }
+} catch {
+    Write-Log ('feil: ' + $_.Exception.Message)
+    exit 1
+}
