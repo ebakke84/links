@@ -42,7 +42,8 @@ readonly CF_FALLBACK="173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0
 
 # ---------- Valg (flagg, spørsmål eller lagret i $CONF_FILE) ----------
 DOMAIN=""
-TLS=""                 # letsencrypt | custom | none
+TLS=""                 # letsencrypt | custom | selfsigned | none
+TLS_SAN=""             # ekstra navn/IP-er i det selvsignerte sertifikatet
 EMAIL=""
 CERT="" KEY=""
 PROXY=""               # none | cloudflare | other
@@ -97,6 +98,9 @@ Generelt
 Domene og SSL
   --domain NAVN            Domenet siden skal ligge på
   --tls letsencrypt        Sertifikat fra Let's Encrypt (standard)
+  --tls selfsigned         Eget sertifikat laget av portalens egen CA (internt nett uten offentlig DNS).
+                           Agentene sjekker sertifikatet mot CA-en; importer CA-en i nettleseren for grønn hengelås.
+  --tls-san LISTE          Ekstra navn/IP-er i det selvsignerte sertifikatet (kommaseparert)
   --tls custom --cert F --key F
                            Eget sertifikat, f.eks. Cloudflare Origin Certificate eller wildcard
   --tls none               Ingen SSL på serveren (kun port 80) – for bruk bak Cloudflare/proxy
@@ -151,6 +155,7 @@ parse_args() {
             --domain)           DOMAIN=${2:?}; SET[DOMAIN]=1; shift ;;
             --tls)              TLS=${2:?}; SET[TLS]=1; shift ;;
             --email)            EMAIL=${2:?}; SET[EMAIL]=1; shift ;;
+            --tls-san)          TLS_SAN=${2-}; SET[TLS_SAN]=1; shift ;;
             --cert)             CERT=${2:?}; SET[CERT]=1; shift ;;
             --key)              KEY=${2:?}; SET[KEY]=1; shift ;;
             --proxy)            PROXY=${2:?}; SET[PROXY]=1; shift ;;
@@ -243,7 +248,7 @@ confirm() {
 }
 
 # ---------- Lagrede valg ----------
-readonly SAVED_VARS=(DOMAIN TLS EMAIL CERT KEY PROXY TRUSTED_PROXIES ORIGIN_LOCK SITE_ALLOW ADMIN_ALLOW AGENT_ALLOW BASIC_AUTH BASIC_USER SITE_OPEN INSECURE_HTTP PHPV DNS DNS_LISTEN DNS_ALLOW DNS_FORWARD DNS_ZONE SCANNER)
+readonly SAVED_VARS=(DOMAIN TLS TLS_SAN EMAIL CERT KEY PROXY TRUSTED_PROXIES ORIGIN_LOCK SITE_ALLOW ADMIN_ALLOW AGENT_ALLOW BASIC_AUTH BASIC_USER SITE_OPEN INSECURE_HTTP PHPV DNS DNS_LISTEN DNS_ALLOW DNS_FORWARD DNS_ZONE SCANNER)
 load_conf() {
     [[ -f $CONF_FILE ]] || return 0
     INSTALLED=yes
@@ -482,7 +487,11 @@ configure() {
 
         if [[ -z ${SET[TLS]+x} ]]; then
             if ask_yn "Skal serveren ha eget SSL-sertifikat? (n = Cloudflare/proxy tar seg av SSL)" "$([[ $TLS == none ]] && echo n || echo j)"; then
-                ask_choice TLS "Type sertifikat" "$([[ $TLS == custom ]] && echo custom || echo letsencrypt)" letsencrypt custom
+                echo "    letsencrypt = gratis offentlig sertifikat (krever offentlig DNS og port 80 inn)"
+                echo "    selfsigned  = portalens egen CA, for interne nett (agentene sjekker mot CA-en)"
+                echo "    custom      = eget sertifikat du allerede har (f.eks. wildcard eller Cloudflare Origin)"
+                ask_choice TLS "Type sertifikat" "${TLS:-letsencrypt}" letsencrypt selfsigned custom
+                [[ $TLS == none ]] && TLS=letsencrypt
             else
                 TLS=none
             fi
@@ -490,6 +499,9 @@ configure() {
         if [[ $TLS == custom && -z ${SET[CERT]+x} ]]; then
             ask CERT "Sti til sertifikat (fullchain, PEM)" "$CERT"
             ask KEY  "Sti til privat nøkkel (PEM)" "$KEY"
+        fi
+        if [[ $TLS == selfsigned && -z ${SET[TLS_SAN]+x} ]]; then
+            ask TLS_SAN "Ekstra navn/IP-er i sertifikatet (kommaseparert, tom = bare $DOMAIN og serverens IP-er)" "$TLS_SAN"
         fi
         if [[ $TLS == letsencrypt && -z ${SET[EMAIL]+x} ]]; then ask EMAIL "E-post til Let's Encrypt (tom = ingen)" "$EMAIL"; fi
 
@@ -524,7 +536,8 @@ configure() {
 validate() {
     [[ -n $DOMAIN ]]                 || die "domene mangler (--domain)"
     valid_domain "$DOMAIN"           || die "ugyldig domene: $DOMAIN"
-    [[ $TLS =~ ^(letsencrypt|custom|none)$ ]]   || die "--tls må være letsencrypt, custom eller none"
+    [[ $TLS =~ ^(letsencrypt|custom|selfsigned|none)$ ]] || die "--tls må være letsencrypt, custom, selfsigned eller none"
+    local x; for x in ${TLS_SAN//,/ }; do valid_domain "$x" || valid_cidr "$x" || [[ $x =~ ^[A-Za-z0-9-]{1,63}$ ]] || die "ugyldig navn/IP i --tls-san: $x"; done
     [[ $PROXY =~ ^(none|cloudflare|other)$ ]]   || die "--proxy må være none, cloudflare eller other"
     valid_cidr_list "$SITE_ALLOW"      || die "ugyldig IP-liste (site-allow): $SITE_ALLOW"
     valid_cidr_list "$ADMIN_ALLOW"     || die "ugyldig IP-liste (admin-allow): $ADMIN_ALLOW"
@@ -593,6 +606,7 @@ show_plan() {
     case $TLS in
         letsencrypt) info "SSL        : Let's Encrypt (fornyes automatisk)" ;;
         custom)      info "SSL        : eget sertifikat $CERT" ;;
+        selfsigned)  info "SSL        : selvsignert – portalens egen CA i $TLS_DIR (fornyes automatisk)" ;;
         none)        info "SSL        : ingen på serveren (kun port 80)" ;;
     esac
     case $PROXY in
@@ -766,7 +780,8 @@ app_server_body() {
     echo "    server_tokens off;"
     echo "    client_max_body_size 2m;   # hele lenkelisten sendes ved lagring/import (samme grense som api.php)"
     echo
-    [[ $TLS != none ]] && echo '    add_header Strict-Transport-Security "max-age=31536000" always;'
+    # Ikke HSTS med selvsignert sertifikat: da kan nettleseren ikke slippe deg forbi før CA-en er importert
+    [[ $TLS == letsencrypt || $TLS == custom ]] && echo '    add_header Strict-Transport-Security "max-age=31536000" always;'
     echo '    add_header X-Content-Type-Options "nosniff" always;'
     echo '    add_header X-Frame-Options "DENY" always;'
     echo '    add_header Referrer-Policy "same-origin" always;'
@@ -830,6 +845,14 @@ app_server_body() {
     echo "        fastcgi_read_timeout 130s;"
     echo "        fastcgi_pass unix:$FPM_SOCK;"
     echo "    }"
+    if [[ $TLS == selfsigned ]]; then
+        echo "    # Portalens CA (offentlig del) – til agenter og nettlesere"
+        echo "    location = /agent/linkportal-ca.crt {"
+        echo "        auth_basic off;"
+        if [[ -n $AGENT_ALLOW ]]; then allow_lines "$AGENT_ALLOW" "        "; fi
+        echo "        default_type application/x-x509-ca-cert;"
+        echo "    }"
+    fi
     echo "    location ~ ^/agent/linkportal-agent\\.(sh|ps1)\$ {"
     echo "        auth_basic off;"
     if [[ -n $AGENT_ALLOW ]]; then allow_lines "$AGENT_ALLOW" "        "; fi
@@ -946,17 +969,180 @@ write_nginx() { # write_nginx full|bootstrap
     return 0
 }
 
+# ============================================================
+#  SELVSIGNERT: portalens egen CA + serversertifikat
+#  CA-en er navnebegrenset (nameConstraints) til portalens navn og IP-er, så selv om
+#  noen stoler på den, kan den ikke brukes til å lage sertifikater for andre nettsteder.
+# ============================================================
+readonly TLS_DIR=$CONF_DIR/tls
+readonly TLS_RENEW_BIN=/usr/local/sbin/linkportal-tls-renew
+readonly TLS_RENEW_UNIT=/etc/systemd/system/linkportal-tls-renew.service
+readonly TLS_RENEW_TIMER=/etc/systemd/system/linkportal-tls-renew.timer
+
+# Navnene sertifikatet skal gjelde for: domenet, serverens IPv4-adresser og --tls-san
+tls_san_list() {
+    local x out=("DNS:$DOMAIN")
+    for x in $(hostname -I 2>/dev/null); do [[ $x =~ ^[0-9.]+$ ]] && out+=("IP:$x"); done
+    for x in ${TLS_SAN//,/ }; do
+        if [[ $x =~ ^[0-9.]+$ ]]; then out+=("IP:$x"); else out+=("DNS:$x"); fi
+    done
+    printf '%s\n' "${out[@]}" | awk '!seen[$0]++'
+}
+
+setup_selfsigned() {
+    install -d -o root -g root -m 700 "$TLS_DIR"
+    local sans; mapfile -t sans < <(tls_san_list)
+    local want; want=$(printf '%s\n' "${sans[@]}" | sort)
+
+    # CA: lages én gang. Ny bare hvis den mangler eller ikke dekker et nytt navn/IP (navnebegrensningen).
+    local newca=no
+    if [[ ! -s $TLS_DIR/ca.key || ! -s $TLS_DIR/ca.crt ]]; then newca=yes
+    elif [[ -n $(comm -23 <(echo "$want") <(sort "$TLS_DIR/ca.names" 2>/dev/null)) ]]; then
+        warn "nye navn/IP-er som CA-en ikke dekker: $(comm -23 <(echo "$want") <(sort "$TLS_DIR/ca.names") | tr '\n' ' ')– lager ny CA"
+        warn "agenter og nettlesere som stoler på den gamle CA-en, må få den nye (kjør installasjonskommandoen fra «Legg til agent» på nytt)"
+        newca=yes
+    fi
+    if [[ $newca == yes ]]; then
+        local nc="" x
+        for x in "${sans[@]}"; do
+            case $x in DNS:*) nc+="permitted;$x," ;; IP:*) nc+="permitted;$x/255.255.255.255," ;; esac
+        done
+        cat >"$TLS_DIR/ca.cnf" <<CNF
+[req]
+distinguished_name = dn
+prompt = no
+x509_extensions = v3_ca
+[dn]
+CN = Link Portal CA ($DOMAIN)
+O = Link Portal
+[v3_ca]
+basicConstraints = critical, CA:TRUE, pathlen:0
+keyUsage = critical, keyCertSign, cRLSign
+subjectKeyIdentifier = hash
+nameConstraints = critical, ${nc%,}
+CNF
+        openssl ecparam -name prime256v1 -genkey -noout -out "$TLS_DIR/ca.key.new" 2>/dev/null
+        openssl req -new -x509 -key "$TLS_DIR/ca.key.new" -sha256 -days 3650 -config "$TLS_DIR/ca.cnf" -out "$TLS_DIR/ca.crt.new" \
+            || die "kunne ikke lage CA"
+        chmod 600 "$TLS_DIR/ca.key.new"
+        mv "$TLS_DIR/ca.key.new" "$TLS_DIR/ca.key"; mv "$TLS_DIR/ca.crt.new" "$TLS_DIR/ca.crt"
+        echo "$want" >"$TLS_DIR/ca.names"
+        rm -f "$TLS_DIR/server.crt"
+        ok "ny CA: $(openssl x509 -in "$TLS_DIR/ca.crt" -noout -subject | sed 's/^subject=//') (10 år)"
+    fi
+
+    # Serversertifikat: 825 dager (grensen Apple godtar), fornyes automatisk 60 dager før
+    { echo "[req]"; echo "distinguished_name = dn"; echo "prompt = no"; echo "[dn]"; echo "CN = $DOMAIN"
+      echo "[v3]"; echo "basicConstraints = critical, CA:FALSE"; echo "keyUsage = critical, digitalSignature, keyEncipherment"
+      echo "extendedKeyUsage = serverAuth"; echo "authorityKeyIdentifier = keyid"; echo "subjectAltName = $(IFS=,; echo "${sans[*]}")"
+    } >"$TLS_DIR/server.cnf"
+    local have=""
+    [[ -s $TLS_DIR/server.crt ]] && have=$(openssl x509 -in "$TLS_DIR/server.crt" -noout -ext subjectAltName 2>/dev/null | tail -n +2 | tr -d ' ' | tr ',' '\n' | sed 's/^IPAddress:/IP:/' | sort)
+    if [[ ! -s $TLS_DIR/server.crt || $have != "$want" ]] || ! openssl x509 -in "$TLS_DIR/server.crt" -noout -checkend $((60*86400)) >/dev/null; then
+        [[ -s $TLS_DIR/server.key ]] || { openssl ecparam -name prime256v1 -genkey -noout -out "$TLS_DIR/server.key" 2>/dev/null; chmod 600 "$TLS_DIR/server.key"; }
+        openssl req -new -key "$TLS_DIR/server.key" -config "$TLS_DIR/server.cnf" \
+          | openssl x509 -req -CA "$TLS_DIR/ca.crt" -CAkey "$TLS_DIR/ca.key" -CAcreateserial -sha256 -days 825 \
+              -extfile "$TLS_DIR/server.cnf" -extensions v3 -out "$TLS_DIR/server.crt.new" 2>/dev/null || die "kunne ikke lage serversertifikat"
+        mv "$TLS_DIR/server.crt.new" "$TLS_DIR/server.crt"
+        ok "serversertifikat for $(printf '%s ' "${sans[@]}")(gyldig til $(openssl x509 -in "$TLS_DIR/server.crt" -noout -enddate | cut -d= -f2))"
+    else
+        ok "serversertifikatet er gyldig til $(openssl x509 -in "$TLS_DIR/server.crt" -noout -enddate | cut -d= -f2)"
+    fi
+    # nginx leser hele kjeden (server + CA) – nøkkelen bare root
+    cat "$TLS_DIR/server.crt" "$TLS_DIR/ca.crt" >"$TLS_DIR/fullchain.pem"
+    SSL_CERT=$TLS_DIR/fullchain.pem SSL_KEY=$TLS_DIR/server.key
+    write_tls_info
+    setup_tls_renew
+}
+
+# Hva portalen trenger å vite om SSL (vises i «Legg til agent»): modus og CA-ens fingeravtrykk
+write_tls_info() {
+    [[ -d $DATA_DIR ]] || return 0
+    local fp="" ca_end="" end=""
+    if [[ $TLS == selfsigned ]]; then
+        fp=$(openssl x509 -in "$TLS_DIR/ca.crt" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':')
+        ca_end=$(date -d "$(openssl x509 -in "$TLS_DIR/ca.crt" -noout -enddate | cut -d= -f2)" +%s)
+        end=$(date -d "$(openssl x509 -in "$TLS_DIR/server.crt" -noout -enddate | cut -d= -f2)" +%s)
+        install -o root -g root -m 644 "$TLS_DIR/ca.crt" "$APP_DIR/agent/linkportal-ca.crt"
+    else
+        rm -f "$APP_DIR/agent/linkportal-ca.crt"
+    fi
+    printf '{"mode":"%s","proxy":"%s","ca_sha256":"%s","ca_not_after":%s,"cert_not_after":%s}\n' \
+        "$TLS" "$PROXY" "$fp" "${ca_end:-0}" "${end:-0}" >"$DATA_DIR/tls.json"
+    chown "$APP_USER:$APP_USER" "$DATA_DIR/tls.json"; chmod 640 "$DATA_DIR/tls.json"
+}
+
+# Månedlig sjekk: nytt serversertifikat 60 dager før det går ut (samme CA – agentene merker ingenting)
+setup_tls_renew() {
+    local f
+    for f in "$TLS_RENEW_BIN" "$TLS_RENEW_UNIT" "$TLS_RENEW_TIMER"; do
+        [[ -e $f ]] && ! has_marker "$f" && die "$f finnes og er ikke laget av dette skriptet"
+    done
+    write_file "$TLS_RENEW_BIN" root:root 755 <<SCRIPT
+#!/usr/bin/env bash
+# $MARKER
+# Fornyer portalens selvsignerte serversertifikat 60 dager før det utløper.
+set -euo pipefail
+d=$TLS_DIR
+openssl x509 -in "\$d/server.crt" -noout -checkend \$((60*86400)) >/dev/null && exit 0
+openssl req -new -key "\$d/server.key" -config "\$d/server.cnf" \\
+  | openssl x509 -req -CA "\$d/ca.crt" -CAkey "\$d/ca.key" -CAcreateserial -sha256 -days 825 -extfile "\$d/server.cnf" -extensions v3 -out "\$d/server.crt.new"
+mv "\$d/server.crt.new" "\$d/server.crt"
+cat "\$d/server.crt" "\$d/ca.crt" >"\$d/fullchain.pem"
+nginx -t -q && systemctl reload nginx
+end=\$(date -d "\$(openssl x509 -in "\$d/server.crt" -noout -enddate | cut -d= -f2)" +%s)
+sed -i "s/\"cert_not_after\":[0-9]*/\"cert_not_after\":\$end/" $DATA_DIR/tls.json
+printf '{"t":%s,"lvl":"ok","src":"system","msg":"Selvsignert sertifikat fornyet (gyldig til %s)"}\n' "\$(date +%s)" "\$(date -d @\$end +%d.%m.%Y)" >>$DATA_DIR/log/\$(date +%Y%m%d).jsonl
+SCRIPT
+    write_file "$TLS_RENEW_UNIT" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – forny selvsignert sertifikat ved behov
+
+[Service]
+Type=oneshot
+ExecStart=$TLS_RENEW_BIN
+UNIT
+    write_file "$TLS_RENEW_TIMER" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – sjekk selvsignert sertifikat hver uke
+
+[Timer]
+OnCalendar=weekly
+Persistent=true
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable --quiet --now linkportal-tls-renew.timer
+    ok "linkportal-tls-renew.timer: fornyer serversertifikatet automatisk"
+}
+
+remove_tls_renew() {
+    has_marker "$TLS_RENEW_TIMER" || return 0
+    systemctl disable --now --quiet linkportal-tls-renew.timer 2>/dev/null || true
+    local f; for f in "$TLS_RENEW_TIMER" "$TLS_RENEW_UNIT" "$TLS_RENEW_BIN"; do has_marker "$f" && rm -f "$f"; done
+    systemctl daemon-reload
+}
+
 setup_tls() {
     step "SSL"
+    [[ $TLS == selfsigned ]] || remove_tls_renew
     case $TLS in
         none)
+            write_tls_info
             ok "ingen sertifikat på serveren – $([[ $PROXY == none ]] && echo "ren HTTP (--insecure-http)" || echo "proxyen terminerer SSL")"; return 0 ;;
         custom)
-            SSL_CERT=$CERT SSL_KEY=$KEY; ok "eget sertifikat $CERT"; return 0 ;;
+            SSL_CERT=$CERT SSL_KEY=$KEY; ok "eget sertifikat $CERT"; write_tls_info; return 0 ;;
+        selfsigned)
+            setup_selfsigned; return 0 ;;
     esac
     SSL_CERT=/etc/letsencrypt/live/$DOMAIN/fullchain.pem
     SSL_KEY=/etc/letsencrypt/live/$DOMAIN/privkey.pem
-    if [[ -f $SSL_CERT ]]; then ok "Let's Encrypt-sertifikat finnes for $DOMAIN"; return 0; fi
+    if [[ -f $SSL_CERT ]]; then ok "Let's Encrypt-sertifikat finnes for $DOMAIN"; write_tls_info; return 0; fi
     write_nginx bootstrap
     local mail=(--register-unsafely-without-email); [[ -n $EMAIL ]] && mail=(--email "$EMAIL")
     info "henter sertifikat for $DOMAIN (DNS må peke hit og port 80 være åpen inn)…"
@@ -967,6 +1153,7 @@ setup_tls() {
     fi
     [[ -f $SSL_CERT ]] || die "certbot fullførte, men $SSL_CERT finnes ikke"
     ok "sertifikat hentet (fornyes automatisk av certbot)"
+    write_tls_info
 }
 
 setup_basic_auth() {
@@ -1031,6 +1218,7 @@ verify() {
     local -a k=()
     [[ $TLS == none ]] && { scheme=http; port=80; }
     [[ $TLS == custom ]] && k=(-k)
+    [[ $TLS == selfsigned ]] && k=(--cacert "$TLS_DIR/ca.crt")
     local base="$scheme://$DOMAIN"
     _get() { curl -s "${k[@]}" --resolve "$DOMAIN:$port:127.0.0.1" -o /dev/null -w '%{http_code}' --max-time 10 "$base/$1" 2>/dev/null || true; }
     for f in lib.php config.php bin/set-password.php .git/config README.md install.sh deploy/php-fpm-linkportal.conf links.json settings.json dns.json dns.php fortigate.php fortigate.json scanner.php scan.json bin/scan.php agents.php agents.json accepted.json vuln.php bin/fgt-collect.php starlink.php sec_core.php sources/net.php views/sec-net.php bin/sec-maint.php sec-findings.json; do
@@ -1889,6 +2077,7 @@ uninstall() {
     remove_scanner
     remove_fgt_collector
     remove_sec_maint
+    remove_tls_renew
     rm -rf "$APP_DIR" "$CONF_DIR"
     ok "kode og lagrede valg fjernet"
     if [[ $PURGE == yes ]]; then

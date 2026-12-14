@@ -9,6 +9,7 @@
 #
 # Installer (som root):
 #   curl -fsSL https://PORTAL/agent/linkportal-agent.sh | sudo bash -s -- --install --url https://PORTAL --key NØKKEL
+#   Selvsignert portal: legg til --ca FIL (portalens CA, se Legg til agent). Ren http:// krever --allow-http.
 # Andre valg:
 #   linkportal-agent --run        samle inn og send nå
 #   linkportal-agent --poll       (timeren) send hvis det er gått en time eller portalen ber om det
@@ -17,8 +18,9 @@
 set -uo pipefail
 umask 077
 
-readonly AGENT_VERSION=2
+readonly AGENT_VERSION=3
 readonly CONF=/etc/linkportal-agent.conf
+readonly CAFILE=/etc/linkportal-agent-ca.crt   # portalens egen CA (--tls selfsigned) – brukes bare av agenten
 readonly BIN=/usr/local/sbin/linkportal-agent
 readonly UNIT=/etc/systemd/system/linkportal-agent.service
 readonly TIMER=/etc/systemd/system/linkportal-agent.timer
@@ -27,7 +29,7 @@ readonly APT_HOOK=/etc/apt/apt.conf.d/99linkportal-agent
 readonly STATE=/var/lib/linkportal-agent
 readonly INTERVAL=3600
 
-URL="" KEY="" TOKEN="" INSECURE=0 MODE=run
+URL="" KEY="" TOKEN="" INSECURE=0 ALLOW_HTTP=0 CA="" MODE=run
 
 die()  { echo "linkportal-agent: $*" >&2; exit 1; }
 info() { echo "linkportal-agent: $*"; }
@@ -45,6 +47,8 @@ while (($#)); do
         --url)       URL=${2-}; shift ;;
         --key)       KEY=${2-}; shift ;;
         --insecure)  INSECURE=1 ;;
+        --ca)        CA=${2-}; shift ;;
+        --allow-http) ALLOW_HTTP=1 ;;
         -h|--help)   sed -n '2,15p' "$0" 2>/dev/null; exit 0 ;;
         *) die "ukjent valg: $1" ;;
     esac
@@ -56,17 +60,23 @@ done
 #  HTTP (curl eller wget)
 # ---------------------------------------------------------------------------
 HTTP_CODE=000 HTTP_BODY=""
+# Sertifikatsjekk: festet CA-fil (selvsignert portal) > systemets CA-er; --insecure slår sjekken av
+tls_curl() { if ((INSECURE)); then echo -k; elif [[ -s $CAFILE ]]; then echo --cacert "$CAFILE"; fi; }
+tls_wget() { if ((INSECURE)); then echo --no-check-certificate; elif [[ -s $CAFILE ]]; then echo --ca-certificate="$CAFILE"; fi; }
+transport() { # hvordan agenten snakker med portalen – vises i agentlisten
+    if [[ $URL != https://* ]]; then echo http; elif ((INSECURE)); then echo https-unverified; elif [[ -s $CAFILE ]]; then echo https-pinned; else echo https; fi
+}
 http_post() { # http_post URL FIL [header ...]  → setter $HTTP_CODE og $HTTP_BODY
     local url=$1 file=$2; shift 2
     local out; out=$(mktemp)
     if have curl; then
         local args=(-sS --max-time 120 -o "$out" -w '%{http_code}' -X POST --data-binary "@$file" -H 'Content-Type: text/plain; charset=utf-8')
-        ((INSECURE)) && args+=(-k)
+        local t; read -ra t <<<"$(tls_curl)"; args+=(${t[@]+"${t[@]}"})
         local h; for h in "$@"; do args+=(-H "$h"); done
         HTTP_CODE=$(curl "${args[@]}" "$url") || HTTP_CODE=000
     elif have wget; then
         local args=(-q -O "$out" --timeout=120 --post-file="$file" --header='Content-Type: text/plain; charset=utf-8' --server-response)
-        ((INSECURE)) && args+=(--no-check-certificate)
+        local t; read -ra t <<<"$(tls_wget)"; args+=(${t[@]+"${t[@]}"})
         local h; for h in "$@"; do args+=(--header="$h"); done
         HTTP_CODE=$(wget "${args[@]}" "$url" 2>&1 | awk '/^  HTTP\//{c=$2} END{print c+0}')
     else
@@ -75,15 +85,16 @@ http_post() { # http_post URL FIL [header ...]  → setter $HTTP_CODE og $HTTP_B
     HTTP_BODY=$(head -c 2000 "$out"); rm -f "$out"
 }
 http_get() { # http_get URL FIL
-    if have curl; then curl -fsSL --max-time 60 $( ((INSECURE)) && echo -k ) -o "$2" "$1"
-    else wget -q --timeout=60 $( ((INSECURE)) && echo --no-check-certificate ) -O "$2" "$1"; fi
+    local t
+    if have curl; then read -ra t <<<"$(tls_curl)"; curl -fsSL --max-time 60 ${t[@]+"${t[@]}"} -o "$2" "$1"
+    else read -ra t <<<"$(tls_wget)"; wget -q --timeout=60 ${t[@]+"${t[@]}"} -O "$2" "$1"; fi
 }
 
 load_conf() {
     [[ -r $CONF ]] || die "mangler $CONF – kjør med --install"
     local k v
     while IFS='=' read -r k v; do
-        case $k in URL) URL=$v ;; TOKEN) TOKEN=$v ;; INSECURE) INSECURE=$v ;; esac
+        case $k in URL) URL=$v ;; TOKEN) TOKEN=$v ;; INSECURE) INSECURE=$v ;; ALLOW_HTTP) ALLOW_HTTP=$v ;; esac
     done < "$CONF"
     [[ -n $URL && -n $TOKEN ]] || die "$CONF er ufullstendig – kjør --install på nytt"
 }
@@ -113,6 +124,7 @@ collect_meta() {
     echo "disk_root=$(df -P / 2>/dev/null | awk 'NR==2 {print $5" brukt av "int($2/1048576)" GB"}')"
     echo "ips=$(ip -o -4 addr show scope global 2>/dev/null | awk '{print $4}' | paste -sd, -)"
     echo "agent_version=$AGENT_VERSION"
+    echo "transport=$(transport)"
     if [[ -f /var/run/reboot-required ]]; then
         echo "reboot_required=1"
         echo "reboot_reason=$(clean "$(paste -sd' ' /var/run/reboot-required.pkgs 2>/dev/null | cut -c1-200)")"
@@ -354,6 +366,14 @@ do_install() {
     [[ -n $KEY ]] || die "--key mangler (finnes i Admin → Agenter)"
     URL=${URL%/}
     have curl || have wget || die "installer curl først"
+    if [[ $URL == http://* ]] && ((!ALLOW_HTTP)); then
+        die "$URL er ukryptert HTTP – token og rapporter ville gått i klartekst. Bruk https:// (portalen kan få eget sertifikat med install.sh --tls selfsigned). Vil du likevel, legg til --allow-http."
+    fi
+    if [[ -n $CA ]]; then
+        [[ -r $CA ]] && grep -q 'BEGIN CERTIFICATE' "$CA" || die "--ca $CA er ikke et sertifikat (PEM)"
+        install -m 0644 -o root -g root "$CA" "$CAFILE.new" && mv "$CAFILE.new" "$CAFILE"
+        info "bruker portalens CA ($CAFILE) for å sjekke sertifikatet"
+    fi
 
     info "registrerer hos $URL …"
     local f; f=$(mktemp)
@@ -369,7 +389,7 @@ do_install() {
     http_get "$URL/agent/linkportal-agent.sh" "$tmp" || die "kunne ikke laste ned agenten fra $URL/agent/linkportal-agent.sh"
     head -1 "$tmp" | grep -q bash || die "nedlastet agent ser ikke riktig ut"
     install -m 0750 -o root -g root "$tmp" "$BIN"; rm -f "$tmp"
-    printf 'URL=%s\nTOKEN=%s\nINSECURE=%s\n' "$URL" "$TOKEN" "$INSECURE" > "$CONF"
+    printf 'URL=%s\nTOKEN=%s\nINSECURE=%s\nALLOW_HTTP=%s\n' "$URL" "$TOKEN" "$INSECURE" "$ALLOW_HTTP" > "$CONF"
     chmod 600 "$CONF"
     info "installert: $BIN, $CONF og $(setup_units)"
     do_run
@@ -379,7 +399,7 @@ do_uninstall() {
     if have systemctl; then
         systemctl disable --now linkportal-agent.timer >/dev/null 2>&1 || true
     fi
-    rm -f "$UNIT" "$TIMER" "$CRON" "$CONF" "$BIN" "$APT_HOOK"
+    rm -f "$UNIT" "$TIMER" "$CRON" "$CONF" "$BIN" "$APT_HOOK" "$CAFILE"
     rm -rf "$STATE"
     have systemctl && systemctl daemon-reload 2>/dev/null
     info "agenten er fjernet (slett den også i Admin → Agenter)"

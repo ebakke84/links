@@ -11,6 +11,8 @@
   Installer (PowerShell som administrator):
     iwr https://PORTAL/agent/linkportal-agent.ps1 -UseBasicParsing -OutFile $env:TEMP\lpa.ps1
     powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url https://PORTAL -Key NØKKEL
+  Selvsignert portal: bruk kommandoene i «Legg til agent» – de sjekker CA-ens fingeravtrykk (-CaSha256).
+  Ren http:// krever -AllowHttp.
 
   Andre valg:  -Run (send nå)   -Poll (det oppgaven kjører)   -Print (vis rapporten)   -Uninstall
 #>
@@ -24,11 +26,13 @@ param(
     [switch]$Print,
     [string]$Url = '',
     [string]$Key = '',
-    [switch]$Insecure
+    [switch]$Insecure,
+    [string]$CaSha256 = '',
+    [switch]$AllowHttp
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = 2
+$AgentVersion = 3
 $Dir      = Join-Path $env:ProgramData 'LinkPortalAgent'
 $ConfFile = Join-Path $Dir 'agent.conf'
 $Script   = Join-Path $Dir 'linkportal-agent.ps1'
@@ -67,6 +71,37 @@ function Set-Insecure {
     if ($PSVersionTable.PSVersion.Major -lt 6) {
         [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
     }
+}
+
+# SHA-256-fingeravtrykk av et sertifikat (store bokstaver, uten skilletegn)
+function Get-CertSha256($cert) {
+    return ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($cert.RawData)) -replace '-').ToUpper()
+}
+function Test-PortalCA([string]$fp) {
+    if (-not $fp) { return $false }
+    foreach ($c in Get-ChildItem Cert:\LocalMachine\Root) { if ((Get-CertSha256 $c) -eq $fp.ToUpper()) { return $true } }
+    return $false
+}
+# Henter portalens CA, sjekker fingeravtrykket og legger den i maskinens rotlager (CA-en er navnebegrenset til portalen)
+function Install-PortalCA([string]$base, [string]$fp) {
+    if ($fp -notmatch '^[A-Fa-f0-9]{64}$') { throw '-CaSha256 må være 64 heks-tegn (fra «Legg til agent»)' }
+    if (Test-PortalCA $fp) { return }
+    $tmp = Join-Path $env:TEMP 'lp-ca.crt'
+    $old = [Net.ServicePointManager]::ServerCertificateValidationCallback
+    try {
+        [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
+        Invoke-WebRequest -Uri "$base/agent/linkportal-ca.crt" -UseBasicParsing -OutFile $tmp -TimeoutSec 30
+    } finally { [Net.ServicePointManager]::ServerCertificateValidationCallback = $old }
+    $c = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $tmp
+    if ((Get-CertSha256 $c) -ne $fp.ToUpper()) { throw 'portalens CA stemmer ikke med fingeravtrykket – avbryter' }
+    Import-Certificate -FilePath $tmp -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+    Write-Log 'portalens CA er lagt i Klarerte rotsertifiseringsinstanser'
+}
+function Get-Transport($c) {
+    if ($c['URL'] -notlike 'https://*') { return 'http' }
+    if ($c['INSECURE'] -eq '1') { return 'https-unverified' }
+    if ($c['CA_SHA256'] -and (Test-PortalCA $c['CA_SHA256'])) { return 'https-pinned' }
+    return 'https'
 }
 
 function Invoke-Post([string]$uri, [string]$body, [hashtable]$headers) {
@@ -154,6 +189,7 @@ function Get-Meta {
     $lines += 'ips=' + (Clean ($ips -join ','))
     $lines += 'domain=' + (Clean $(if ($cs.PartOfDomain) { $cs.Domain } else { 'arbeidsgruppe ' + $cs.Workgroup }))
     $lines += 'agent_version=' + $AgentVersion
+    if ($script:Conf) { $lines += 'transport=' + (Get-Transport $script:Conf) }
     $lines += 'reboot_required=' + $(if ($reboot.Count) { 1 } else { 0 })
     if ($reboot.Count) { $lines += 'reboot_reason=' + ($reboot -join ', ') }
     if ($last) { $lines += 'last_upgrade=' + ([DateTimeOffset][datetime]$last.InstalledOn).ToUnixTimeSeconds() }
@@ -328,6 +364,7 @@ function Build-Report {
 # ---------------------------------------------------------------------------
 function Invoke-Run {
     $c = Read-Conf
+    $script:Conf = $c
     $script:InsecureMode = $c['INSECURE'] -eq '1'
     if ($script:InsecureMode) { Set-Insecure }
     $report = Build-Report
@@ -393,6 +430,10 @@ function Invoke-Install {
     if ($Url -notmatch '^https?://') { throw '-Url https://portal mangler' }
     if (-not $Key) { throw '-Key mangler (finnes i Admin → Agenter)' }
     $base = $Url.TrimEnd('/')
+    if ($base -like 'http://*' -and -not $AllowHttp) {
+        throw "$base er ukryptert HTTP – token og rapporter ville gått i klartekst. Bruk https:// (portalen kan få eget sertifikat med install.sh --tls selfsigned), eller legg til -AllowHttp."
+    }
+    if ($CaSha256) { Install-PortalCA $base $CaSha256 }
     $script:InsecureMode = [bool]$Insecure
     if ($script:InsecureMode) { Set-Insecure }
 
@@ -409,7 +450,7 @@ function Invoke-Install {
     if ($token -notmatch '^[a-f0-9]{64}$') { throw 'fikk ikke token fra portalen' }
 
     if ($PSCommandPath -and ((Resolve-Path $PSCommandPath).Path -ne $Script)) { Copy-Item -Path $PSCommandPath -Destination $Script -Force }
-    Set-Content -Path $ConfFile -Encoding UTF8 -Value @("URL=$base", "TOKEN=$token", ('INSECURE=' + $(if ($Insecure) { 1 } else { 0 })))
+    Set-Content -Path $ConfFile -Encoding UTF8 -Value @("URL=$base", "TOKEN=$token", ('INSECURE=' + $(if ($Insecure) { 1 } else { 0 })), ('CA_SHA256=' + $CaSha256.ToUpper()))
 
     Register-AgentTask
     Write-Log "installert i $Dir med planlagt oppgave «$TaskName» (hvert 2. minutt, full rapport hver time)"

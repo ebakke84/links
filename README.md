@@ -142,12 +142,32 @@ Samme valg som i UniFi Spec:
 | Oppsett | Kommando |
 |---|---|
 | Direkte på nett, Let's Encrypt | `--tls letsencrypt` (standard, port 80 og 443 må være åpne inn) |
+| Internt nett uten offentlig DNS ⭐ | `--tls selfsigned` (portalens egen CA, se under) |
 | Eget sertifikat | `--tls custom --cert /etc/ssl/... --key /etc/ssl/...` |
 | Cloudflare, Full (strict) ⭐ | `--proxy cloudflare --tls custom --cert … --key …` |
 | Cloudflare, Flexible | `--proxy cloudflare --tls none` |
 | Annen proxy / load balancer | `--proxy other --trusted-proxies "10.0.0.5"` |
 
 Bak proxy hentes ekte klient-IP fra proxyen, og trafikk som går utenom proxyen, avvises (origin-lås). Slå av låsen med `--no-origin-lock`.
+
+### Selvsignert sertifikat (`--tls selfsigned`)
+
+For en portal på et internt nett der Let's Encrypt ikke kommer til. `install.sh` lager:
+
+- **En egen CA** for portalen (`/etc/linkportal/tls/ca.crt` og `ca.key`, bare root, 10 år). CA-en er **navnebegrenset** (X.509 Name Constraints) til portalens domene og IP-er. Selv om en maskin stoler på den, kan den ikke brukes til å utgi seg for andre nettsteder.
+- **Et serversertifikat** for domenet, serverens IPv4-adresser og navnene i `--tls-san` (825 dager). `linkportal-tls-renew.timer` sjekker hver uke og fornyer 60 dager før utløp, med samme CA, så agentene merker ingenting.
+- Den offentlige delen av CA-en ligger på `https://PORTAL/agent/linkportal-ca.crt`, og fingeravtrykket vises i **Sikkerhet → Agenter → Legg til agent**.
+
+```bash
+sudo ./install.sh --tls selfsigned                              # domenet + serverens IP-er
+sudo ./install.sh --tls selfsigned --tls-san "portal,10.20.0.5"  # flere navn/IP-er
+```
+
+- **Agenter:** installasjonskommandoene henter CA-en, sjekker fingeravtrykket og bruker den til å sjekke sertifikatet, uten `--insecure`.
+  - Linux lagrer CA-en bare for agenten (`/etc/linkportal-agent-ca.crt`).
+  - Windows legger den i «Klarerte rotsertifiseringsinstanser», fordi PowerShell 5.1 ikke kan bruke en egen CA på annen måte. Navnebegrensningen gjør dette trygt.
+- **Nettleseren:** last ned CA-en fra «Legg til agent» og importer den, så får du grønn hengelås. Hvordan står i ?-hjelpen ved lenken. Med selvsignert settes ikke HSTS, så du kan klikke deg forbi advarselen før CA-en er importert.
+- **Nytt navn eller ny IP senere:** kjør `install.sh --tls selfsigned --tls-san …` på nytt. Dekker den gamle CA-en ikke det nye navnet, lages en ny CA, og agentene må installeres på nytt med den nye kommandoen.
 
 ### Alle flagg
 
@@ -156,7 +176,8 @@ Bak proxy hentes ekte klient-IP fra proxyen, og trafikk som går utenom proxyen,
 | `--check` | Kjør alle kontroller og vis planen – **endrer ingenting** |
 | `-y`, `--yes` | Ikke spør om bekreftelse (påkrevd ved ikke-interaktiv kjøring) |
 | `--domain NAVN` | Domenet |
-| `--tls letsencrypt\|custom\|none` | SSL-valg |
+| `--tls letsencrypt\|selfsigned\|custom\|none` | SSL-valg |
+| `--tls-san LISTE` | Ekstra navn/IP-er i det selvsignerte sertifikatet |
 | `--cert FIL --key FIL` | Sertifikat/nøkkel for `--tls custom` |
 | `--email ADRESSE` | E-post til Let's Encrypt |
 | `--proxy none\|cloudflare\|other` | Proxy foran serveren |
@@ -270,7 +291,7 @@ DNS kan også legges til på en eksisterende installasjon med `sudo ./install.sh
 
 - **Sonenavn:** bruk et underdomene av et domene dere eier, som `intern.firma.no`. Unngå `.local`, som brukes av mDNS på Mac og iPhone, og navn som finnes på internett.
 - **DNSSEC-validering er av** i resolveren. Interne navn under et signert domene ville ellers blitt avvist.
-- **SSL for interne navn:** Let's Encrypt via HTTP virker ikke, fordi navnene ikke kan nås utenfra. Bruk et wildcard-sertifikat (DNS-01, f.eks. via Cloudflare) med `--tls custom`.
+- **SSL for interne navn:** Let's Encrypt via HTTP virker ikke, fordi navnene ikke kan nås utenfra. Bruk `--tls selfsigned`, eller et wildcard-sertifikat (DNS-01, f.eks. via Cloudflare) med `--tls custom`.
 - **Avinstallering:** `--no-dns` eller `--uninstall` fjerner tjenester og oppsett, men beholder sonene i `/var/lib/powerdns/linkportal.sqlite3` (`--purge` sletter dem). Pakkene avinstalleres ikke.
 - **Test i en VM først**, for eksempel en ren Ubuntu i Proxmox med en VPN-klient, før du tar det i bruk på den delte serveren.
 
@@ -427,6 +448,16 @@ powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url https:/
 
 - Linux: `/usr/local/sbin/linkportal-agent`, `/etc/linkportal-agent.conf` (600), `linkportal-agent.timer` (hvert minutt; cron hvis systemd mangler) og en apt-hook i `/etc/apt/apt.conf.d/99linkportal-agent`.
 - Windows: `C:\ProgramData\LinkPortalAgent` (bare SYSTEM og administratorer har tilgang) og den planlagte oppgaven «Link Portal Agent» som SYSTEM hvert 2. minutt.
+
+### Kryptering
+
+Agenten krever **HTTPS**.
+- **`http://`:** installasjonen stopper med en forklaring, med mindre du legger til `--allow-http` / `-AllowHttp`. Da går token og rapporter i klartekst.
+- **Uten HTTPS:** «Legg til agent» viser en rød advarsel når portalen ikke har HTTPS.
+- **Selvsignert portal:** kommandoene sjekker sertifikatet mot portalens CA (se [Selvsignert sertifikat](#selvsignert-sertifikat---tls-selfsigned)).
+- **`--insecure` / `-Insecure`:** finnes fortsatt for andre sertifikater maskinen ikke stoler på. Da er trafikken kryptert, men sertifikatet sjekkes ikke.
+
+Agentlisten viser hvordan hver agent snakker med portalen: **HTTP** (rød) eller **Ikke verifisert** (gul). Detaljsiden viser «Tilkobling». Du bytter ved å kjøre installasjonskommandoen på nytt; agenten beholder id-en.
 
 ### Sjekk nå og automatisk oppdatering
 

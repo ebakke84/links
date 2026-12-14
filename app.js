@@ -113,6 +113,18 @@ function toast(msg, type = 'ok', ms = 2600) {
     });
     upd();
   }
+  // Kopier-knapp på kodeblokker (installasjonskommandoer o.l.)
+  document.querySelectorAll('pre.code').forEach((pre) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'btn small copy-btn'; b.textContent = 'Kopier';
+    b.addEventListener('click', async () => {
+      const txt = [...pre.childNodes].filter((n) => n !== b).map((n) => n.textContent).join('');
+      try { await navigator.clipboard.writeText(txt.trim()); b.textContent = 'Kopiert ✓'; }
+      catch (_) { const r = document.createRange(); r.selectNodeContents(pre); getSelection().removeAllRanges(); getSelection().addRange(r); b.textContent = 'Merket – Ctrl+C'; }
+      setTimeout(() => { b.textContent = 'Kopier'; }, 1800);
+    });
+    pre.appendChild(b);
+  });
   document.querySelectorAll('[data-print]').forEach((b) => b.addEventListener('click', () => window.print()));
 })();
 

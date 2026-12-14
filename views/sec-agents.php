@@ -52,6 +52,8 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Enhet
     <div><dt>Sist oppdatert</dt><dd><?= !empty($m['last_upgrade']) ? h(date('d.m.Y', (int)$m['last_upgrade'])) : '–' ?></dd></div>
     <div><dt>Støtte til</dt><dd><?= !empty($d['eol']) ? h(date('d.m.Y', (int)$d['eol']['ts'])) : '<span class="muted">ukjent</span>' ?></dd></div>
     <div><dt>CVE-database</dt><dd><?= h(($d['osv']['status'] ?? '–') === 'ok' ? 'OSV · ' . ($d['osv']['eco'] ?? '') . ((int)($d['osv']['unfixed'] ?? 0) ? ' · ' . (int)$d['osv']['unfixed'] . ' uten rettelse ennå' : '') : (($ag['os_family'] ?? '') === 'windows' ? 'Windows Update' : ($d['osv']['status'] ?? '–'))) ?></dd></div>
+    <?php $tp = AGENT_TRANSPORT[$ag['transport'] ?? ''] ?? null; ?>
+    <div><dt>Tilkobling</dt><dd><?php if ($tp): ?><span class="tag <?= $tp[0] === 'ok' ? 'ok-t' : $tp[0] ?>"><?= h($tp[1]) ?></span> <?= help($tp[2]) ?><?php else: ?><span class="muted">ukjent til neste rapport</span><?php endif; ?></dd></div>
     <div><dt>Agent</dt><dd>v<?= h($m['agent_version'] ?? '?') ?> · registrert <?= h(date('d.m.Y', (int)($ag['created'] ?? 0))) ?></dd></div>
   </dl>
 </div>
@@ -219,7 +221,7 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Enhet
         <td><a href="?t=agents&amp;id=<?= h($ag['id']) ?>" class="agent-link"><span class="dot <?= $ag['online'] ? 'up' : 'down' ?>"></span><strong><?= h(agent_display($ag)) ?></strong></a>
           <?php if (($ag['name'] ?? '') !== ''): ?><span class="muted small mono"> <?= h($ag['hostname']) ?></span><?php endif; ?></td>
         <td class="small"><?= h(($dd['os_name'] ?? '') ?: ($ag['os'] ?? '')) ?><?= !empty($dd['eol']) && $dd['eol']['ts'] < time() ? ' <span class="tag gone">uten støtte</span>' : '' ?></td>
-        <td class="mono small"><?= h($ag['ip'] ?? '') ?><?php foreach (sec_assets() as $asx) if (($asx['agent_id'] ?? '') === $ag['id']) { if (!empty($asx['links']['net'])) echo ' <span class="src-b b-net" title="Også sett i nettverksskann">skann</span>'; break; } ?></td>
+        <td class="mono small"><?php $tp = AGENT_TRANSPORT[$ag['transport'] ?? ''] ?? null; if ($tp && $tp[0] !== 'ok'): ?><span class="tag <?= $tp[0] ?>" title="<?= h($tp[2]) ?>"><?= h($tp[1]) ?></span> <?php endif; ?><?= h($ag['ip'] ?? '') ?><?php foreach (sec_assets() as $asx) if (($asx['agent_id'] ?? '') === $ag['id']) { if (!empty($asx['links']['net'])) echo ' <span class="src-b b-net" title="Også sett i nettverksskann">skann</span>'; break; } ?></td>
         <td class="small<?= $ag['online'] ? '' : ' bad' ?>"><?= h($ago($ag['last_seen'] ?? 0)) ?><?= agent_check_pending($ag) ? ' <span class="tag warn">sjekker …</span>' : '' ?></td>
         <td class="nowrap"><?php $any = false; foreach (VULN_SEVERITIES as $s): if (!$ag['counts'][$s]) continue; $any = true; ?><span class="vc-pill sev-<?= $s ?>"><b><?= (int)$ag['counts'][$s] ?></b> <?= VULN_SEV_NO[$s] ?></span> <?php endforeach; ?><?= $any ? '' : '<span class="vc-pill ok">Ingen</span>' ?></td>
         <td class="small"><?= (int)($dd['updates_security'] ?? 0) ?> sikk. / <?= (int)($dd['updates_total'] ?? 0) ?><?= !empty($dd['reboot']) ? ' <span class="tag warn">omstart</span>' : '' ?></td>
@@ -236,14 +238,55 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Enhet
     <h2>Legg til agent <span class="muted">– Linux (Debian/Ubuntu/RHEL) og Windows (10/11, Server 2016+)</span></h2>
     <?php if ($list): ?><a class="btn small ghost" href="?t=agents">Lukk</a><?php endif; ?>
   </div>
-  <p class="muted small">Agenten samler inn OS, pakker/programmer, ventende oppdateringer, herding, brukere og porter, og sender til portalen hver time. Den trenger bare å nå <code><?= h($base) ?>/agent.php</code>. Den kjører som root/SYSTEM, men sender aldri passord eller filinnhold.</p>
+<?php
+  // Riktig adresse og kommandoer ut fra hvordan portalen er satt opp (tls.json fra install.sh)
+  $tls = portal_tls();
+  $host = (string)($_SERVER['HTTP_HOST'] ?? 'portal');
+  $httpsOk = in_array($tls['mode'], ['letsencrypt', 'custom', 'selfsigned'], true) || ($tls['mode'] === 'none' && in_array($tls['proxy'], ['cloudflare', 'other'], true))
+             || str_starts_with($base, 'https://');
+  $url = ($httpsOk ? 'https' : 'http') . '://' . $host;
+  $self = $tls['mode'] === 'selfsigned' && preg_match('/^[A-F0-9]{64}$/', $tls['ca_sha256']);
+  $fp = $tls['ca_sha256'];
+  $allowHttp = $httpsOk ? '' : ' --allow-http';
+?>
+  <p class="muted small">Agenten samler inn OS, pakker/programmer, ventende oppdateringer, herding, brukere og porter, og sender til portalen hver time. Den trenger bare å nå <code><?= h($url) ?>/agent.php</code>. Den kjører som root/SYSTEM, men sender aldri passord eller filinnhold.</p>
+  <?php if (!$httpsOk): ?>
+  <div class="flash err small"><strong>Portalen har ikke HTTPS.</strong> Da går registreringsnøkkelen, agentenes token og alle rapporter ukryptert over nettet. Sett opp SSL med
+    <code>sudo ./install.sh --tls selfsigned</code> (intern CA, ingen offentlig DNS trengs) eller <code>--tls letsencrypt</code>. Kommandoene under har <code>--allow-http</code> fordi agenten ellers nekter.</div>
+  <?php elseif ($self): ?>
+  <p class="small tls-note"><span class="tag ok-t">Selvsignert</span> Portalen bruker sin egen CA. Kommandoene henter CA-en, sjekker at fingeravtrykket stemmer
+    (<span class="mono fp"><?= h(implode(' ', str_split($fp, 8))) ?></span>), og bruker den til å sjekke sertifikatet. Ingen <code>--insecure</code> trengs.
+    <?= help("CA-en er navnebegrenset: den kan bare lage sertifikater for portalens egne navn og IP-er, så det er trygt å stole på den.\nLinux: CA-en lagres i /etc/linkportal-agent-ca.crt og brukes bare av agenten.\nWindows: CA-en legges i «Klarerte rotsertifiseringsinstanser» på maskinen (PowerShell 5.1 kan ikke bruke en egen CA på annen måte).") ?> <a class="small" href="agent/linkportal-ca.crt" download>Last ned CA for nettleseren</a> <?= help("Grønn hengelås i nettleseren:\nmacOS: dobbeltklikk filen, åpne den i Nøkkelring (System), velg «Alltid stol på».\nWindows: dobbeltklikk → Installer sertifikat → Lokal maskin → Klarerte rotsertifiseringsinstanser.\nFirefox: Innstillinger → Personvern og sikkerhet → Sertifikater → Importer.\nCA-en kan bare brukes for portalens egne navn og IP-er.") ?></p>
+  <?php endif; ?>
+
   <h3>Linux (som root)</h3>
-  <pre class="mono small code">curl -fsSL <?= h($base) ?>/agent/linkportal-agent.sh | sudo bash -s -- --install --url <?= h($base) ?> --key <?= h($key) ?></pre>
+<?php if ($self): ?>
+  <pre class="mono small code">curl -fsSLko /tmp/lp-ca.crt <?= h($url) ?>/agent/linkportal-ca.crt \
+ && [ "$(sed '/-----/d' /tmp/lp-ca.crt | base64 -d | sha256sum | cut -d' ' -f1 | tr a-f A-F)" = "<?= h($fp) ?>" ] \
+ && curl -fsSL --cacert /tmp/lp-ca.crt <?= h($url) ?>/agent/linkportal-agent.sh | sudo bash -s -- --install --url <?= h($url) ?> --key <?= h($key) ?> --ca /tmp/lp-ca.crt \
+ || echo "STOPP: CA-en stemmer ikke med fingeravtrykket – ikke installert"</pre>
+<?php else: ?>
+  <pre class="mono small code">curl -fsSL <?= h($url) ?>/agent/linkportal-agent.sh | sudo bash -s -- --install --url <?= h($url) ?> --key <?= h($key) ?><?= $allowHttp ?></pre>
+<?php endif; ?>
   <h3>Windows (PowerShell som administrator)</h3>
-  <pre class="mono small code">iwr <?= h($base) ?>/agent/linkportal-agent.ps1 -UseBasicParsing -OutFile $env:TEMP\lpa.ps1
-powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url <?= h($base) ?> -Key <?= h($key) ?></pre>
-  <p class="muted small">Selvsignert sertifikat? Legg til <code>--insecure</code> / <code>-Insecure</code>. Står maskinene i andre nett enn de som har tilgang til portalen, må de slippes inn med <code>sudo ./install.sh --agent-allow 10.0.0.0/8,…</code>.
-  Samme vertsnavn registreres som samme agent ved reinstallasjon.</p>
+<?php if ($self): ?>
+  <pre class="mono small code">$fp = '<?= h($fp) ?>'; $ca = "$env:TEMP\lp-ca.crt"
+[Net.ServicePointManager]::SecurityProtocol = 'Tls12'
+[Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }   # bare for å hente CA-en …
+iwr <?= h($url) ?>/agent/linkportal-ca.crt -UseBasicParsing -OutFile $ca
+[Net.ServicePointManager]::ServerCertificateValidationCallback = $null       # … så sjekkes alt igjen
+$c = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $ca
+if (([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($c.RawData)) -replace '-') -ne $fp) { throw 'STOPP: CA-en stemmer ikke med fingeravtrykket' }
+Import-Certificate -FilePath $ca -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+iwr <?= h($url) ?>/agent/linkportal-agent.ps1 -UseBasicParsing -OutFile $env:TEMP\lpa.ps1
+powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url <?= h($url) ?> -Key <?= h($key) ?> -CaSha256 $fp</pre>
+<?php else: ?>
+  <pre class="mono small code">iwr <?= h($url) ?>/agent/linkportal-agent.ps1 -UseBasicParsing -OutFile $env:TEMP\lpa.ps1
+powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url <?= h($url) ?> -Key <?= h($key) ?><?= $httpsOk ? '' : ' -AllowHttp' ?></pre>
+<?php endif; ?>
+  <p class="muted small">Står maskinene i andre nett enn de som har tilgang til portalen, må de slippes inn med <code>sudo ./install.sh --agent-allow 10.0.0.0/8,…</code>.
+  Samme vertsnavn registreres som samme agent ved reinstallasjon, så du kan kjøre kommandoen på nytt for å bytte til HTTPS eller ny CA.
+  <?php if (!$self && $httpsOk): ?>Har portalen et sertifikat maskinen ikke stoler på, kan du legge til <code>--insecure</code> / <code>-Insecure</code> – da krypteres trafikken, men sertifikatet sjekkes ikke.<?php endif; ?></p>
   <form method="post" class="inline" data-confirm="Lage ny registreringsnøkkel? Agenter som alt er installert, fortsetter å virke."><?= csrf_field() ?><input type="hidden" name="a" value="agent_rotate"><input type="hidden" name="t" value="agents"><button class="btn small">Lag ny registreringsnøkkel</button></form><?= help('Registreringsnøkkelen brukes bare når en ny maskin installerer agenten. Hver agent får deretter sin egen token. Lag ny nøkkel hvis den gamle kan ha kommet på avveie – agentene som alt er installert, virker som før.') ?>
 </div>
 

@@ -2,6 +2,13 @@
 
 Endringer i grove trekk, nyeste først. Oppdateres for hver versjon.
 
+## 1.8.0 – 2026-12-15
+
+- **Selvsignert sertifikat**: `install.sh --tls selfsigned` lager en egen CA for portalen (navnebegrenset til portalens navn og IP-er) og et serversertifikat som fornyes automatisk. Ekstra navn og IP-er med `--tls-san`.
+- **Agentene krever HTTPS**: de nekter `http://` uten `--allow-http`. Med selvsignert portal sjekker installasjonskommandoene CA-ens fingeravtrykk og bruker CA-en til å sjekke sertifikatet, så `--insecure` ikke trengs.
+- «Legg til agent» viser en rød advarsel når portalen ikke har HTTPS, og kommandoene har en Kopier-knapp.
+- Agentlisten og oversikten viser agenter som rapporterer ukryptert eller uten sertifikatsjekk. Agentene oppdaterer seg selv til v3, som melder dette.
+
 ## 1.7.0 – 2026-12-14
 
 - **Systemlogg** (Admin → Systemlogg): endringer gjort i admin og Sikkerhet, og meldinger fra jobbene som går av seg selv: nettverksskann, agentrapporter og avviste agenter, FortiGate-hendelser (SD-WAN, VPN, HA, Starlink), synk og varsler fra Sikkerhet, og installasjoner og oppdateringer. Filtrer på kilde, nivå og tekst. Nye linjer dukker opp av seg selv (Live). Linjene beholdes i 30 dager.

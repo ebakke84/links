@@ -1132,3 +1132,10 @@ tr.sel td { background:var(--chgb); }
 .accept-form { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
 .accept-form input[name="note"] { flex:1 1 220px; min-width:0; margin:0; }
 .accept-form select { margin:0; }
+
+.tag.ok-t { background:var(--upb); color:var(--up); }
+.tls-note { line-height:1.7; }
+.tls-note .fp { font-size:11px; color:var(--mut); }
+
+pre.code { white-space:pre-wrap; word-break:break-all; position:relative; padding-right:76px; }
+.copy-btn { position:absolute; top:8px; right:8px; font-size:11.5px; padding:3px 9px; }

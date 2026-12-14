@@ -427,6 +427,8 @@ if ($t === 'oversikt'):
     <p class="small"><strong><?= count($noAgent) ?> <?= count($noAgent) === 1 ? 'maskin' : 'maskiner' ?> uten agent</strong> <span class="muted">– svarer på SSH/RDP/SMB i skann, men har ingen agent. Med agent ser du pakker, oppdateringer og herding.</span></p>
     <div class="chg-list"><?php foreach (array_slice($noAgent, 0, 12, true) as $aid => $x): ?><a class="tag" href="?t=enheter&amp;a=<?= h($aid) ?>"><?= h(sec_asset_label($x)) ?></a><?php endforeach; ?><?= count($noAgent) > 12 ? '<span class="muted small">…</span>' : '' ?></div>
     <?php endif; ?>
+    <?php $agHttp = array_filter(agents_list(), fn($x) => in_array($x['transport'] ?? '', ['http', 'https-unverified'], true));
+    if ($agHttp): ?><p class="small bad"><?= count($agHttp) ?> agent<?= count($agHttp) > 1 ? 'er' : '' ?> rapporterer ukryptert eller uten sertifikatsjekk: <?= h(implode(', ', array_map('agent_display', array_slice($agHttp, 0, 6)))) ?> – <a href="?t=agents&amp;add=1">installer på nytt med HTTPS</a>.</p><?php endif; ?>
     <?php if ($agOff): ?><p class="small bad"><?= count($agOff) ?> agent<?= count($agOff) > 1 ? 'er' : '' ?> har ikke rapportert på over 3 timer: <?= h(implode(', ', array_map('agent_display', array_slice($agOff, 0, 6)))) ?></p><?php endif; ?>
   </div>
 

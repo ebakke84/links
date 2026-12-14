@@ -8,7 +8,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/vuln.php';
 
 const AGENT_VERSION_MIN   = 1;
-const AGENT_LATEST        = 2;                 // agentene oppdaterer seg selv når portalen har en nyere versjon
+const AGENT_LATEST        = 3;                 // agentene oppdaterer seg selv når portalen har en nyere versjon
 const AGENT_ONLINE_SEC    = 3 * 3600;          // rapporterer hver time – borte etter 3 t
 const AGENT_MAX_REPORT    = 8 * 1024 * 1024;
 const AGENT_MIN_INTERVAL  = 20;                // sekunder mellom rapporter fra samme agent
@@ -227,9 +227,32 @@ function agent_store_report(array $agent, array $rep, string $ip): void {
         if (!isset($d['agents'][$id])) return $d;
         $m = $rep['meta'];
         $d['agents'][$id] = array_merge($d['agents'][$id], ['last_seen' => time(), 'ip' => $ip, 'hostname' => strtolower($m['hostname']),
-            'os' => $m['os_name'] ?? '', 'os_family' => $m['os_family'] ?? '', 'agent_version' => $m['agent_version'] ?? '']);
+            'os' => $m['os_name'] ?? '', 'os_family' => $m['os_family'] ?? '', 'agent_version' => $m['agent_version'] ?? '',
+            'transport' => agent_transport($m)]);
         return $d;
     });
+}
+
+/**
+ * Hvordan agenten snakker med portalen: http | https-unverified | https-pinned | https.
+ * Det portalen selv ser (kom forespørselen over HTTPS?) vinner over det agenten melder.
+ */
+function agent_transport(array $meta): string {
+    $tls = ($_SERVER['HTTPS'] ?? '') === 'on' || ($_SERVER['HTTPS'] ?? '') === '1';
+    if (!$tls && PHP_SAPI !== 'cli') return 'http';
+    $t = (string)($meta['transport'] ?? '');
+    return in_array($t, ['https', 'https-pinned', 'https-unverified'], true) ? $t : ($tls ? 'https' : 'http');
+}
+const AGENT_TRANSPORT = [
+    'http'             => ['gone', 'HTTP', 'Ukryptert: token og rapporter går i klartekst. Installer agenten på nytt med https://.'],
+    'https-unverified' => ['warn', 'Ikke verifisert', 'Kryptert, men agenten sjekker ikke sertifikatet (--insecure). Installer på nytt med kommandoen under «Legg til agent», så sjekkes det mot portalens CA.'],
+    'https-pinned'     => ['ok',   'Portalens CA', 'Kryptert, og sertifikatet sjekkes mot portalens egen CA.'],
+    'https'            => ['ok',   'HTTPS', 'Kryptert og sertifikatet er sjekket.'],
+];
+/** SSL-oppsettet fra install.sh (tls.json) */
+function portal_tls(): array {
+    static $c = null;
+    return $c ??= (array)read_json('tls.json', []) + ['mode' => '', 'proxy' => '', 'ca_sha256' => '', 'ca_not_after' => 0, 'cert_not_after' => 0];
 }
 
 // =====================================================================
