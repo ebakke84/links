@@ -1744,6 +1744,9 @@ WantedBy=multi-user.target
 UNIT
     systemctl daemon-reload
     systemctl enable --quiet --now linkportal-scan.timer linkportal-scan-now.path linkportal-scan-stop.path
+    # Står status som «kjører» uten at tjenesten går (f.eks. stoppet før ExecStopPost fantes), ryddes den
+    systemctl is-active --quiet linkportal-scan.service \
+        || runuser -u "$SCAN_USER" -- env LINKPORTAL_DATA="$DATA_DIR" /usr/bin/php$PHPV "$APP_DIR/bin/scan.php" --cleanup >/dev/null 2>&1 || true
     ok "tjenester aktivert – velg nett og tidsplan i Admin → Nettverksskann"
     # Last ned malene allerede nå, så feil (f.eks. ingen tilgang til github.com) synes ved installasjon
     local tpl=$SCAN_DIR/nuclei-templates
