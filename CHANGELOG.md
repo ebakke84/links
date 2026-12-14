@@ -6,6 +6,7 @@ Endringer i grove trekk, nyeste først. Oppdateres for hver versjon.
 
 - **Systemlogg** (Admin → Systemlogg): endringer gjort i admin og Sikkerhet, og meldinger fra jobbene som går av seg selv: nettverksskann, agentrapporter og avviste agenter, FortiGate-hendelser (SD-WAN, VPN, HA, Starlink), synk og varsler fra Sikkerhet, og installasjoner og oppdateringer. Filtrer på kilde, nivå og tekst. Nye linjer dukker opp av seg selv (Live). Linjene beholdes i 30 dager.
 - **Hjelp**: små **?**-knapper med forklaring ved knapper og valg som ikke sier seg selv.
+- **Ryddigere Sikkerhet**: Oversikt og Innstillinger har faste kolonner uten hull, og kunder og lokasjoner vises som lister og en tabell med redigering på plass.
 - **Hva er nytt**: denne siden. En prikk i menyen viser at det har kommet noe nytt siden du var her sist.
 
 ## 1.6.0 – 2026-12-14
