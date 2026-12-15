@@ -2,6 +2,10 @@
 
 Endringer i grove trekk, nyeste først. Oppdateres for hver versjon.
 
+## 1.10.3 – 2026-12-15
+
+- **Retting (agent v7, Linux):** kommandoer agenten starter, arver ikke lenger låsen. Før kunne en kommando som hang (f.eks. apt-get), holde låsen etter at agenten selv var stoppet, og alle nye kjøringer svarte «kjører allerede». Står låsen fast i over 30 minutter, tar agenten den over selv.
+
 ## 1.10.2 – 2026-12-15
 
 - **Retting (agent v6, Linux):** alle kommandoene agenten bruker for å samle inn data, kjøres nå med tidsavbrudd: apt, dpkg, rpm, ss, getent, ufw/nft/iptables, sshd, df, hostname og lsblk. Én kommando som henger (apt-lås etter omstart, nettverksdisk, LDAP eller DNS), kan ikke lenger stoppe hele agenten.

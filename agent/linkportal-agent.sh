@@ -19,7 +19,7 @@
 set -uo pipefail
 umask 077
 
-readonly AGENT_VERSION=6
+readonly AGENT_VERSION=7
 readonly CONF=/etc/linkportal-agent.conf
 readonly CAFILE=/etc/linkportal-agent-ca.crt   # portalens egen CA (--tls selfsigned) – brukes bare av agenten
 readonly BIN=/usr/local/sbin/linkportal-agent
@@ -35,7 +35,7 @@ URL="" KEY="" TOKEN="" INSECURE=0 ALLOW_HTTP=0 CA="" MODE=run
 die()  { echo "linkportal-agent: $*" >&2; [[ -d ${STATE:-/nonexistent} ]] && printf '%s %s\n' "$(date +%s)" "$*" > "$STATE/last-error" 2>/dev/null; exit 1; }
 info() { echo "linkportal-agent: $*"; }
 # Alle kommandoer som kan henge (DNS, apt-lås, nettverksdisker, LDAP …) kjøres med tidsavbrudd
-T() { local s=$1; shift; timeout -k 5 "$s" "$@"; }
+T() { local s=$1; shift; timeout -k 5 "$s" "$@" 9>&-; }   # 9>&-: barn arver ikke låsen
 # Fremdrift: vises når --run kjøres i en terminal, og lagres så --status kan si hvor den sist var
 step() {
     [[ -t 2 ]] && echo "linkportal-agent: … $1" >&2
@@ -83,7 +83,7 @@ http_post() { # http_post URL FIL [header ...]  → setter $HTTP_CODE og $HTTP_B
         local args=(-sS --connect-timeout 15 --max-time 120 -o "$out" -w '%{http_code}' -X POST --data-binary "@$file" -H 'Content-Type: text/plain; charset=utf-8')
         local t; read -ra t <<<"$(tls_curl)"; args+=(${t[@]+"${t[@]}"})
         local h; for h in "$@"; do args+=(-H "$h"); done
-        HTTP_CODE=$(curl "${args[@]}" "$url") || HTTP_CODE=000
+        HTTP_CODE=$(curl "${args[@]}" "$url" 9>&-) || HTTP_CODE=000
     elif have wget; then
         local args=(-q -O "$out" --timeout=120 --post-file="$file" --header='Content-Type: text/plain; charset=utf-8' --server-response)
         local t; read -ra t <<<"$(tls_wget)"; args+=(${t[@]+"${t[@]}"})
@@ -285,6 +285,15 @@ do_run() {
     load_conf
     mkdir -p "$STATE"
     exec 9>/run/linkportal-agent.lock
+    if have flock && ! flock -n 9; then
+        # Står låsen fast i over 30 min (en prosess fra en tidligere kjøring som henger), ta den over
+        local since=0; [[ -s $STATE/last-step ]] && since=$(cut -d' ' -f1 "$STATE/last-step")
+        if (( $(date +%s) - since > 1800 )); then
+            info "låsen har stått fast i over 30 min – stopper prosessen som holder den"
+            if have fuser; then fuser -k -9 /run/linkportal-agent.lock >/dev/null 2>&1; sleep 1; fi
+            exec 9>&-; rm -f /run/linkportal-agent.lock; exec 9>/run/linkportal-agent.lock
+        fi
+    fi
     if have flock && ! flock -n 9; then
         info "kjører allerede$( [[ -s $STATE/last-step ]] && echo " – står på «$(cut -d' ' -f2- "$STATE/last-step")» siden $(date -d "@$(cut -d' ' -f1 "$STATE/last-step")" '+%H:%M:%S')")"
         info "stopp den med: sudo systemctl kill --signal=KILL linkportal-agent.service; sudo pkill -9 -f linkportal-agent"
