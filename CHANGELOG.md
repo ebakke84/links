@@ -2,6 +2,15 @@
 
 Endringer i grove trekk, nyeste først. Oppdateres for hver versjon.
 
+## 1.12.0 – 2026-12-15
+
+- **Verktøy samlet:** Kalkulatorer og Diff ligger nå under **Verktøy**, så toppmenyen er Lenker · Monitor · Verktøy.
+  - Verktøyene står i en meny til venstre, gruppert som Nettverk, Kalkulatorer, E-post og sertifikater, og Annet. Hvert verktøy har en kort beskrivelse.
+  - **«Finn verktøy …»** filtrerer menyen mens du skriver, og Enter åpner det første treffet.
+  - På mobil blir menyen en rad du kan bla sidelengs i.
+- Gamle lenker og bokmerker (`#calc/vlsm`, `#diff`) virker fortsatt og åpner riktig verktøy. Hurtigsøket (⌘K) går også dit.
+- Gruppenavn og beskrivelser kan endres under Admin → Tekster («Verktøy – meny og beskrivelser»).
+
 ## 1.11.0 – 2026-12-15
 
 - **Sortering og filter i Sikkerhet:** klikk på en kolonneoverskrift for å sortere. Funn, Enheter, nettverksskannets verter, agenter, brukere, oppdateringer, pakker og sjekkene under Admin → Overvåking kan sorteres. IP-adresser sorteres som tall og datoer etter tid. Lengre lister har også et søkefelt rett over tabellen som filtrerer mens du skriver.

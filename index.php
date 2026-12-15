@@ -6,7 +6,7 @@ require __DIR__ . '/scanner.php';
 require __DIR__ . '/agents.php';
 require __DIR__ . '/sec_core.php';
 
-$views = ['links' => 'nav.links', 'monitor' => 'nav.monitor', 'calc' => 'nav.calc', 'tools' => 'nav.tools', 'diff' => 'nav.diff'];
+$views = ['links' => 'nav.links', 'monitor' => 'nav.monitor', 'tools' => 'nav.tools'];
 $nav = '<nav class="seg" id="nav">';
 foreach ($views as $v => $k) $nav .= '<button type="button" data-view="' . $v . '"' . ($v === 'links' ? ' class="on"' : '') . '>' . h(t($k)) . '</button>';
 $nav .= '</nav>';
@@ -156,16 +156,71 @@ page_head(t('nav.links'), $nav, $right);
 </dialog>
 
 <!-- ============ Kalkulatorer ============ -->
-<section id="v-calc" hidden>
-  <nav class="seg subnav" data-subnav="calc">
-    <button type="button" data-sub="vlsm" class="on"><?= h(t('calc.vlsm')) ?></button>
-    <button type="button" data-sub="agg"><?= h(t('calc.agg')) ?></button>
-    <button type="button" data-sub="mask"><?= h(t('calc.mask')) ?></button>
-    <button type="button" data-sub="mac"><?= h(t('calc.mac')) ?></button>
-    <button type="button" data-sub="pw"><?= h(t('calc.pw')) ?></button>
-  </nav>
+<!-- ============ Verktøy: nettverk, kalkulatorer, e-post/SSL, passord og diff ============ -->
+<section id="v-tools" hidden>
+<div class="tools-layout">
+  <aside class="tool-nav" data-subnav="tools">
+    <input type="search" class="tool-find" id="tool-find" placeholder="<?= h(t('tools.find')) ?>" autocomplete="off">
+    <div class="tn-group"><h4><?= h(t('tools.g.net')) ?></h4>
+      <button type="button" data-sub="scan" class="on"><span><?= h(t('tools.scan')) ?></span><small><?= h(t('tools.d.scan')) ?></small></button>
+      <button type="button" data-sub="ping"><span><?= h(t('tools.ping')) ?></span><small><?= h(t('tools.d.ping')) ?></small></button>
+      <button type="button" data-sub="dns"><span><?= h(t('tools.dns')) ?></span><small><?= h(t('tools.d.dns')) ?></small></button>
+    </div>
+    <div class="tn-group"><h4><?= h(t('tools.g.calc')) ?></h4>
+      <button type="button" data-sub="vlsm"><span><?= h(t('calc.vlsm')) ?></span><small><?= h(t('tools.d.vlsm')) ?></small></button>
+      <button type="button" data-sub="agg"><span><?= h(t('calc.agg')) ?></span><small><?= h(t('tools.d.agg')) ?></small></button>
+      <button type="button" data-sub="mask"><span><?= h(t('calc.mask')) ?></span><small><?= h(t('tools.d.mask')) ?></small></button>
+      <button type="button" data-sub="mac"><span><?= h(t('calc.mac')) ?></span><small><?= h(t('tools.d.mac')) ?></small></button>
+    </div>
+    <div class="tn-group"><h4><?= h(t('tools.g.mail')) ?></h4>
+      <button type="button" data-sub="mail"><span><?= h(t('tools.mail')) ?></span><small><?= h(t('tools.d.mail')) ?></small></button>
+      <button type="button" data-sub="ssl"><span><?= h(t('tools.ssl')) ?></span><small><?= h(t('tools.d.ssl')) ?></small></button>
+      <button type="button" data-sub="sslall"><span><?= h(t('tools.sslall')) ?></span><small><?= h(t('tools.d.sslall')) ?></small></button>
+    </div>
+    <div class="tn-group"><h4><?= h(t('tools.g.other')) ?></h4>
+      <button type="button" data-sub="pw"><span><?= h(t('calc.pw')) ?></span><small><?= h(t('tools.d.pw')) ?></small></button>
+      <button type="button" data-sub="diff"><span><?= h(t('tools.diff')) ?></span><small><?= h(t('tools.d.diff')) ?></small></button>
+    </div>
+  </aside>
+  <div class="tool-panes">
+  <div class="card tool" data-pane="tools-scan" hidden>
+    <div class="tool-head"><h2><?= h(t('tools.scan')) ?></h2><p class="muted small"><?= h(t('tools.d.scan')) ?></p></div>
+    <form class="form" id="scan-form">
+      <label class="grow">Mål – IP, CIDR (10.0.0.0/24), område (10.0.0.1-50) eller domene<input id="scan-target" class="mono" autocomplete="off"></label>
+      <label>Porter<input id="scan-ports" class="w-md mono" placeholder="22,80,443,1-1024"></label>
+      <button type="submit" class="primary"><?= h(t('btn.scan')) ?></button>
+      <button type="button" data-preset="web">Web</button>
+      <button type="button" data-preset="ad">AD</button>
+      <button type="button" id="scan-stop" class="danger" hidden>Stopp</button>
+    </form>
+    <div id="scan-out" class="out"></div>
+  </div>
 
-  <div class="card tool" data-pane="calc-vlsm">
+  <div class="card tool" data-pane="tools-ping" hidden>
+    <div class="tool-head"><h2><?= h(t('tools.ping')) ?></h2><p class="muted small"><?= h(t('tools.d.ping')) ?></p></div>
+    <form class="form" id="ping-form">
+      <label class="grow">IP eller vertsnavn<input id="ping-target" class="mono" autocomplete="off"></label>
+      <label>Pakker<select id="ping-count" class="w-sm"><option>5</option><option selected>10</option><option>20</option><option>50</option></select></label>
+      <button type="submit" class="primary"><?= h(t('btn.ping')) ?></button>
+    </form>
+    <div id="ping-out" class="out"></div>
+  </div>
+
+  <div class="card tool" data-pane="tools-dns" hidden>
+    <div class="tool-head"><h2><?= h(t('tools.dns')) ?></h2><p class="muted small"><?= h(t('tools.d.dns')) ?></p></div>
+    <form class="form" id="dns-form">
+      <label class="grow">Domene<input id="dns-domain" class="mono" autocomplete="off"></label>
+      <label>Type<select id="dns-type" class="w-sm">
+        <option>A</option><option>AAAA</option><option>MX</option><option>TXT</option><option>CNAME</option><option>NS</option>
+        <option>SOA</option><option>PTR</option><option>SRV</option><option>CAA</option><option>ANY</option></select></label>
+      <label>DNS-server <span class="muted">(valgfri)</span><input id="dns-server" class="w-md mono" placeholder="1.1.1.1"></label>
+      <button type="submit" class="primary"><?= h(t('btn.dns')) ?></button>
+    </form>
+    <pre id="dns-out" class="out"></pre>
+  </div>
+
+  <div class="card tool" data-pane="tools-vlsm" hidden>
+    <div class="tool-head"><h2><?= h(t('calc.vlsm')) ?></h2><p class="muted small"><?= h(t('tools.d.vlsm')) ?></p></div>
     <div class="form">
       <label>Nett (CIDR)<input id="vlsm-net" class="w-lg mono" value="192.168.1.0/24" autocomplete="off"></label>
       <label>Del opp i /<input id="vlsm-split" class="w-xs" type="number" min="1" max="32" placeholder="27"></label>
@@ -173,7 +228,8 @@ page_head(t('nav.links'), $nav, $right);
     <div id="vlsm-out" class="out"></div>
   </div>
 
-  <div class="card tool" data-pane="calc-agg" hidden>
+  <div class="card tool" data-pane="tools-agg" hidden>
+    <div class="tool-head"><h2><?= h(t('calc.agg')) ?></h2><p class="muted small"><?= h(t('tools.d.agg')) ?></p></div>
     <div class="cols">
       <label>Nett – ett per linje (10.0.0.0/24, 10.0.0.0 255.255.255.0 eller IP). Annen tekst ignoreres.
         <textarea id="agg-in" class="mono" rows="6" placeholder="10.0.0.0/24&#10;10.0.1.0/24&#10;10.0.2.0 255.255.254.0"></textarea></label>
@@ -185,7 +241,8 @@ page_head(t('nav.links'), $nav, $right);
     <div id="agg-out" class="out"></div>
   </div>
 
-  <div class="card tool" data-pane="calc-mask" hidden>
+  <div class="card tool" data-pane="tools-mask" hidden>
+    <div class="tool-head"><h2><?= h(t('calc.mask')) ?></h2><p class="muted small"><?= h(t('tools.d.mask')) ?></p></div>
     <label>Ett per linje: 10.1.2.0/24 · 10.1.2.0 255.255.255.0 · 10.1.2.0 0.0.0.255 · 255.255.240.0 · /22
       <textarea id="mask-in" class="mono" rows="4">10.1.2.0/24
 172.16.0.0 0.0.15.255
@@ -193,7 +250,8 @@ page_head(t('nav.links'), $nav, $right);
     <div id="mask-out" class="out"></div>
   </div>
 
-  <div class="card tool" data-pane="calc-mac" hidden>
+  <div class="card tool" data-pane="tools-mac" hidden>
+    <div class="tool-head"><h2><?= h(t('calc.mac')) ?></h2><p class="muted small"><?= h(t('tools.d.mac')) ?></p></div>
     <div class="form">
       <label>Format<select id="mac-fmt" class="w-lg">
         <option value="colon">aa:bb:cc:dd:ee:ff</option>
@@ -209,7 +267,36 @@ page_head(t('nav.links'), $nav, $right);
     <div id="mac-out" class="out"></div>
   </div>
 
-  <div class="card tool" data-pane="calc-pw" hidden>
+  <div class="card tool" data-pane="tools-mail" hidden>
+    <div class="tool-head"><h2><?= h(t('tools.mail')) ?></h2><p class="muted small"><?= h(t('tools.d.mail')) ?></p></div>
+    <form class="form" id="mail-form">
+      <label class="grow">Domene<input id="mail-domain" class="mono" autocomplete="off"></label>
+      <label>Ekstra DKIM-selector <span class="muted">(valgfri, kommaseparert)</span><input id="mail-sel" class="w-lg mono"></label>
+      <button type="submit" class="primary"><?= h(t('btn.mail')) ?></button>
+    </form>
+    <div id="mail-out" class="out"></div>
+  </div>
+
+  <div class="card tool" data-pane="tools-ssl" hidden>
+    <div class="tool-head"><h2><?= h(t('tools.ssl')) ?></h2><p class="muted small"><?= h(t('tools.d.ssl')) ?></p></div>
+    <form class="form" id="ssl-form">
+      <label class="grow">Domene, IP eller host:port<input id="ssl-target" class="mono" placeholder="firma.no eller 10.0.0.1:8443" autocomplete="off"></label>
+      <button type="submit" class="primary"><?= h(t('btn.ssl')) ?></button>
+    </form>
+    <div id="ssl-out" class="out"></div>
+  </div>
+
+  <div class="card tool" data-pane="tools-sslall" hidden>
+    <div class="tool-head"><h2><?= h(t('tools.sslall')) ?></h2><p class="muted small"><?= h(t('tools.d.sslall')) ?></p></div>
+    <div class="form">
+      <button type="button" id="sslall-run" class="primary"><?= h(t('btn.sslall')) ?></button>
+      <span id="sslall-sum" class="small muted"></span>
+    </div>
+    <div id="sslall-out" class="out"></div>
+  </div>
+
+  <div class="card tool" data-pane="tools-pw" hidden>
+    <div class="tool-head"><h2><?= h(t('calc.pw')) ?></h2><p class="muted small"><?= h(t('tools.d.pw')) ?></p></div>
     <div class="form">
       <label>Lengde <strong id="pw-len-v">24</strong><input type="range" id="pw-len" min="8" max="64" value="24"></label>
       <label class="check"><input type="checkbox" id="pw-lower" checked> a-z</label>
@@ -228,81 +315,9 @@ page_head(t('nav.links'), $nav, $right);
     <div id="pw-info" class="small muted mt"></div>
     <div id="pw-out"></div>
   </div>
-</section>
 
-<!-- ============ Verktøy ============ -->
-<section id="v-tools" hidden>
-  <nav class="seg subnav" data-subnav="tools">
-    <button type="button" data-sub="scan" class="on"><?= h(t('tools.scan')) ?></button>
-    <button type="button" data-sub="ping"><?= h(t('tools.ping')) ?></button>
-    <button type="button" data-sub="dns"><?= h(t('tools.dns')) ?></button>
-    <button type="button" data-sub="mail"><?= h(t('tools.mail')) ?></button>
-    <button type="button" data-sub="ssl"><?= h(t('tools.ssl')) ?></button>
-    <button type="button" data-sub="sslall"><?= h(t('tools.sslall')) ?></button>
-  </nav>
-
-  <div class="card tool" data-pane="tools-scan">
-    <form class="form" id="scan-form">
-      <label class="grow">Mål – IP, CIDR (10.0.0.0/24), område (10.0.0.1-50) eller domene<input id="scan-target" class="mono" autocomplete="off"></label>
-      <label>Porter<input id="scan-ports" class="w-md mono" placeholder="22,80,443,1-1024"></label>
-      <button type="submit" class="primary"><?= h(t('btn.scan')) ?></button>
-      <button type="button" data-preset="web">Web</button>
-      <button type="button" data-preset="ad">AD</button>
-      <button type="button" id="scan-stop" class="danger" hidden>Stopp</button>
-    </form>
-    <div id="scan-out" class="out"></div>
-  </div>
-
-  <div class="card tool" data-pane="tools-ping" hidden>
-    <form class="form" id="ping-form">
-      <label class="grow">IP eller vertsnavn<input id="ping-target" class="mono" autocomplete="off"></label>
-      <label>Pakker<select id="ping-count" class="w-sm"><option>5</option><option selected>10</option><option>20</option><option>50</option></select></label>
-      <button type="submit" class="primary"><?= h(t('btn.ping')) ?></button>
-    </form>
-    <div id="ping-out" class="out"></div>
-  </div>
-
-  <div class="card tool" data-pane="tools-dns" hidden>
-    <form class="form" id="dns-form">
-      <label class="grow">Domene<input id="dns-domain" class="mono" autocomplete="off"></label>
-      <label>Type<select id="dns-type" class="w-sm">
-        <option>A</option><option>AAAA</option><option>MX</option><option>TXT</option><option>CNAME</option><option>NS</option>
-        <option>SOA</option><option>PTR</option><option>SRV</option><option>CAA</option><option>ANY</option></select></label>
-      <label>DNS-server <span class="muted">(valgfri)</span><input id="dns-server" class="w-md mono" placeholder="1.1.1.1"></label>
-      <button type="submit" class="primary"><?= h(t('btn.dns')) ?></button>
-    </form>
-    <pre id="dns-out" class="out"></pre>
-  </div>
-
-  <div class="card tool" data-pane="tools-mail" hidden>
-    <form class="form" id="mail-form">
-      <label class="grow">Domene<input id="mail-domain" class="mono" autocomplete="off"></label>
-      <label>Ekstra DKIM-selector <span class="muted">(valgfri, kommaseparert)</span><input id="mail-sel" class="w-lg mono"></label>
-      <button type="submit" class="primary"><?= h(t('btn.mail')) ?></button>
-    </form>
-    <div id="mail-out" class="out"></div>
-  </div>
-
-  <div class="card tool" data-pane="tools-ssl" hidden>
-    <form class="form" id="ssl-form">
-      <label class="grow">Domene, IP eller host:port<input id="ssl-target" class="mono" placeholder="firma.no eller 10.0.0.1:8443" autocomplete="off"></label>
-      <button type="submit" class="primary"><?= h(t('btn.ssl')) ?></button>
-    </form>
-    <div id="ssl-out" class="out"></div>
-  </div>
-
-  <div class="card tool" data-pane="tools-sslall" hidden>
-    <div class="form">
-      <button type="button" id="sslall-run" class="primary"><?= h(t('btn.sslall')) ?></button>
-      <span id="sslall-sum" class="small muted"></span>
-    </div>
-    <div id="sslall-out" class="out"></div>
-  </div>
-</section>
-
-<!-- ============ Diff ============ -->
-<section id="v-diff" hidden>
-  <div class="card tool">
+  <div class="card tool" data-pane="tools-diff" hidden>
+    <div class="tool-head"><h2><?= h(t('tools.diff')) ?></h2><p class="muted small"><?= h(t('tools.d.diff')) ?></p></div>
     <div class="form">
       <label class="check"><input type="checkbox" id="diff-ws"> <?= h(t('diff.ws')) ?></label>
       <label class="check"><input type="checkbox" id="diff-forti" checked> <?= h(t('diff.forti')) ?></label>
@@ -321,6 +336,9 @@ page_head(t('nav.links'), $nav, $right);
     </div>
     <div id="diff-out" class="out tablewrap"></div>
   </div>
+
+  </div>
+</div>
 </section>
 
 <!-- ============ Ny / rediger lenke ============ -->

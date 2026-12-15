@@ -378,9 +378,13 @@ function portal(CFG) {
   //  Navigasjon (#visning/undervalg i adressen, så F5 beholder plassen)
   // -------------------------------------------------------------
   let view = 'links';
-  const subState = { calc: 'vlsm', tools: 'scan' };
+  const subState = { tools: 'scan' };
+  const CALC_SUBS = ['vlsm', 'agg', 'mask', 'mac', 'pw'];
 
   function setView(v, sub) {
+    // Kalkulatorer og Diff ligger nå under Verktøy – gamle lenker (#calc/vlsm, #diff) virker fortsatt
+    if (v === 'calc') v = 'tools';
+    if (v === 'diff') { v = 'tools'; sub = 'diff'; }
     if (!$('v-' + v)) v = 'links';
     view = v;
     document.querySelectorAll('#nav [data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
@@ -397,8 +401,23 @@ function portal(CFG) {
     nav.querySelectorAll('[data-sub]').forEach((b) => b.classList.toggle('on', b.dataset.sub === sub));
     document.querySelectorAll(`[data-pane^="${group}-"]`).forEach((p) => { p.hidden = p.dataset.pane !== `${group}-${sub}`; });
     if (updateHash) history.replaceState(null, '', `#${group}/${sub}`);
-    if (group === 'calc') runCalc(sub);
+    if (CALC_SUBS.includes(sub)) runCalc(sub);
+    const pane = document.querySelector(`[data-pane="${group}-${sub}"]`);
+    if (updateHash && pane && window.innerWidth < 900) pane.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
+  // Finn verktøy: filtrer menyen mens du skriver, Enter åpner det første treffet
+  $('tool-find')?.addEventListener('input', (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    document.querySelectorAll('.tool-nav [data-sub]').forEach((b) => { b.hidden = !!q && !b.textContent.toLowerCase().includes(q); });
+    document.querySelectorAll('.tool-nav .tn-group').forEach((g) => { g.hidden = ![...g.querySelectorAll('[data-sub]')].some((b) => !b.hidden); });
+  });
+  $('tool-find')?.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    const b = document.querySelector('.tool-nav [data-sub]:not([hidden])');
+    if (!b) return;
+    setSub('tools', b.dataset.sub);
+    e.target.value = ''; e.target.dispatchEvent(new Event('input'));   // vis hele menyen igjen
+  });
   document.querySelectorAll('#nav [data-view]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
   document.querySelectorAll('[data-subnav]').forEach((nav) => nav.addEventListener('click', (e) => {
     const b = e.target.closest('[data-sub]');
@@ -1606,18 +1625,18 @@ function portal(CFG) {
     return [
       { kind: 'nav', title: L('nav.links'), sub: 'Oversikt over alle lenker', group: 'Visning', run: () => setView('links') },
       { kind: 'nav', title: L('nav.monitor'), sub: 'Live status og svartidsgraf', group: 'Visning', run: () => setView('monitor') },
-      { kind: 'nav', title: L('calc.vlsm'), sub: 'Subnett og oppdeling', group: L('nav.calc'), run: () => setView('calc', 'vlsm') },
-      { kind: 'nav', title: L('calc.agg'), sub: 'IP-oppslag og CIDR-summering', group: L('nav.calc'), run: () => setView('calc', 'agg') },
-      { kind: 'nav', title: L('calc.mask'), sub: 'Maske, wildcard, Cisco ACL og FortiGate', group: L('nav.calc'), run: () => setView('calc', 'mask') },
-      { kind: 'nav', title: L('calc.mac'), sub: 'MAC-formatering og IEEE OUI', group: L('nav.calc'), run: () => setView('calc', 'mac') },
-      { kind: 'nav', title: L('calc.pw'), sub: 'Passord- og PSK-generator', group: L('nav.calc'), run: () => setView('calc', 'pw') },
+      { kind: 'nav', title: L('calc.vlsm'), sub: 'Subnett og oppdeling', group: L('tools.g.calc'), run: () => setView('tools', 'vlsm') },
+      { kind: 'nav', title: L('calc.agg'), sub: 'IP-oppslag og CIDR-summering', group: L('tools.g.calc'), run: () => setView('tools', 'agg') },
+      { kind: 'nav', title: L('calc.mask'), sub: 'Maske, wildcard, Cisco ACL og FortiGate', group: L('tools.g.calc'), run: () => setView('tools', 'mask') },
+      { kind: 'nav', title: L('calc.mac'), sub: 'MAC-formatering og IEEE OUI', group: L('tools.g.calc'), run: () => setView('tools', 'mac') },
+      { kind: 'nav', title: L('calc.pw'), sub: 'Passord- og PSK-generator', group: L('nav.tools'), run: () => setView('tools', 'pw') },
       { kind: 'nav', title: L('tools.scan'), sub: 'Parallell TCP-portskanner', group: L('nav.tools'), run: () => setView('tools', 'scan') },
       { kind: 'nav', title: L('tools.ping'), sub: 'Ping med pakketap og jitter', group: L('nav.tools'), run: () => setView('tools', 'ping') },
       { kind: 'nav', title: L('tools.dns'), sub: 'DNS-oppslag (nslookup)', group: L('nav.tools'), run: () => setView('tools', 'dns') },
       { kind: 'nav', title: L('tools.mail'), sub: 'MX, SPF, DMARC og DKIM', group: L('nav.tools'), run: () => setView('tools', 'mail') },
       { kind: 'nav', title: L('tools.ssl'), sub: 'Sjekk sertifikat for én vert', group: L('nav.tools'), run: () => setView('tools', 'ssl') },
       { kind: 'nav', title: L('tools.sslall'), sub: 'Utløpsoversikt for alle HTTPS-lenker', group: L('nav.tools'), run: () => setView('tools', 'sslall') },
-      { kind: 'nav', title: L('nav.diff'), sub: 'Config-diff med FortiOS-filter', group: 'Visning', run: () => setView('diff') },
+      { kind: 'nav', title: L('tools.diff'), sub: 'Config-diff med FortiOS-filter', group: L('nav.tools'), run: () => setView('tools', 'diff') },
       { kind: 'nav', title: L('top.admin'), sub: 'Tekster, innstillinger, backup og intern DNS', group: 'Admin', run: () => { location.href = 'admin.php'; } },
       { kind: 'nav', title: 'Sikkerhet', sub: 'Sårbarheter, enheter, skann og agenter', group: 'Admin', run: () => { location.href = 'security.php'; } },
       { kind: 'nav', title: 'Sikkerhet › Funn', sub: 'Alle åpne funn, filtrer og godkjenn', group: 'Admin', run: () => { location.href = 'security.php?t=funn'; } },
@@ -2133,6 +2152,7 @@ function portal(CFG) {
   // -------------------------------------------------------------
   const [hv, hs] = location.hash.replace(/^#/, '').split('/');
   setView(hv || 'links', hs);
+  window.addEventListener('hashchange', () => { const [v2, s2] = location.hash.replace(/^#/, '').split('/'); setView(v2 || 'links', s2); });
   loadLinks();
 }
 
