@@ -8,7 +8,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 - **Admin-panel** for tekst på menyer og knapper, sidetittel, oppdateringsintervall, import/eksport, backup og MAC-produsentlisten.
 - `install.sh` setter opp alt med ett skript: nginx, PHP-FPM, SSL eller Cloudflare/proxy, tilgangskontroll, rettigheter og passord. Skriptet sjekker konflikter først, så det kan kjøres trygt på en server med andre nettsteder.
 - **Intern DNS (valgfritt).** Ja/nei i installasjonen: PowerDNS for VPN-klienter og interne navn, med soner og A/CNAME-poster fra admin.
-- **Ingen cron-jobber.** Appen tar backup selv ved hver endring, og certbot fornyer sertifikatet selv. MAC-produsentlisten oppdateres når skriptet kjøres, eller med én knapp i admin.
+- **Ingen cron-jobber.** Det som skal gå jevnlig, er systemd-timere som kjører som brukeren `linkportal` (aldri root): overvåking, FortiGate-historikk, Sikkerhet og skanneren. Appen tar backup selv ved hver endring, og certbot (eller timeren for selvsignert) fornyer sertifikatet selv. MAC-produsentlisten oppdateres når skriptet kjøres, eller med én knapp i admin.
 
 **Kom i gang:** `git clone … && cd links && sudo ./install.sh --check && sudo ./install.sh`. Se [Installasjon](#installasjon).
 
@@ -22,10 +22,14 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `CHANGELOG.md` | Hva er nytt – oppdateres for hver versjon og vises i Admin → Hva er nytt |
 | `index.php` | Portalen (lenker, monitor, kalkulatorer, verktøy, diff) |
 | `api.php` | JSON-API for lenker, statussjekk og nettverksverktøy |
-| `admin.php` | Admin-panel: tekster, innstillinger, data, DNS og FortiGate |
+| `admin.php` | Admin-panel: tekster, innstillinger, data, DNS, FortiGate, overvåking, systemlogg og Hva er nytt |
 | `security.php` | Sikkerhet: samlet sårbarhetsoversikt – funn, enheter, nettverksskann, agenter, rapport og innstillinger |
 | `sec_core.php`, `sources/`, `views/` | Rammeverket bak Sikkerhet (funndatabase, enheter, frister, KEV/EPSS, varsler) og kildene som fyller det |
 | `bin/sec-maint.php` | Vedlikehold av Sikkerhet hver time (systemd: `linkportal-sec.timer`) |
+| `monitor.php`, `bin/mon-check.php` | Overvåking fra serveren: ping, TCP, HTTP/HTTPS (systemd: `linkportal-mon.timer`, hvert minutt) |
+| `agent.php`, `agents.php`, `vuln.php` | Mottak fra agentene, behandling av rapporter (OSV.dev, EOL) og felles funksjoner for funn |
+| `agent/` | Agentene: `linkportal-agent.sh` (Linux) og `linkportal-agent.ps1` (Windows) |
+| `starlink.php`, `bin/fgt-collect.php` | Starlink-telemetri og FortiGate-historikk hvert minutt (systemd: `linkportal-fgt.timer`) |
 | `lib.php` | Felles funksjoner: sikkerhetsheadere, datafiler, tekster, innlogging og layout |
 | `dns.php` | Intern DNS: soner og poster via PowerDNS-API-et (bare aktiv når DNS er installert) |
 | `fortigate.php` | Live data fra FortiGate via SNMPv3 (CPU, minne, sesjoner, HA, IPsec, trafikk per grensesnitt) |
@@ -44,7 +48,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | Fane | Innhold |
 |---|---|
 | **Lenker** (forsiden) | Widgets i et rutenett: ett kort per FortiGate (CPU, minne, sesjoner, HA og synk, IPsec-tunneler, oppetid, trafikkgraf og trafikk per WAN-grensesnitt, oppdateres hvert 10. sekund), **Tjenester** (oppe / tjeneste nede / helt nede / svartid – klikk for filter), **Sårbarheter** (funn per alvorlighetsgrad, siste og neste skanning) og én widget per kunde/site med lenkene. Se [Tilpasse forsiden](#tilpasse-forsiden). Lenker gruppert per kunde/site, med søk og kategori. Grønn/rød statusprikk per lenke (hvert 30. sekund, kan slås av med puls-knappen). Lenker med tjeneste (`https://`, `ssh://`, `rdp://`, egen port) sjekkes på tjenesteporten, mens rene IP-adresser pinges. |
-| **Monitor** | Alle lenker med IP-adresse i én tabell, med status og svartidsgraf (hvert 5. sekund). «TJENESTE NEDE» betyr at verten svarer på ping, men ikke tjenesten. |
+| **Monitor** | Overvåking som kjøres fra serveren hvert minutt: alle lenker, tjenester valgt fra nettverksskannet og egne sjekker. Gruppert per enhet, med status, svartid, oppetid 24 t/7 d og grafer. Se [Overvåking](#overvåking-monitor). |
 | **Kalkulatorer** | VLSM · IP-oppslag og summering av nett · maske/wildcard/ACL (Cisco og FortiGate) · MAC-formatering og produsent · passord/PSK |
 | **Verktøy** | Portskanner (CIDR og område) · ping med tap og jitter · DNS · e-postsjekk (MX, SPF med telling av oppslag, DMARC, DKIM) · SSL for én vert · SSL-oversikt over alle https-lenker |
 | **Diff** | Config-diff side om side med markering av endrede ord. Kan ignorere FortiOS-støy (header, `set uuid`, `ENC`-hemmeligheter) og kopiere som unified diff. |
@@ -76,7 +80,8 @@ Hengelåsen øverst bestemmer om lenkene kan endres. Er den låst, vises verken 
 - **Tekster:** alle menyer, knapper og overskrifter kan få egen tekst. Tomt felt gir standardteksten.
 - **Innstillinger:** sidetittel og undertittel, intervall for statussjekk, om siden er låst og om live status er på når den åpnes, og bytte av admin-passord.
 - **FortiGate:** legg til brannmurer med SNMPv3-bruker (authPriv: SHA256/SHA512 + AES), test tilkoblingen og velg hvilke grensesnitt som vises. Siden viser også FortiOS-kommandoene som trengs. Passordene lagres bare på serveren (`fortigate.json`, 600) og sendes aldri til nettleseren.
-- **Systemlogg:** endringer gjort i admin og Sikkerhet (med IP), innlogginger og feilede forsøk, og meldinger fra jobbene: nettverksskann, agentrapporter og avviste agenter, FortiGate-hendelser (SD-WAN, VPN, HA, Starlink, svarer ikke), synk/KEV/EPSS/varsler fra Sikkerhet og installasjoner. Filtrer på kilde, nivå, periode og tekst; nye linjer dukker opp av seg selv. Lagres som én JSON-linje per hendelse i `/var/lib/linkportal/log/` (skanneren i `/var/lib/linkportal-scan/log/`) og ryddes etter 30 dager. Passord, nøkler og notater skrives aldri til loggen.
+- **Overvåking:** hva som overvåkes i Monitor-fanen – alle lenker (kan slås av), tjenester fra nettverksskannet og egne sjekker – og når noe regnes som nede og skal varsles. Se [Overvåking](#overvåking-monitor).
+- **Systemlogg:** endringer gjort i admin og Sikkerhet (med IP), innlogginger og feilede forsøk, og meldinger fra jobbene: nettverksskann, agentrapporter og avviste agenter, FortiGate-hendelser (SD-WAN, VPN, HA, Starlink, svarer ikke), synk/KEV/EPSS/varsler fra Sikkerhet, overvåking (nede/oppe) og installasjoner. Filtrer på kilde, nivå, periode og tekst; nye linjer dukker opp av seg selv. Lagres som én JSON-linje per hendelse i `/var/lib/linkportal/log/` (skanneren i `/var/lib/linkportal-scan/log/`) og ryddes etter 30 dager. Passord, nøkler og notater skrives aldri til loggen.
 - **Hva er nytt:** endringene i grove trekk, fra `CHANGELOG.md`. En rød prikk på Admin-knappen og i menyen viser at det har kommet en ny versjon siden du så sist.
 - **Hjelp:** små **?**-knapper ved valg og knapper som ikke sier seg selv – klikk for forklaring.
 - **Sårbarheter** har flyttet til egen side: **Sikkerhet** i toppmenyen. Se [Sikkerhet-siden](#sikkerhet-siden).
@@ -221,11 +226,12 @@ Skriptet har de samme kontrollene som UniFi Spec og stopper med en forklaring **
 |---|---|
 | Systembruker | `linkportal` uten innlogging. Appen kjører isolert fra andre nettsteder. |
 | Kode | `/var/www/linkportal`, bare appfilene, eid av root og skrivebeskyttet (644/755) |
-| Data | `/var/lib/linkportal` (750, `linkportal`): `links.json`, `settings.json`, `backups/`, `sessions/`, `oui.csv` |
+| Data | `/var/lib/linkportal` (750, `linkportal`): `links.json`, `settings.json`, `backups/`, `sessions/`, `oui.csv`, og etter hvert agenter, overvåking, Sikkerhet, FortiGate-historikk og systemlogg (`log/`) |
 | PHP-FPM | Egen pool med `open_basedir`. `exec` er på, fordi ping og nslookup trenger den. `shell_exec`, `system`, `proc_open`, `popen` o.l. er av. Det samme er `display_errors`, `allow_url_fopen` og filopplasting. |
-| nginx | Egen fil `sites-available/linkportal`. **Bare** `index.php`, `api.php`, `admin.php`, `security.php`, `agent.php` (og agentskriptene), `style.css`, `app.js`, `theme.js` og `vendor/diff.min.js` kan nås, og alt annet gir 404. Sikkerhetsheadere og HSTS (ved SSL), rate limiting på API og admin, og access-logg uten query-string. |
+| nginx | Egen fil `sites-available/linkportal`. **Bare** `index.php`, `api.php`, `admin.php`, `security.php`, `agent.php` (og agentskriptene og CA-en ved selvsignert), `style.css`, `app.js`, `theme.js` og `vendor/diff.min.js` kan nås, og alt annet gir 404. Sikkerhetsheadere og HSTS (ved SSL), rate limiting på API og admin, og access-logg uten query-string. |
 | Basic auth | `/etc/nginx/linkportal.htpasswd` (SHA-512, root:www-data 640) |
 | Logrotate | `/etc/logrotate.d/linkportal` for PHP-feilloggen |
+| systemd-timere | `linkportal-mon.timer` (overvåking, hvert minutt), `linkportal-fgt.timer` (FortiGate, hvert minutt), `linkportal-sec.timer` (Sikkerhet, hver time), `linkportal-tls-renew.timer` (bare med `--tls selfsigned`, hver uke) og skannerens timere (bare med `--scanner`). Se alle med `systemctl list-timers 'linkportal-*'`. |
 | Kontroll | Til slutt sjekker skriptet at interne filer og datafiler **ikke** kan nås, og at siden krever innlogging. |
 
 ---
@@ -451,18 +457,78 @@ powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url https:/
 
 ### Feilsøking
 
-En agent regnes som **på nett** når portalen har hørt fra den de siste 10 minuttene. Agenten spør hvert minutt (Windows: annethvert) og sender samtidig versjon, når maskinen startet, siste rapport og siste feil. Full rapport sendes hver time. Omstarter, feil og når kontakten kommer tilbake, havner i systemloggen.
+En agent regnes som **på nett** når portalen har hørt fra den de siste 10 minuttene. Agenten spør hvert minutt (Windows: annethvert) og sender samtidig versjon, når maskinen startet, siste rapport og siste feil. Full rapport sendes hver time. Omstarter, feil agenten melder og når kontakten kommer tilbake, havner i systemloggen (**Admin → Systemlogg**, kilde «Agenter»). Detaljsiden for agenten viser «sist kontakt», «sist rapport», når maskinen startet og siste feil.
 
-På Linux-maskinen:
+**Start alltid med `--status` på maskinen.** Den viser det meste i én oversikt:
 
 ```bash
-sudo linkportal-agent --status      # timer, siste rapport, siste feil og test av kontakten med portalen
-systemctl status linkportal-agent.timer
-journalctl -u linkportal-agent -b --no-pager | tail -30
-sudo linkportal-agent --run         # send rapport nå og se eventuelle feil
+sudo /usr/local/sbin/linkportal-agent --status
 ```
 
-Er timeren `disabled`, slår du den på med `sudo systemctl enable --now linkportal-agent.timer`. Fra v4 gjør agenten det selv, og timeren starter alltid igjen etter en omstart. På Windows ligger loggen i `C:\ProgramData\LinkPortalAgent\agent.log`, og den siste feilen i `last-error` i samme mappe.
+```
+Agent      : v7, portal https://portal.example.no (https-pinned)
+Timer      : enabled / active
+Neste      : Tue 2026-12-15 07:31:00 CET
+Siste kjøring: Tue 2026-12-15 07:30:04 CET (status 0)
+Siste rapport: 15.12.2026 07:05:41
+Siste steg  : 15.12 07:05:12 – sender rapport til https://portal.example.no
+Kontakt nå : HTTP 200 OK
+```
+
+| Ser du dette | Betyr | Gjør dette |
+|---|---|---|
+| `Timer: disabled` eller `inactive` | Timeren er ikke slått på og starter ikke etter omstart | `sudo systemctl enable --now linkportal-agent.timer` (fra v4 gjør agenten det selv) |
+| `Neste:` er tom, eller `systemctl status linkportal-agent.timer` viser `Trigger: n/a` | En kjøring henger, så timeren starter ikke en ny | Se «Agenten henger» under |
+| `Kontakt nå: HTTP 000` | Får ikke kontakt med portalen: nett, DNS, brannmur eller sertifikat | `curl -v https://portal/agent/linkportal-agent.sh -o /dev/null` viser hvor det stopper. Ved selvsignert portal: legg til `--cacert /etc/linkportal-agent-ca.crt` |
+| `Kontakt nå: HTTP 301/308` | Agenten bruker `http://`, men portalen har fått HTTPS | Kjør installasjonskommandoen fra «Legg til agent» på nytt |
+| `Kontakt nå: HTTP 401` | Agenten er slettet i portalen, eller tokenet er ugyldig | Kjør installasjonskommandoen fra «Legg til agent» på nytt |
+| `Kontakt nå: HTTP 403` | IP-en er ikke blant tillatte nett (f.eks. ny IP etter omstart) | Legg til nettet under **Sikkerhet → Agenter → Legg til agent → Tillatte nett**. Bruker du `--site-allow`, også `install.sh --agent-allow` |
+| `Siste feil: … sertifikat …` / curl-feil 60 | Sertifikatet godtas ikke (ny CA, eller feil navn) | Kjør installasjonskommandoen på nytt, så hentes portalens CA |
+| `Siste rapport` er gammel, men `Kontakt nå` er OK | Rapporten feiler, mens livstegnene kommer frem | `sudo /usr/local/sbin/linkportal-agent --run` viser hvert steg og feilen |
+
+**Agenten henger** («kjører allerede» hver gang): en tidligere kjøring står fast. Fra v6 har alle kommandoene agenten kjører, tidsavbrudd. Fra v7 tar agenten selv over en lås som har stått fast i over 30 minutter. Med eldre agenter, eller for å rydde med en gang:
+
+```bash
+sudo systemctl kill --signal=KILL linkportal-agent.service   # dreper alt i tjenesten
+sudo pkill -9 -f linkportal-agent
+sudo fuser -v /run/linkportal-agent.lock                     # viser om noe fortsatt holder låsen (pakken psmisc)
+sudo fuser -k -9 /run/linkportal-agent.lock                  # … og stopper det
+sudo systemctl reset-failed linkportal-agent.service
+sudo systemctl --no-block restart linkportal-agent.timer
+sudo /usr/local/sbin/linkportal-agent --run                  # viser hvert steg: maskininfo, pakker, oppdateringer …
+```
+
+Henger `--run` lenge på samme steg, er det den kommandoen som er treg på maskinen:
+- **Oppdateringer:** apt er låst, ofte av unattended-upgrades rett etter omstart, eller pakkekildene svarer ikke.
+- **Maskininfo:** DNS (`hostname -f`) eller en nettverksdisk som ikke svarer (`df`).
+- **Brukere:** LDAP/SSSD.
+- **Herding:** brannmurverktøyene eller `sshd -T`.
+
+Agenten går videre etter tidsavbruddet, og rapporten kommer likevel.
+
+**Andre nyttige kommandoer:**
+
+```bash
+systemctl status linkportal-agent.timer linkportal-agent.service --no-pager
+journalctl -u linkportal-agent -b --no-pager | tail -30      # det agenten har skrevet siden oppstart
+sudo /usr/local/sbin/linkportal-agent --print | less         # rapporten den ville sendt, uten å sende den
+sudo cat /etc/linkportal-agent.conf                          # URL og innstillinger (inneholder tokenet – ikke del)
+```
+
+**Legge inn nyeste agent for hånd** (f.eks. når en gammel agent ikke klarer å oppdatere seg selv):
+
+```bash
+sudo curl -fsS --cacert /etc/linkportal-agent-ca.crt -o /usr/local/sbin/linkportal-agent https://portal/agent/linkportal-agent.sh
+sudo chmod 750 /usr/local/sbin/linkportal-agent
+sudo /usr/local/sbin/linkportal-agent --setup && sudo /usr/local/sbin/linkportal-agent --run
+```
+
+`--cacert` gjelder bare selvsignert portal. Med Let's Encrypt eller eget sertifikat dropper du det.
+
+**Windows:**
+- Loggen ligger i `C:\ProgramData\LinkPortalAgent\agent.log`, og den siste feilen i `last-error` i samme mappe.
+- Den planlagte oppgaven heter «Link Portal Agent»: `Get-ScheduledTask "Link Portal Agent" | Get-ScheduledTaskInfo` viser siste og neste kjøring.
+- Kjør for hånd som administrator med `powershell -ExecutionPolicy Bypass -File C:\ProgramData\LinkPortalAgent\linkportal-agent.ps1 -Run`.
 
 ### Kryptering
 
@@ -476,11 +542,11 @@ Agentlisten viser hvordan hver agent snakker med portalen: **HTTP** (rød) eller
 
 ### Sjekk nå og automatisk oppdatering
 
-- **Full rapport hver time.** Timeren starter agenten hvert minutt (Windows: hvert 2. minutt). Det meste av tiden gjør den bare en liten spørring: «skal jeg sende nå?». Den spørringen skriver ingenting på serveren.
+- **Full rapport hver time.** Timeren starter agenten hvert minutt (Windows: hvert 2. minutt). Det meste av tiden gjør den bare en liten spørring: «skal jeg sende nå?». Samtidig sender den et livstegn, som portalen lagrer i en liten fil per agent (`agents/<id>.contact.json`).
 - **Sjekk nå:** knappen på en maskin (eller «Sjekk alle» i oversikten) ber agenten sende ny rapport. Den kommer innen 1–2 minutter (Windows litt lenger, fordi Windows Update-søket tar tid). Siden viser at den venter, og laster på nytt av seg selv når rapporten er behandlet.
 - **Etter apt upgrade/install** (Debian/Ubuntu): apt-hooken sender ny rapport ca. 30 sekunder etter at pakkene er ferdig installert, så du ser resultatet uten å trykke noe.
 - **Selvoppdatering:** portalen forteller agenten hvilken versjon som er nyest. Er agenten eldre, laster den ned ny versjon fra portalen, sjekker den, bytter seg selv ut og oppdaterer timer/oppgave. Agenter fra før denne funksjonen (v1) må installeres på nytt én gang med installasjonskommandoen. Samme vertsnavn gir samme maskin i portalen.
-- Avinstaller med `linkportal-agent --uninstall` eller `-Uninstall`, og slett maskinen i admin.
+- Avinstaller med `linkportal-agent --uninstall` eller `-Uninstall`, og slett maskinen i **Sikkerhet → Agenter**.
 
 ### Tillatte nett
 
@@ -648,6 +714,10 @@ sudo ./install.sh
 
 Data i `/var/lib/linkportal` (lenker, innstillinger, oppsett, historikk) røres ikke av `git checkout` eller `install.sh`. Det er bare koden i `/var/www/linkportal` som byttes ut. Ny data som en nyere versjon har laget (f.eks. `agents.json` eller `fgt-hist/`), blir bare liggende ubrukt i en eldre versjon.
 
+### Oppgradere til 1.10 (agenter etter omstart)
+
+`sudo ./install.sh` på portalen. Agenter som har kontakt, oppdaterer seg selv til v7 i løpet av et par minutter. En Linux-agent som henger («kjører allerede») og ikke har vært på nett siden en omstart, klarer ikke å oppdatere seg selv. Rydd og legg inn nyeste agent for hånd, som beskrevet under [Feilsøking](#feilsøking).
+
 ### Oppgradere til 1.9 (overvåking fra serveren)
 
 Ingen manuelle steg. `sudo ./install.sh` legger inn `monitor.php` og `bin/mon-check.php`, og starter `linkportal-mon.timer`. Alle lenker overvåkes automatisk fra første minutt. Tjenester fra nettverksskannet legger du til under **Admin → Overvåking**. Sjekk at timeren går med `systemctl status linkportal-mon.timer`.
@@ -659,7 +729,7 @@ Ingen manuelle steg. `sudo ./install.sh` legger inn `CHANGELOG.md`, og systemlog
 Sjekk etterpå:
 
 ```bash
-systemctl list-timers 'linkportal-*'                         # fgt (hvert minutt), sec (hver time), scan
+systemctl list-timers 'linkportal-*'                         # mon og fgt (hvert minutt), sec (hver time), scan, tls-renew
 sudo systemctl start linkportal-sec.service && journalctl -u linkportal-sec -n 20 --no-pager
 sudo ls -l /var/lib/linkportal/log/
 ```

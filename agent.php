@@ -23,7 +23,7 @@ $raw = (string)file_get_contents('php://input', false, null, 0, AGENT_MAX_REPORT
 if (strlen($raw) > AGENT_MAX_REPORT) agent_out(413, 'error=rapporten er for stor');
 $ip = (string)($_SERVER['REMOTE_ADDR'] ?? '');   // klientens ekte IP også bak proxy (nginx real_ip)
 if (!agent_ip_allowed($ip)) { lplog_throttled("agent403:$ip", 3600, 'agent', 'warn', "Avvist: $ip er ikke blant tillatte nett for agenter"); }
-if (!agent_ip_allowed($ip)) agent_out(403, "error=$ip er ikke blant tillatte nett for agenter (Admin → Agenter → Tillatte nett)");
+if (!agent_ip_allowed($ip)) agent_out(403, "error=$ip er ikke blant tillatte nett for agenter (Sikkerhet → Agenter → Tillatte nett)");
 
 try {
     if ($a === 'enroll') {

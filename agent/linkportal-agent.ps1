@@ -438,7 +438,7 @@ function Register-AgentTask {
 
 function Invoke-Install {
     if ($Url -notmatch '^https?://') { throw '-Url https://portal mangler' }
-    if (-not $Key) { throw '-Key mangler (finnes i Admin → Agenter)' }
+    if (-not $Key) { throw '-Key mangler (finnes i Sikkerhet → Agenter)' }
     $base = $Url.TrimEnd('/')
     if ($base -like 'http://*' -and -not $AllowHttp) {
         throw "$base er ukryptert HTTP – token og rapporter ville gått i klartekst. Bruk https:// (portalen kan få eget sertifikat med install.sh --tls selfsigned), eller legg til -AllowHttp."
@@ -471,7 +471,7 @@ function Invoke-Install {
 function Invoke-Uninstall {
     try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop } catch { }
     if (Test-Path $Dir) { Remove-Item -Path $Dir -Recurse -Force }
-    Write-Host 'linkportal-agent: fjernet (slett den også i Admin → Agenter)'
+    Write-Host 'linkportal-agent: fjernet (slett den også i Sikkerhet → Agenter)'
 }
 
 try {

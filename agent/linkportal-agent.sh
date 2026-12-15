@@ -421,7 +421,7 @@ EOF
 
 do_install() {
     [[ $URL =~ ^https?:// ]] || die "--url https://portal mangler"
-    [[ -n $KEY ]] || die "--key mangler (finnes i Admin → Agenter)"
+    [[ -n $KEY ]] || die "--key mangler (finnes i Sikkerhet → Agenter)"
     URL=${URL%/}
     have curl || have wget || die "installer curl først"
     if [[ $URL == http://* ]] && ((!ALLOW_HTTP)); then
@@ -460,7 +460,7 @@ do_uninstall() {
     rm -f "$UNIT" "$TIMER" "$CRON" "$CONF" "$BIN" "$APT_HOOK" "$CAFILE"
     rm -rf "$STATE"
     have systemctl && systemctl daemon-reload 2>/dev/null
-    info "agenten er fjernet (slett den også i Admin → Agenter)"
+    info "agenten er fjernet (slett den også i Sikkerhet → Agenter)"
 }
 
 # Feilsøking: sudo linkportal-agent --status

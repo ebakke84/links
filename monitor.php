@@ -267,10 +267,20 @@ function mon_run(array $mons, int $timeout = 5): array {
         if ($s) { stream_set_blocking($s, false); $socks[$id] = $s; }
         else $res[$id] = ['ok' => false, 'ms' => null, 'err' => $es ?: 'kunne ikke koble til', 'code' => 0, 'cert_end' => null];
     }
-    // Ping: én prosess per vert, parallelt
+    // Ping: én prosess per vert, parallelt. I PHP-FPM er proc_open slått av (bare exec er tillatt) –
+    // da pinges det etter hverandre med kort tidsavbrudd («Kjør alle nå» i admin).
     $procs = [];
+    $canProc = function_exists('proc_open') && !in_array('proc_open', array_map('trim', explode(',', (string)ini_get('disable_functions'))), true);
     foreach ($mons as $id => $m) {
         if ($m['type'] !== 'ping') continue;
+        if (!$canProc) {
+            $t0p = microtime(true);
+            $out = []; $rc = 1;
+            @exec(escapeshellarg(mon_ping_bin()) . ' -n -c 1 -W 1 ' . escapeshellarg($m['host']) . ' 2>/dev/null', $out, $rc);
+            $ms = preg_match('/time[=<]([\d.]+)\s*ms/', implode("\n", $out), $mm) ? (float)$mm[1] : round((microtime(true) - $t0p) * 1000, 1);
+            $res[$id] = ['ok' => $rc === 0, 'ms' => $rc === 0 ? $ms : null, 'err' => $rc === 0 ? '' : 'svarer ikke på ping', 'code' => 0, 'cert_end' => null];
+            continue;
+        }
         $p = @proc_open([mon_ping_bin(), '-n', '-c', '1', '-W', (string)min(3, $timeout), $m['host']], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
         if (!is_resource($p)) { $res[$id] = ['ok' => false, 'ms' => null, 'err' => 'ping kunne ikke startes', 'code' => 0, 'cert_end' => null]; continue; }
         stream_set_blocking($pipes[1], false);

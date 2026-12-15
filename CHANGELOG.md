@@ -2,6 +2,11 @@
 
 Endringer i grove trekk, nyeste først. Oppdateres for hver versjon.
 
+## 1.10.4 – 2026-12-15
+
+- **Dokumentasjon gjennomgått:** filoversikten, Monitor, timerne skriptet setter opp, og et nytt og utvidet avsnitt om feilsøking av agenter. Det har en tabell over hva `--status` viser og hva du gjør, hvordan du rydder en agent som henger, og hvordan du legger inn nyeste agent for hånd.
+- **Retting:** «Kjør alle nå» under Admin → Overvåking ga feilaktig «svarer ikke på ping». Ping virket ikke fra webserveren, bare fra timeren. Nå pinges det også derfra.
+
 ## 1.10.3 – 2026-12-15
 
 - **Retting (agent v7, Linux):** kommandoer agenten starter, arver ikke lenger låsen. Før kunne en kommando som hang (f.eks. apt-get), holde låsen etter at agenten selv var stoppet, og alle nye kjøringer svarte «kjører allerede». Står låsen fast i over 30 minutter, tar agenten den over selv.
