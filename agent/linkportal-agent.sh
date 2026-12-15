@@ -19,7 +19,7 @@
 set -uo pipefail
 umask 077
 
-readonly AGENT_VERSION=4
+readonly AGENT_VERSION=5
 readonly CONF=/etc/linkportal-agent.conf
 readonly CAFILE=/etc/linkportal-agent-ca.crt   # portalens egen CA (--tls selfsigned) – brukes bare av agenten
 readonly BIN=/usr/local/sbin/linkportal-agent
@@ -309,7 +309,7 @@ do_poll() {
     rm -f "$f"
     # Pass på at timeren er slått på (overlever omstart)
     if have systemctl && [[ -d /run/systemd/system && -f $TIMER ]] && ! systemctl is-enabled --quiet linkportal-agent.timer 2>/dev/null; then
-        systemctl enable linkportal-agent.timer >/dev/null 2>&1 && info "slo på linkportal-agent.timer igjen"
+        timeout 20 systemctl enable linkportal-agent.timer >/dev/null 2>&1 && info "slo på linkportal-agent.timer igjen"
     fi
     if [[ $HTTP_CODE != 200 ]]; then
         printf '%s %s\n' "$(date +%s)" "kontakt med portalen feilet (HTTP $HTTP_CODE)${HTTP_BODY:+: ${HTTP_BODY:0:200}}" > "$STATE/last-error"
@@ -329,7 +329,14 @@ self_update() {
         install -m 0750 -o root -g root "$tmp" "$BIN"
         rm -f "$tmp"
         info "oppdatert fra v$AGENT_VERSION til v$latest"
-        "$BIN" --setup >/dev/null 2>&1 || true
+        # Ikke kjør systemctl synkront herfra: vi kjører selv inne i linkportal-agent.service, og
+        # «systemctl enable --now» på timeren kan da vente på oss selv (henger til noen dreper den).
+        if have systemd-run && [[ -d /run/systemd/system ]]; then
+            systemd-run --quiet --no-block --collect --unit="linkportal-agent-setup-$$" --on-active=5 "$BIN" --setup >/dev/null 2>&1 \
+                || timeout 30 "$BIN" --setup >/dev/null 2>&1 || true
+        else
+            timeout 30 "$BIN" --setup >/dev/null 2>&1 || true
+        fi
     else
         rm -f "$tmp"; info "fant ny versjon (v$latest), men nedlastingen var ugyldig – prøver igjen senere"
     fi
@@ -349,7 +356,7 @@ Type=oneshot
 ExecStart=$BIN --poll
 Nice=10
 IOSchedulingClass=idle
-TimeoutStartSec=20min
+TimeoutStartSec=15min
 EOF
         cat > "$TIMER" <<EOF
 [Unit]
@@ -365,8 +372,9 @@ AccuracySec=5s
 [Install]
 WantedBy=timers.target
 EOF
-        systemctl daemon-reload
-        systemctl enable --now linkportal-agent.timer >/dev/null 2>&1 || true
+        timeout 30 systemctl daemon-reload || true
+        timeout 30 systemctl enable linkportal-agent.timer >/dev/null 2>&1 || true
+        timeout 30 systemctl --no-block restart linkportal-agent.timer >/dev/null 2>&1 || true
         systemctl is-enabled --quiet linkportal-agent.timer 2>/dev/null \
             || echo "linkportal-agent: ADVARSEL: kunne ikke slå på linkportal-agent.timer – den starter ikke etter omstart (sjekk: systemctl enable linkportal-agent.timer)" >&2
         rm -f "$CRON"

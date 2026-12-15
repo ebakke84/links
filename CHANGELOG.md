@@ -2,6 +2,10 @@
 
 Endringer i grove trekk, nyeste først. Oppdateres for hver versjon.
 
+## 1.10.1 – 2026-12-15
+
+- **Retting (agent v5, Linux):** når agenten oppdaterte seg selv, kunne den henge for godt. Den kjørte `systemctl enable --now` på sin egen timer fra innsiden av tjenesten, og ventet dermed på seg selv. Timeren viste da `Trigger: n/a`, og `--run` svarte «kjører allerede». Nå settes timeren opp i bakgrunnen, og systemctl-kall har tidsavbrudd.
+
 ## 1.10.0 – 2026-12-15
 
 - **Retting for agenter som ble «borte» etter omstart (Linux, agent v4):**
