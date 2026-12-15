@@ -2,6 +2,12 @@
 
 Endringer i grove trekk, nyeste først. Oppdateres for hver versjon.
 
+## 1.10.2 – 2026-12-15
+
+- **Retting (agent v6, Linux):** alle kommandoene agenten bruker for å samle inn data, kjøres nå med tidsavbrudd: apt, dpkg, rpm, ss, getent, ufw/nft/iptables, sshd, df, hostname og lsblk. Én kommando som henger (apt-lås etter omstart, nettverksdisk, LDAP eller DNS), kan ikke lenger stoppe hele agenten.
+- `--run` i terminal viser hvert steg, og `--status` viser hvor agenten sist var.
+- Svarer en annen kjøring allerede, sier agenten hvilket steg den står på og hvordan den stoppes.
+
 ## 1.10.1 – 2026-12-15
 
 - **Retting (agent v5, Linux):** når agenten oppdaterte seg selv, kunne den henge for godt. Den kjørte `systemctl enable --now` på sin egen timer fra innsiden av tjenesten, og ventet dermed på seg selv. Timeren viste da `Trigger: n/a`, og `--run` svarte «kjører allerede». Nå settes timeren opp i bakgrunnen, og systemctl-kall har tidsavbrudd.
