@@ -2,6 +2,12 @@
 
 Endringer i grove trekk, nyeste først. Oppdateres for hver versjon.
 
+## 1.9.1 – 2026-12-15
+
+- **Retting:** alle lenker overvåkes nå, også de med vertsnavn (f.eks. `https://www.google.com` eller `https://nas.bakke.lan`). Før kom bare lenker med IP-adresse med. Derfor dukket nye lenker og eksterne tjenester ikke opp i Monitor.
+- En ny lenke vises i Monitor med en gang («Venter») og får første resultat innen et minutt.
+- Admin → Overvåking viser feilmeldingen rett under sjekker som er nede.
+
 ## 1.9.0 – 2026-12-15
 
 - **Monitor er nå ekte overvåking fra serveren**: sjekkene kjøres hvert minutt av `linkportal-mon.timer`, også når ingen har siden åpen. De lagres i 14 dager.

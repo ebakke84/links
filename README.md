@@ -506,7 +506,7 @@ Monitor-fanen viser overvåking som kjøres **fra serveren** av `linkportal-mon.
 | HTTP / HTTPS | at webserveren svarer | alle svar, eller bare under 400 (valg). For HTTPS sjekkes også når sertifikatet utløper (advarsel 14 dager før). |
 
 **Hva som overvåkes** (Admin → Overvåking):
-- **Lenker med IP-adresse**, automatisk som før. De kan slås av hver for seg, eller samlet.
+- **Alle lenker**, automatisk, både IP-adresser og vertsnavn (også eksterne som `www.google.com`). Tjenesten i adressen sjekkes (https://, ssh:// …), og ping brukes når adressen bare er et navn eller en IP. De kan slås av hver for seg, eller samlet.
 - **Fra nettverksskannet:** hver vert med tjenestene skannet fant, med forslag til type (ping, HTTP/HTTPS for webporter, TCP for resten). Huk av og trykk «Overvåk valgte».
   - Lenken «Overvåk →» i Sikkerhet → Nettverksskann og på en enhet går rett til den verten.
 - **Egne sjekker** med vert, type, port, sti og intervall (30 s, 1, 2 eller 5 min).
@@ -635,7 +635,7 @@ Data i `/var/lib/linkportal` (lenker, innstillinger, oppsett, historikk) røres 
 
 ### Oppgradere til 1.9 (overvåking fra serveren)
 
-Ingen manuelle steg. `sudo ./install.sh` legger inn `monitor.php` og `bin/mon-check.php`, og starter `linkportal-mon.timer`. Lenkene med IP som Monitor viste før, overvåkes automatisk fra første minutt. Tjenester fra nettverksskannet legger du til under **Admin → Overvåking**. Sjekk at timeren går med `systemctl status linkportal-mon.timer`.
+Ingen manuelle steg. `sudo ./install.sh` legger inn `monitor.php` og `bin/mon-check.php`, og starter `linkportal-mon.timer`. Alle lenker overvåkes automatisk fra første minutt. Tjenester fra nettverksskannet legger du til under **Admin → Overvåking**. Sjekk at timeren går med `systemctl status linkportal-mon.timer`.
 
 ### Oppgradere til 1.7 (systemlogg, hjelp og Hva er nytt)
 

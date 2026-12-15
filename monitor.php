@@ -5,7 +5,7 @@
 // så de går også når ingen har siden åpen, og historikken lagres.
 //
 // Hva som overvåkes:
-//   - lenker med IP-adresse (automatisk, som før – kan slås av per lenke)
+//   - alle lenker (automatisk – kan slås av per lenke eller samlet)
 //   - tjenester valgt fra nettverksskannet (Admin → Overvåking → Fra nettverksskann)
 //   - egne sjekker lagt til for hånd
 // Feltet «via» er klart for collectorer senere (i dag alltid «portal»).
@@ -95,13 +95,16 @@ function mon_toggle(string $id): void {
     });
 }
 
-/** Sjekk for en lenke (samme regler som statusprikkene: tjeneste-URL → porten, ren IP → ping) */
+/** Sjekk for en lenke: tjeneste-URL (https://, ssh:// …) → porten, ren adresse → ping. Gjelder både IP og vertsnavn. */
 function mon_from_link(array $l): ?array {
-    $url = (string)($l['url'] ?? '');
-    if (!preg_match('/\b(?:\d{1,3}\.){3}\d{1,3}\b/', $url, $ip)) return null;
+    $url = trim((string)($l['url'] ?? ''));
+    if ($url === '') return null;
     $p = parse_url($url) ?: [];
-    $host = trim((string)($p['host'] ?? $ip[0]), '[]');
-    if (!mon_valid_host($host)) $host = $ip[0];
+    $host = trim((string)($p['host'] ?? ''), '[]');
+    if ($host === '' && preg_match('/\b(?:\d{1,3}\.){3}\d{1,3}\b/', $url, $ip)) $host = $ip[0];
+    if ($host === '' && preg_match('/^[a-z0-9.-]+\.[a-z]{2,}$/i', $url)) $host = $url;   // bare et navn, f.eks. www.vg.no → ping
+    $host = strtolower($host);
+    if ($host === '' || !mon_valid_host($host)) return null;
     $scheme = strtolower((string)($p['scheme'] ?? ''));
     $ports = ['http' => 80, 'https' => 443, 'ssh' => 22, 'sftp' => 22, 'rdp' => 3389, 'vnc' => 5900, 'telnet' => 23, 'ftp' => 21, 'smb' => 445, 'winbox' => 8291];
     $port = isset($p['port']) ? (int)$p['port'] : ($ports[$scheme] ?? 0);

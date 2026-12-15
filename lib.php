@@ -228,7 +228,7 @@ function label_groups(): array {
             'mon.up24'         => 'Oppetid 24 t',
             'mon.up7'          => 'Oppetid 7 d',
             'mon.since'        => 'Siden',
-            'mon.empty'        => 'Ingen sjekker ennå. Lenker med IP overvåkes automatisk – legg til tjenester fra nettverksskannet under Administrer.',
+            'mon.empty'        => 'Ingen sjekker ennå. Lenkene overvåkes automatisk – legg til tjenester fra nettverksskannet under Administrer.',
         ],
         'Kalkulatorer' => [
             'calc.vlsm'        => 'VLSM',

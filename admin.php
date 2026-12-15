@@ -550,7 +550,7 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
       <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="mon_run"><input type="hidden" name="p" value="mon"><button class="btn small">Kjør alle nå</button></form></div>
     <p class="muted small"><?= count($mons) ?> sjekker · <?= count(array_filter($mons, fn($m) => !empty($m['enabled']))) ?> aktive · sist kjørt <?= $lastRun ? h(date('d.m H:i:s', $lastRun)) : 'aldri' ?> · <a href="index.php#monitor">Åpne Monitor</a></p>
     <form method="post" class="grid"><?= csrf_field() ?><input type="hidden" name="a" value="mon_settings"><input type="hidden" name="p" value="mon">
-      <label class="check wide"><input type="checkbox" name="links" <?= $mc['settings']['links'] ? 'checked' : '' ?>> Overvåk lenker med IP-adresse automatisk <?= help('Som Monitor-fanen gjorde før: lenker med IP i adressen sjekkes på tjenesten (https://, ssh:// …) eller med ping. Enkeltlenker kan slås av i listen under.') ?></label>
+      <label class="check wide"><input type="checkbox" name="links" <?= $mc['settings']['links'] ? 'checked' : '' ?>> Overvåk alle lenker automatisk <?= help('Lenkene sjekkes på tjenesten i adressen (https://, ssh://, rdp:// …) eller med ping hvis adressen bare er et navn/IP. Gjelder både IP-adresser og vertsnavn, også eksterne som www.google.com. En ny lenke dukker opp med en gang og får første resultat innen et minutt. Enkeltlenker kan slås av i listen under.') ?></label>
       <label class="check wide"><input type="checkbox" name="notify" <?= $mc['settings']['notify'] ? 'checked' : '' ?>> Varsle når noe går ned eller kommer opp igjen <?= help('Bruker webhooken under Sikkerhet → Innstillinger → Varsling (Teams/Slack). Varselet sendes med en gang, ikke samlet i timen.') ?></label>
       <label>Nede etter<select name="fails"><?php for ($i = 1; $i <= 5; $i++): ?><option value="<?= $i ?>" <?= (int)$mc['settings']['fails'] === $i ? 'selected' : '' ?>><?= $i ?> feilet sjekk<?= $i > 1 ? 'er' : '' ?> på rad</option><?php endfor; ?></select></label>
       <label>Tidsavbrudd<select name="timeout"><?php foreach ([2, 3, 5, 10, 15] as $i): ?><option value="<?= $i ?>" <?= (int)$mc['settings']['timeout'] === $i ? 'selected' : '' ?>><?= $i ?> s</option><?php endforeach; ?></select></label>
@@ -610,7 +610,7 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     <tbody>
     <?php foreach ($mons as $id => $m): $s = $mst[$id] ?? []; $st = empty($m['enabled']) ? 'off' : (string)($s['st'] ?? 'unknown'); ?>
       <tr class="<?= empty($m['enabled']) ? 'off' : '' ?>"><td><span class="badge <?= ['up' => 'up', 'down' => 'down', 'warn' => 'warn'][$st] ?? '' ?>" title="<?= h((string)($s['err'] ?? '')) ?>"><?= h(MON_STATE_NO[$st] ?? $st) ?></span></td>
-        <td><?= h($m['name'] !== '' ? $m['name'] : mon_group($m)) ?></td>
+        <td><?= h($m['name'] !== '' ? $m['name'] : mon_group($m)) ?><?php if (($s['st'] ?? '') === 'down' && !empty($s['err'])): ?><div class="small bad"><?= h((string)$s['err']) ?></div><?php endif; ?></td>
         <td class="mono small"><?= h(mon_target($m)) ?></td>
         <td class="small"><?= ['link' => 'Lenke', 'scan' => 'Skann', 'manual' => 'Manuell'][$m['src']] ?? h($m['src']) ?></td>
         <td class="small"><?= h(MON_INTERVALS[(int)$m['interval']] ?? '') ?></td>
