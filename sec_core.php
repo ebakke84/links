@@ -555,8 +555,9 @@ function sec_offline_events(): array {
     $notified = (array)($st['offline'] ?? []);
     $events = []; $now = time();
     foreach (agents_conf()['agents'] as $id => $a) {
-        $gone = ($a['last_seen'] ?? 0) && ($a['last_seen'] ?? 0) < $now - $hours * 3600;
-        if ($gone && empty($notified[$id])) { $events[] = ['t' => $now, 'type' => 'offline', 'title' => agent_display($a), 'agent' => (string)$id, 'since' => (int)$a['last_seen']]; $notified[$id] = $now; }
+        $lc = agent_last_contact($a + ['id' => (string)$id]);
+        $gone = $lc && $lc < $now - $hours * 3600;
+        if ($gone && empty($notified[$id])) { $events[] = ['t' => $now, 'type' => 'offline', 'title' => agent_display($a), 'agent' => (string)$id, 'since' => $lc]; $notified[$id] = $now; }
         if (!$gone) unset($notified[$id]);
     }
     $st = read_json('sec-state.json', []); $st['offline'] = $notified; write_json('sec-state.json', $st);
@@ -655,7 +656,8 @@ const SEC_EVENT_NO = ['new' => 'Nytt', 'resolved' => 'Løst', 'reopened' => 'Gje
 function sec_asset_badges(array $a): string {
     $o = '';
     if (!empty($a['agent_id'])) {
-        $on = ($a['seen']['agent'] ?? 0) > time() - AGENT_ONLINE_SEC_FALLBACK;
+        $ag = function_exists('agents_conf') ? (agents_conf()['agents'][$a['agent_id']] ?? null) : null;
+        $on = $ag ? agent_online($ag + ['id' => (string)$a['agent_id']]) : ($a['seen']['agent'] ?? 0) > time() - AGENT_ONLINE_SEC_FALLBACK;
         $o .= '<span class="src-b b-agent' . ($on ? '' : ' off') . '" title="' . ($on ? 'Agent – rapporterer' : 'Agent – har ikke rapportert på en stund') . '">agent</span>';
     }
     if (!empty($a['links']['net'])) $o .= '<span class="src-b b-net" title="Sett i nettverksskann">skann</span>';

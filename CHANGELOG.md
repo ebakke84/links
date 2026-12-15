@@ -2,6 +2,18 @@
 
 Endringer i grove trekk, nyeste først. Oppdateres for hver versjon.
 
+## 1.10.0 – 2026-12-15
+
+- **Retting for agenter som ble «borte» etter omstart (Linux, agent v4):**
+  - Timeren fyrer nå på klokka hvert minutt (`OnCalendar`) og 45 sekunder etter oppstart, i stedet for å regne fra forrige kjøring. Den starter derfor alltid igjen etter en omstart.
+  - Agenten sjekker selv at timeren er slått på, og slår den på igjen ved behov.
+  - Installasjonen sier fra hvis timeren ikke kan slås på.
+- **Livstegn hvert minutt:** agenten melder versjon, når maskinen startet, siste rapport og siste feil.
+  - En agent regnes som «på nett» når portalen har hørt fra den de siste 10 minuttene. Før var det siste rapport de siste 3 timene.
+  - Systemloggen viser omstarter, feil agenten melder og når kontakten kommer tilbake.
+- **Feilsøking:** `sudo linkportal-agent --status` viser timeren, siste rapport, siste feil og tester kontakten med portalen. Detaljsiden for agenten viser feil og når portalen sist hørte fra den.
+- Agentene oppdaterer seg selv til v4. Windows-agenten sender også livstegn.
+
 ## 1.9.1 – 2026-12-15
 
 - **Retting:** alle lenker overvåkes nå, også de med vertsnavn (f.eks. `https://www.google.com` eller `https://nas.bakke.lan`). Før kom bare lenker med IP-adresse med. Derfor dukket nye lenker og eksterne tjenester ikke opp i Monitor.

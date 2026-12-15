@@ -32,13 +32,14 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = 3
+$AgentVersion = 4
 $Dir      = Join-Path $env:ProgramData 'LinkPortalAgent'
 $ConfFile = Join-Path $Dir 'agent.conf'
 $Script   = Join-Path $Dir 'linkportal-agent.ps1'
 $LogFile  = Join-Path $Dir 'agent.log'
 $TaskName = 'Link Portal Agent'
 $LastRun  = Join-Path $Dir 'last-run'
+$ErrFile  = Join-Path $Dir 'last-error'
 $Interval = 3600
 
 function Write-Log([string]$msg) {
@@ -372,6 +373,7 @@ function Invoke-Run {
     switch ($r.Code) {
         200     { Write-Log ('rapport sendt ({0} linjer)' -f ($report -split "`n").Count)
                   Set-Content -Path $LastRun -Value ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) -Encoding ASCII
+                  Remove-Item -Path $ErrFile -ErrorAction SilentlyContinue
                   Update-Self $c $r.Body }
         401     { Write-Log 'portalen kjenner ikke denne agenten (slettet?) – kjør -Install på nytt med registreringsnøkkelen'; exit 1 }
         default { Write-Log ('sending feilet (HTTP {0}): {1}' -f $r.Code, $r.Body); exit 1 }
@@ -386,8 +388,16 @@ function Invoke-Poll {
     $last = 0
     if (Test-Path $LastRun) { [void][long]::TryParse((Get-Content -Path $LastRun -Raw).Trim(), [ref]$last) }
     if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $last -ge $Interval) { Invoke-Run; return }
-    $r = Invoke-Post ($c['URL'] + '/agent.php?a=poll') '' @{ Authorization = 'Bearer ' + $c['TOKEN'] }
-    if ($r.Code -ne 200) { return }
+    # Livstegn til portalen: versjon, når maskinen startet, siste rapport og siste feil
+    $boot = 0
+    try { $boot = [DateTimeOffset]::new((Get-CimInstance Win32_OperatingSystem).LastBootUpTime).ToUnixTimeSeconds() } catch { }
+    $st = @("version=$AgentVersion", "boot=$boot", "last_run=$last", ('transport=' + (Get-Transport $c)))
+    if (Test-Path $ErrFile) { $st += 'error=' + ((Get-Content -Path $ErrFile -Raw) -replace '[\r\n]', ' ').Trim() }
+    $r = Invoke-Post ($c['URL'] + '/agent.php?a=poll') (($st -join "`n") + "`n") @{ Authorization = 'Bearer ' + $c['TOKEN'] }
+    if ($r.Code -ne 200) {
+        Set-Content -Path $ErrFile -Encoding UTF8 -Value ('{0} kontakt med portalen feilet (HTTP {1}): {2}' -f [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(), $r.Code, "$($r.Body)".Substring(0, [Math]::Min(200, "$($r.Body)".Length)))
+        return
+    }
     if ($r.Body -match '(?m)^run=1\s*$') { Write-Log 'portalen ba om ny sjekk'; Invoke-Run; return }
     Update-Self $c $r.Body
 }
@@ -473,5 +483,6 @@ try {
     else                { Invoke-Run }
 } catch {
     Write-Log ('feil: ' + $_.Exception.Message)
+    if (Test-Path $Dir) { try { Set-Content -Path $ErrFile -Encoding UTF8 -Value ('{0} {1}' -f [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(), $_.Exception.Message) } catch { } }
     exit 1
 }

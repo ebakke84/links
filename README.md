@@ -449,6 +449,21 @@ powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url https:/
 - Linux: `/usr/local/sbin/linkportal-agent`, `/etc/linkportal-agent.conf` (600), `linkportal-agent.timer` (hvert minutt; cron hvis systemd mangler) og en apt-hook i `/etc/apt/apt.conf.d/99linkportal-agent`.
 - Windows: `C:\ProgramData\LinkPortalAgent` (bare SYSTEM og administratorer har tilgang) og den planlagte oppgaven «Link Portal Agent» som SYSTEM hvert 2. minutt.
 
+### Feilsøking
+
+En agent regnes som **på nett** når portalen har hørt fra den de siste 10 minuttene. Agenten spør hvert minutt (Windows: annethvert) og sender samtidig versjon, når maskinen startet, siste rapport og siste feil. Full rapport sendes hver time. Omstarter, feil og når kontakten kommer tilbake, havner i systemloggen.
+
+På Linux-maskinen:
+
+```bash
+sudo linkportal-agent --status      # timer, siste rapport, siste feil og test av kontakten med portalen
+systemctl status linkportal-agent.timer
+journalctl -u linkportal-agent -b --no-pager | tail -30
+sudo linkportal-agent --run         # send rapport nå og se eventuelle feil
+```
+
+Er timeren `disabled`, slår du den på med `sudo systemctl enable --now linkportal-agent.timer`. Fra v4 gjør agenten det selv, og timeren starter alltid igjen etter en omstart. På Windows ligger loggen i `C:\ProgramData\LinkPortalAgent\agent.log`, og den siste feilen i `last-error` i samme mappe.
+
 ### Kryptering
 
 Agenten krever **HTTPS**.

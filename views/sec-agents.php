@@ -13,7 +13,8 @@
         $d  = agent_data($aid) ?? [];
         $rp = $d['report'] ?? ['meta' => [], 'packages' => [], 'updates' => [], 'ports' => [], 'users' => [], 'checks' => []];
         $m  = $rp['meta'];
-        $online = ($ag['last_seen'] ?? 0) > time() - AGENT_ONLINE_SEC;
+        $online = agent_online($ag);
+        $contact = agent_contact($aid);
         $acc = array_filter(accepted_all(), fn($k) => str_starts_with((string)$k, "agt:$aid:"), ARRAY_FILTER_USE_KEY);
         $findings = array_filter((array)($d['findings'] ?? []), fn($f) => !isset($acc["agt:$aid:" . $f['key']]));
         $counts = agent_counts($aid, $d);
@@ -28,7 +29,7 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Enhet
     <span class="dot <?= $online ? 'up' : 'down' ?>"></span>
     <div>
       <h2><?= h(agent_display($ag)) ?> <span class="tag"><?= ($ag['os_family'] ?? '') === 'windows' ? 'Windows' : 'Linux' ?></span></h2>
-      <div class="muted small"><?= h($m['os_name'] ?? '') ?> · sist rapport <?= h($ago($ag['last_seen'] ?? 0)) ?><?= !empty($d['processing']) ? ' · regner ut funn …' : '' ?></div>
+      <div class="muted small"><?= h($m['os_name'] ?? '') ?> · sist kontakt <?= h($ago(agent_last_contact($ag))) ?> · sist rapport <?= h($ago($ag['last_seen'] ?? 0)) ?><?= !empty($contact['boot']) ? ' · startet ' . h(date('d.m H:i', (int)$contact['boot'])) : '' ?><?= !empty($d['processing']) ? ' · regner ut funn …' : '' ?></div>
     </div>
     <form method="post" class="name-form ah-rename"><?= csrf_field() ?><input type="hidden" name="a" value="agent_rename"><input type="hidden" name="t" value="agents"><?= $hid ?>
       <input name="name" maxlength="80" value="<?= h($ag['name'] ?? '') ?>" placeholder="Visningsnavn (valgfritt)"><button class="btn small ghost" title="Lagre navn"><svg class="i"><use href="#i-check"/></svg></button></form>
@@ -40,6 +41,8 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Enhet
     </div>
   </div>
   <?php if ($av < AGENT_LATEST): ?><p class="flash warn small">Agenten er v<?= $av ?> og kan ikke «Sjekk nå» eller oppdatere seg selv. Kjør installasjonskommandoen (Legg til agent) én gang på maskinen – etter det oppdaterer den seg selv.</p><?php endif; ?>
+  <?php if (!empty($contact['error'])): ?><p class="flash warn small"><strong>Agenten meldte feil</strong> <?= h(date('d.m H:i', (int)strtok($contact['error'], ' '))) ?>: <?= h(preg_replace('/^\d+ /', '', $contact['error'])) ?></p><?php endif; ?>
+  <?php if (!$online): ?><p class="flash err small">Ingen kontakt siden <?= h(date('d.m H:i', agent_last_contact($ag))) ?>. Kjør <code>sudo linkportal-agent --status</code> på maskinen for å se hvorfor.</p><?php endif; ?>
   <dl class="agent-meta">
     <div><dt>Vertsnavn</dt><dd class="mono"><?= h($m['fqdn'] ?? $ag['hostname'] ?? '') ?></dd></div>
     <div><dt>IP</dt><dd class="mono"><?= h(str_replace(',', ', ', $m['ips'] ?? '')) ?: h($ag['ip'] ?? '') ?></dd></div>
@@ -222,7 +225,7 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Enhet
           <?php if (($ag['name'] ?? '') !== ''): ?><span class="muted small mono"> <?= h($ag['hostname']) ?></span><?php endif; ?></td>
         <td class="small"><?= h(($dd['os_name'] ?? '') ?: ($ag['os'] ?? '')) ?><?= !empty($dd['eol']) && $dd['eol']['ts'] < time() ? ' <span class="tag gone">uten støtte</span>' : '' ?></td>
         <td class="mono small"><?php $tp = AGENT_TRANSPORT[$ag['transport'] ?? ''] ?? null; if ($tp && $tp[0] !== 'ok'): ?><span class="tag <?= $tp[0] ?>" title="<?= h($tp[2]) ?>"><?= h($tp[1]) ?></span> <?php endif; ?><?= h($ag['ip'] ?? '') ?><?php foreach (sec_assets() as $asx) if (($asx['agent_id'] ?? '') === $ag['id']) { if (!empty($asx['links']['net'])) echo ' <span class="src-b b-net" title="Også sett i nettverksskann">skann</span>'; break; } ?></td>
-        <td class="small<?= $ag['online'] ? '' : ' bad' ?>"><?= h($ago($ag['last_seen'] ?? 0)) ?><?= agent_check_pending($ag) ? ' <span class="tag warn">sjekker …</span>' : '' ?></td>
+        <td class="small<?= $ag['online'] ? '' : ' bad' ?>" title="Sist rapport: <?= h($ago($ag['last_seen'] ?? 0)) ?>"><?= h($ago($ag['contact'])) ?><?= agent_check_pending($ag) ? ' <span class="tag warn">sjekker …</span>' : '' ?></td>
         <td class="nowrap"><?php $any = false; foreach (VULN_SEVERITIES as $s): if (!$ag['counts'][$s]) continue; $any = true; ?><span class="vc-pill sev-<?= $s ?>"><b><?= (int)$ag['counts'][$s] ?></b> <?= VULN_SEV_NO[$s] ?></span> <?php endforeach; ?><?= $any ? '' : '<span class="vc-pill ok">Ingen</span>' ?></td>
         <td class="small"><?= (int)($dd['updates_security'] ?? 0) ?> sikk. / <?= (int)($dd['updates_total'] ?? 0) ?><?= !empty($dd['reboot']) ? ' <span class="tag warn">omstart</span>' : '' ?></td>
       </tr>

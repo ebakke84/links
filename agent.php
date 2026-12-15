@@ -34,11 +34,12 @@ try {
         agent_out(200, "id=$id\ntoken=$token");
     }
 
-    // Lett spørring hvert minutt (agent v2+): skal vi sende rapport nå? Skriver ingenting.
+    // Lett spørring hvert minutt (agent v2+): skal vi sende rapport nå? Fra v4 også livstegn med status.
     if ($a === 'poll') {
         $auth = (string)($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '');
         $agent = preg_match('/^Bearer\s+([a-f0-9]{64})$/i', trim($auth), $m) ? agent_by_token(strtolower($m[1])) : null;
         if (!$agent) { lplog_throttled("agent401:$ip", 3600, 'agent', 'warn', "Ukjent eller tilbakekalt agent fra $ip"); agent_out(401, 'error=ukjent eller tilbakekalt agent – registrer på nytt'); }
+        agent_contact_save($agent, $raw, $ip);
         agent_out(200, 'run=' . (agent_check_pending($agent) ? 1 : 0) . "\nlatest=" . AGENT_LATEST);
     }
 

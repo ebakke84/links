@@ -27,7 +27,7 @@ sec_register_source([
             if (!$d || empty($d['processed'])) continue;
             $m = $d['report']['meta'] ?? [];
             $seen[$id] = true;
-            $online = ($a['last_seen'] ?? 0) > time() - AGENT_ONLINE_SEC;
+            $online = agent_online($a);
             $assets[] = ['ref' => $id, 'agent_id' => $id, 'name' => agent_display($a),
                          'ips' => array_filter(explode(',', (string)($m['ips'] ?? ''))), 'macs' => array_filter(explode(',', (string)($m['macs'] ?? ''))),
                          'hostnames' => array_filter([$a['hostname'] ?? '', $m['fqdn'] ?? '']), 'os' => $m['os_name'] ?? '',

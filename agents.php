@@ -8,8 +8,9 @@ declare(strict_types=1);
 require_once __DIR__ . '/vuln.php';
 
 const AGENT_VERSION_MIN   = 1;
-const AGENT_LATEST        = 3;                 // agentene oppdaterer seg selv når portalen har en nyere versjon
-const AGENT_ONLINE_SEC    = 3 * 3600;          // rapporterer hver time – borte etter 3 t
+const AGENT_LATEST        = 4;                 // agentene oppdaterer seg selv når portalen har en nyere versjon
+const AGENT_ONLINE_SEC    = 3 * 3600;          // rapporterer hver time – borte etter 3 t uten rapport (agenter før v2)
+const AGENT_CONTACT_SEC   = 10 * 60;           // spør hvert minutt – borte etter 10 min uten kontakt
 const AGENT_MAX_REPORT    = 8 * 1024 * 1024;
 const AGENT_MIN_INTERVAL  = 20;                // sekunder mellom rapporter fra samme agent
 const OSV_QUERY_TTL       = 12 * 3600;         // nye CVE-er fanges opp innen et halvt døgn
@@ -105,6 +106,37 @@ function agents_request_check(array $ids): void {
         return $d;
     });
 }
+// ---------- Livstegn (agent.php?a=poll hvert minutt) ----------
+/** Lagre siste kontakt i en egen liten fil per agent (ingen lås på agents.json hvert minutt) */
+function agent_contact_save(array $a, string $raw, string $ip): void {
+    $id = (string)$a['id'];
+    $in = [];
+    foreach (explode("\n", substr($raw, 0, 2048)) as $l) if (preg_match('/^(version|boot|last_run|error|transport)=(.*)$/', trim($l), $m)) $in[$m[1]] = str_cut($m[2], 300);
+    $old = agent_contact($id);
+    $c = ['t' => time(), 'ip' => $ip, 'version' => (int)($in['version'] ?? 0), 'boot' => (int)($in['boot'] ?? 0),
+          'last_run' => (int)($in['last_run'] ?? 0), 'error' => (string)($in['error'] ?? ''), 'transport' => (string)($in['transport'] ?? '')];
+    $name = agent_display($a);
+    if ($old && $c['boot'] && $old['boot'] && abs($c['boot'] - $old['boot']) > 120) lplog('agent', 'info', "$name har startet på nytt", ['id' => $id]);
+    if ($old && $old['t'] < time() - AGENT_CONTACT_SEC) lplog('agent', 'ok', "$name har kontakt igjen etter " . round((time() - $old['t']) / 60) . ' min', ['id' => $id]);
+    if ($c['error'] !== '' && $c['error'] !== ($old['error'] ?? '')) lplog('agent', 'warn', "$name meldte feil: " . preg_replace('/^\d+ /', '', $c['error']), ['id' => $id]);
+    @file_put_contents(data_file('agents/' . $id . '.contact.json'), json_encode($c, JSON_UNESCAPED_UNICODE), LOCK_EX);
+}
+function agent_contact(string $id): ?array {
+    if (!preg_match('/^[a-f0-9]{12}$/', $id)) return null;
+    $j = json_decode((string)@file_get_contents(data_file('agents/' . $id . '.contact.json')), true);
+    return is_array($j) ? $j : null;
+}
+/** Siste gang portalen hørte fra agenten – rapport eller livstegn */
+function agent_last_contact(array $a): int {
+    return max((int)($a['last_seen'] ?? 0), (int)(agent_contact((string)($a['id'] ?? ''))['t'] ?? 0));
+}
+/** På nett: livstegn siste 10 min (v2+), eller rapport siste 3 t for eldre agenter som ikke spør */
+function agent_online(array $a): bool {
+    $c = agent_contact((string)($a['id'] ?? ''));
+    if ($c) return $c['t'] > time() - AGENT_CONTACT_SEC;
+    return ($a['last_seen'] ?? 0) > time() - AGENT_ONLINE_SEC;
+}
+
 function agent_check_pending(array $a): bool { return ($a['check_req'] ?? 0) > ($a['last_seen'] ?? 0); }
 
 function agent_clean_meta(array $m): array {
@@ -162,6 +194,7 @@ function agent_delete(string $id): void {
     agents_update(function ($d) use ($id) { unset($d['agents'][$id]); return $d; });
     @unlink(data_file(agent_file($id)));
     @unlink(data_file('agents/' . $id . '.sum.json'));
+    @unlink(data_file('agents/' . $id . '.contact.json'));
     unaccept_prefix('agt:' . $id . ':');
     require_once __DIR__ . '/sec_core.php';
     sec_forget('agent', $id);
@@ -563,7 +596,7 @@ function agents_list(): array {
     $out = [];
     foreach (agents_conf()['agents'] as $id => $a) {
         $d = agent_sum((string)$id);
-        $out[] = $a + ['data' => $d, 'counts' => agent_counts((string)$id, $d), 'online' => ($a['last_seen'] ?? 0) > time() - AGENT_ONLINE_SEC];
+        $out[] = $a + ['data' => $d, 'counts' => agent_counts((string)$id, $d), 'online' => agent_online($a), 'contact' => agent_last_contact($a)];
     }
     usort($out, fn($a, $b) => strcasecmp(agent_display($a), agent_display($b)));
     return $out;

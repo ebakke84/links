@@ -415,7 +415,7 @@ if ($t === 'oversikt'):
   </div>
 
   <div class="card">
-    <h2>Dekning og kilder <?= help('Hvor dataene kommer fra, og hva som mangler: maskiner som svarer på SSH, RDP eller SMB i skannet men ikke har agent, og agenter som ikke har rapportert på over 3 timer.') ?></h2>
+    <h2>Dekning og kilder <?= help('Hvor dataene kommer fra, og hva som mangler: maskiner som svarer på SSH, RDP eller SMB i skannet men ikke har agent, og agenter som ikke har hatt kontakt med portalen de siste 10 minuttene.') ?></h2>
     <ul class="sec-src">
       <?php foreach ($srcs as $sid => $s): $stt = ($s['status'])(); ?>
       <li><span class="dot <?= ['ok' => 'up', 'wn' => 'wn', 'dn' => 'down'][$stt['level'] ?? ''] ?? '' ?>"></span><a href="<?= h($stt['link'] ?? '#') ?>"><strong><?= h($s['label']) ?></strong></a> <span class="muted small"><?= h($stt['text'] ?? '') ?></span></li>
@@ -429,7 +429,7 @@ if ($t === 'oversikt'):
     <?php endif; ?>
     <?php $agHttp = array_filter(agents_list(), fn($x) => in_array($x['transport'] ?? '', ['http', 'https-unverified'], true));
     if ($agHttp): ?><p class="small bad"><?= count($agHttp) ?> agent<?= count($agHttp) > 1 ? 'er' : '' ?> rapporterer ukryptert eller uten sertifikatsjekk: <?= h(implode(', ', array_map('agent_display', array_slice($agHttp, 0, 6)))) ?> – <a href="?t=agents&amp;add=1">installer på nytt med HTTPS</a>.</p><?php endif; ?>
-    <?php if ($agOff): ?><p class="small bad"><?= count($agOff) ?> agent<?= count($agOff) > 1 ? 'er' : '' ?> har ikke rapportert på over 3 timer: <?= h(implode(', ', array_map('agent_display', array_slice($agOff, 0, 6)))) ?></p><?php endif; ?>
+    <?php if ($agOff): ?><p class="small bad"><?= count($agOff) ?> agent<?= count($agOff) > 1 ? 'er' : '' ?> har ikke hatt kontakt på over 10 minutter: <?= h(implode(', ', array_map('agent_display', array_slice($agOff, 0, 6)))) ?></p><?php endif; ?>
   </div>
 
   <?php if ($orgs['customers']):
@@ -573,7 +573,7 @@ elseif ($t === 'enheter' && preg_match('/^[a-f0-9]{12}$/', (string)($_GET['a'] ?
 <p><a href="?t=enheter" class="back-link"><?= icon('left') ?> Alle enheter</a></p>
 <div class="card agent-head">
   <div class="ah-title">
-    <span class="dot <?= $ag ? (($ag['last_seen'] ?? 0) > time() - AGENT_ONLINE_SEC ? 'up' : 'down') : '' ?>"></span>
+    <span class="dot <?= $ag ? (agent_online($ag) ? 'up' : 'down') : '' ?>"></span>
     <div>
       <h2><?= h(sec_asset_label($x)) ?> <?= sec_asset_badges($x) ?></h2>
       <div class="muted small"><?= h($x['os'] ?? '') ?><?= !empty($x['os']) ? ' · ' : '' ?>sist sett <?= h($ago($x['last_seen'] ?? 0)) ?> · først sett <?= h(date('d.m.Y', (int)$x['first_seen'])) ?></div>

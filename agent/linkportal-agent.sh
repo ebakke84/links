@@ -9,6 +9,7 @@
 #
 # Installer (som root):
 #   curl -fsSL https://PORTAL/agent/linkportal-agent.sh | sudo bash -s -- --install --url https://PORTAL --key NØKKEL
+#   Feilsøking: sudo linkportal-agent --status
 #   Selvsignert portal: legg til --ca FIL (portalens CA, se Legg til agent). Ren http:// krever --allow-http.
 # Andre valg:
 #   linkportal-agent --run        samle inn og send nå
@@ -18,7 +19,7 @@
 set -uo pipefail
 umask 077
 
-readonly AGENT_VERSION=3
+readonly AGENT_VERSION=4
 readonly CONF=/etc/linkportal-agent.conf
 readonly CAFILE=/etc/linkportal-agent-ca.crt   # portalens egen CA (--tls selfsigned) – brukes bare av agenten
 readonly BIN=/usr/local/sbin/linkportal-agent
@@ -31,7 +32,7 @@ readonly INTERVAL=3600
 
 URL="" KEY="" TOKEN="" INSECURE=0 ALLOW_HTTP=0 CA="" MODE=run
 
-die()  { echo "linkportal-agent: $*" >&2; exit 1; }
+die()  { echo "linkportal-agent: $*" >&2; [[ -d ${STATE:-/nonexistent} ]] && printf '%s %s\n' "$(date +%s)" "$*" > "$STATE/last-error" 2>/dev/null; exit 1; }
 info() { echo "linkportal-agent: $*"; }
 clean() { tr '\t\r\n' '   ' <<<"${1-}" | sed 's/  */ /g; s/^ //; s/ $//'; }
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -44,6 +45,7 @@ while (($#)); do
         --poll)      MODE=poll ;;
         --setup)     MODE=setup ;;
         --print)     MODE=print ;;
+        --status)    MODE=status ;;
         --url)       URL=${2-}; shift ;;
         --key)       KEY=${2-}; shift ;;
         --insecure)  INSECURE=1 ;;
@@ -279,11 +281,19 @@ do_run() {
     local resp=$HTTP_BODY
     case $HTTP_CODE in
         200) info "rapport sendt ($(wc -l < "$f") linjer)"
-             mkdir -p "$STATE"; touch "$STATE/last-run"
+             mkdir -p "$STATE"; touch "$STATE/last-run"; rm -f "$STATE/last-error"
              self_update "$resp" ;;
         401) die "portalen kjenner ikke denne agenten (slettet?) – kjør --install på nytt med registreringsnøkkelen" ;;
         *)   die "sending feilet (HTTP $HTTP_CODE): $resp" ;;
     esac
+}
+
+heartbeat() { # livstegn: versjon, oppstart, siste rapport, siste feil
+    echo "version=$AGENT_VERSION"
+    echo "boot=$(( $(date +%s) - $(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0) ))"
+    echo "last_run=$1"
+    if [[ -s $STATE/last-error ]]; then echo "error=$(head -c 300 "$STATE/last-error" | tr -d '\r\n')"; fi
+    echo "transport=$(transport)"
 }
 
 # Hvert minutt: send rapport hvis det er gått en time, eller hvis noen har trykket «Sjekk nå» i portalen
@@ -292,10 +302,19 @@ do_poll() {
     local last=0
     [[ -f $STATE/last-run ]] && last=$(stat -c %Y "$STATE/last-run")
     if (( $(date +%s) - last >= INTERVAL )); then do_run; return; fi
-    local f; f=$(mktemp); : > "$f"
+    mkdir -p "$STATE"
+    # Livstegn til portalen: versjon, når maskinen startet, siste rapport og siste feil
+    local f; f=$(mktemp); heartbeat "$last" > "$f"
     http_post "$URL/agent.php?a=poll" "$f" "Authorization: Bearer $TOKEN"
     rm -f "$f"
-    [[ $HTTP_CODE == 200 ]] || return 0
+    # Pass på at timeren er slått på (overlever omstart)
+    if have systemctl && [[ -d /run/systemd/system && -f $TIMER ]] && ! systemctl is-enabled --quiet linkportal-agent.timer 2>/dev/null; then
+        systemctl enable linkportal-agent.timer >/dev/null 2>&1 && info "slo på linkportal-agent.timer igjen"
+    fi
+    if [[ $HTTP_CODE != 200 ]]; then
+        printf '%s %s\n' "$(date +%s)" "kontakt med portalen feilet (HTTP $HTTP_CODE)${HTTP_BODY:+: ${HTTP_BODY:0:200}}" > "$STATE/last-error"
+        return 0
+    fi
     if grep -qx 'run=1' <<<"$HTTP_BODY"; then info "portalen ba om ny sjekk"; do_run; return; fi
     self_update "$HTTP_BODY"
 }
@@ -337,15 +356,19 @@ EOF
 Description=Link Portal-agent: spør portalen hvert minutt, full rapport hver time
 
 [Timer]
-OnBootSec=2min
-OnUnitActiveSec=1min
-AccuracySec=15s
+# Kalender-timer: fyrer hvert minutt uansett hva som skjedde forrige gang, også rett etter omstart
+OnBootSec=45s
+OnCalendar=*-*-* *:*:00
+RandomizedDelaySec=20
+AccuracySec=5s
 
 [Install]
 WantedBy=timers.target
 EOF
         systemctl daemon-reload
-        systemctl enable --now linkportal-agent.timer >/dev/null 2>&1
+        systemctl enable --now linkportal-agent.timer >/dev/null 2>&1 || true
+        systemctl is-enabled --quiet linkportal-agent.timer 2>/dev/null \
+            || echo "linkportal-agent: ADVARSEL: kunne ikke slå på linkportal-agent.timer – den starter ikke etter omstart (sjekk: systemctl enable linkportal-agent.timer)" >&2
         rm -f "$CRON"
         if [[ -d /etc/apt/apt.conf.d ]]; then
             cat > "$APT_HOOK" <<'EOF'
@@ -405,7 +428,27 @@ do_uninstall() {
     info "agenten er fjernet (slett den også i Admin → Agenter)"
 }
 
+# Feilsøking: sudo linkportal-agent --status
+do_status() {
+    load_conf
+    echo "Agent      : v$AGENT_VERSION, portal $URL ($(transport))"
+    if have systemctl && [[ -d /run/systemd/system ]]; then
+        echo "Timer      : $(systemctl is-enabled linkportal-agent.timer 2>&1) / $(systemctl is-active linkportal-agent.timer 2>&1)"
+        echo "Neste      : $(systemctl show linkportal-agent.timer -p NextElapseUSecRealtime --value 2>/dev/null)"
+        echo "Siste kjøring: $(systemctl show linkportal-agent.service -p ExecMainExitTimestamp --value 2>/dev/null) (status $(systemctl show linkportal-agent.service -p ExecMainStatus --value 2>/dev/null))"
+    else
+        echo "Planlegging: $( [[ -f $CRON ]] && echo "$CRON" || echo 'MANGLER' )"
+    fi
+    local last=0; [[ -f $STATE/last-run ]] && last=$(stat -c %Y "$STATE/last-run")
+    echo "Siste rapport: $( ((last)) && date -d "@$last" '+%d.%m.%Y %H:%M:%S' || echo aldri)"
+    [[ -s $STATE/last-error ]] && echo "Siste feil  : $(date -d "@$(cut -d' ' -f1 "$STATE/last-error")" '+%d.%m %H:%M') – $(cut -d' ' -f2- "$STATE/last-error")"
+    local f; f=$(mktemp); heartbeat "$last" > "$f"
+    http_post "$URL/agent.php?a=poll" "$f" "Authorization: Bearer $TOKEN"; rm -f "$f"
+    echo "Kontakt nå : HTTP $HTTP_CODE $( [[ $HTTP_CODE == 200 ]] && echo OK || echo "– ${HTTP_BODY:0:200}")"
+}
+
 case $MODE in
+    status)    do_status ;;
     install)   do_install ;;
     uninstall) do_uninstall ;;
     print)     build_report ;;
