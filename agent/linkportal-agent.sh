@@ -287,7 +287,9 @@ do_run() {
     exec 9>/run/linkportal-agent.lock
     if have flock && ! flock -n 9; then
         # Står låsen fast i over 30 min (en prosess fra en tidligere kjøring som henger), ta den over
-        local since=0; [[ -s $STATE/last-step ]] && since=$(cut -d' ' -f1 "$STATE/last-step")
+        local since; since=$(date +%s)
+        if [[ -s $STATE/last-step ]]; then since=$(cut -d' ' -f1 "$STATE/last-step")
+        elif [[ -f $STATE/last-run ]]; then since=$(stat -c %Y "$STATE/last-run"); fi
         if (( $(date +%s) - since > 1800 )); then
             info "låsen har stått fast i over 30 min – stopper prosessen som holder den"
             if have fuser; then fuser -k -9 /run/linkportal-agent.lock >/dev/null 2>&1; sleep 1; fi
