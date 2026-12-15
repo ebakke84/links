@@ -73,7 +73,7 @@ function agents_enroll_key(bool $rotate = false): string {
     return $key;
 }
 
-// ---------- Tillatte nett (redigeres i Admin → Agenter) ----------
+// ---------- Tillatte nett (redigeres i Sikkerhet → Agenter) ----------
 /** Rens en liste fra admin: «10.0.0.0/8, 192.168.1.5» → gyldige nett, eller unntak med hva som er feil */
 function agents_clean_allow(string $in): array {
     $out = [];

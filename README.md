@@ -393,7 +393,7 @@ Mens skanningen går, viser siden fase, prosent, ca. gjenstående tid og hvor ma
 
 ### Skånsom som standard
 
-- Ingen maler merket `dos`, `fuzz`, `intrusive` eller `bruteforce`. Test av standardpassord (`default-login`) er av, fordi det kan låse kontoer. Det kan slås på i admin.
+- Ingen maler merket `dos`, `fuzz`, `intrusive` eller `bruteforce`. Test av standardpassord (`default-login`) er av, fordi det kan låse kontoer. Det kan slås på under **Sikkerhet → Nettverksskann**.
 - Nuclei kjører med `-ni`: ingen tilbakekall til eksterne OAST-tjenester (interactsh). Ingenting om nettet ditt sendes ut.
 - Hastigheten er begrenset (standard 300 pakker/s i nmap, maks 150 forespørsler/s i Nuclei).
 - Skanningen kjører med `nice` og idle-I/O, og har et minnetak på 1,5 GB.
