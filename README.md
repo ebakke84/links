@@ -495,6 +495,34 @@ Bruker du bare basic auth (ingen `--site-allow`), trenger du ikke `--agent-allow
 
 ---
 
+## Overvåking (Monitor)
+
+Monitor-fanen viser overvåking som kjøres **fra serveren** av `linkportal-mon.timer`. Den kjører hvert minutt som brukeren `linkportal`, og går også når ingen har siden åpen.
+
+| Type | Sjekker | Oppe når |
+|---|---|---|
+| Ping | at verten svarer | svar på ping |
+| TCP-port | at porten er åpen | tilkoblingen godtas |
+| HTTP / HTTPS | at webserveren svarer | alle svar, eller bare under 400 (valg). For HTTPS sjekkes også når sertifikatet utløper (advarsel 14 dager før). |
+
+**Hva som overvåkes** (Admin → Overvåking):
+- **Lenker med IP-adresse**, automatisk som før. De kan slås av hver for seg, eller samlet.
+- **Fra nettverksskannet:** hver vert med tjenestene skannet fant, med forslag til type (ping, HTTP/HTTPS for webporter, TCP for resten). Huk av og trykk «Overvåk valgte».
+  - Lenken «Overvåk →» i Sikkerhet → Nettverksskann og på en enhet går rett til den verten.
+- **Egne sjekker** med vert, type, port, sti og intervall (30 s, 1, 2 eller 5 min).
+
+**I Monitor-fanen:** sjekkene er gruppert per enhet, med status, svartid og sparkline, oppetid 24 t og 7 d, og hvor lenge statusen har vart. Klikk en rad for graf over svartid og tilgjengelighet (1 t, 6 t, 24 t eller 7 d) og hendelsene.
+
+**Nede og varsling:**
+- En tjeneste regnes som nede etter et valgt antall feilede sjekker på rad (standard 2), så enkeltstående tap ikke gir alarm.
+- Endringer logges i systemloggen og sendes med en gang til webhooken under Sikkerhet → Innstillinger → Varsling (kan slås av).
+
+**Lagring og tilgang:**
+- Data lagres i `/var/lib/linkportal`: `monitors.json`, `mon-state.json`, `mon-hist/` (14 dager) og `mon-events.jsonl`.
+- Tjenesten har bare `CAP_NET_RAW`, som `ping` trenger.
+
+---
+
 ## Sikkerhet-siden
 
 `security.php` (Portal · **Sikkerhet** · Admin i toppmenyen) samler alt om sårbarheter på ett sted og krever admin-innlogging. Forsiden viser bare antall og karakter.
@@ -604,6 +632,10 @@ sudo ./install.sh
 ```
 
 Data i `/var/lib/linkportal` (lenker, innstillinger, oppsett, historikk) røres ikke av `git checkout` eller `install.sh`. Det er bare koden i `/var/www/linkportal` som byttes ut. Ny data som en nyere versjon har laget (f.eks. `agents.json` eller `fgt-hist/`), blir bare liggende ubrukt i en eldre versjon.
+
+### Oppgradere til 1.9 (overvåking fra serveren)
+
+Ingen manuelle steg. `sudo ./install.sh` legger inn `monitor.php` og `bin/mon-check.php`, og starter `linkportal-mon.timer`. Lenkene med IP som Monitor viste før, overvåkes automatisk fra første minutt. Tjenester fra nettverksskannet legger du til under **Admin → Overvåking**. Sjekk at timeren går med `systemctl status linkportal-mon.timer`.
 
 ### Oppgradere til 1.7 (systemlogg, hjelp og Hva er nytt)
 

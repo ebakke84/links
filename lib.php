@@ -223,11 +223,12 @@ function label_groups(): array {
         'Monitor' => [
             'mon.status'       => 'Status',
             'mon.latency'      => 'Svartid',
-            'mon.client'       => 'Kunde',
-            'mon.ip'           => 'IP',
-            'mon.name'         => 'Navn',
-            'mon.link'         => 'Lenke',
-            'mon.empty'        => 'Ingen lenker med IP-adresse.',
+            'mon.name'         => 'Tjeneste',
+            'mon.target'       => 'Mål',
+            'mon.up24'         => 'Oppetid 24 t',
+            'mon.up7'          => 'Oppetid 7 d',
+            'mon.since'        => 'Siden',
+            'mon.empty'        => 'Ingen sjekker ennå. Lenker med IP overvåkes automatisk – legg til tjenester fra nettverksskannet under Administrer.',
         ],
         'Kalkulatorer' => [
             'calc.vlsm'        => 'VLSM',
@@ -310,7 +311,7 @@ function flash(?string $msg = null, string $type = 'ok') {
 // ---------------------------------------------------------------------
 const LOG_KEEP_DAYS = 30;
 const LOG_SOURCES = ['admin' => 'Admin', 'sikkerhet' => 'Sikkerhet', 'skann' => 'Nettverksskann', 'agent' => 'Agenter',
-                     'fortigate' => 'FortiGate', 'dns' => 'DNS', 'system' => 'System'];
+                     'fortigate' => 'FortiGate', 'monitor' => 'Overvåking', 'dns' => 'DNS', 'system' => 'System'];
 const LOG_LEVELS = ['info' => 'Info', 'ok' => 'OK', 'warn' => 'Advarsel', 'err' => 'Feil'];
 
 /** Skriv en linje til systemloggen. Kaster aldri – logging skal ikke kunne stoppe noe. */
@@ -396,6 +397,8 @@ const LOG_ACTIONS = [
     'sla_save' => 'Frister lagret', 'notify_save' => 'Varsling lagret', 'notify_test' => 'Testvarsel sendt', 'feeds_save' => 'KEV/EPSS-valg lagret', 'feeds_now' => 'KEV/EPSS hentet manuelt',
     'sync_now' => 'Sikkerhet synket manuelt', 'customer_add' => 'Kunde lagt til', 'customer_delete' => 'Kunde fjernet', 'site_add' => 'Lokasjon lagt til', 'site_save' => 'Lokasjon lagret', 'site_delete' => 'Lokasjon fjernet',
     'news_seen' => 'Hva er nytt lest',
+    'mon_add' => 'Sjekk lagt til', 'mon_save' => 'Sjekk endret', 'mon_toggle' => 'Sjekk slått av/på', 'mon_delete' => 'Sjekk slettet',
+    'mon_pick' => 'Tjenester fra nettverksskann lagt til overvåking', 'mon_settings' => 'Innstillinger for overvåking lagret', 'mon_run' => 'Overvåking kjørt manuelt',
 ];
 /** Logg en handling fra et skjema. Bare trygge felt tas med – aldri passord, nøkler eller notater i sin helhet. */
 function lplog_action(string $src, string $a, ?Throwable $err = null): void {

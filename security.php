@@ -611,7 +611,7 @@ elseif ($t === 'enheter' && preg_match('/^[a-f0-9]{12}$/', (string)($_GET['a'] ?
     </form>
   </div>
   <div class="card">
-    <h2>Åpne porter</h2>
+    <div class="card-head"><h2>Åpne porter</h2><?php $ip0 = array_key_first((array)$x['ips']); if ($ip0): ?><a class="small" href="admin.php?p=mon&amp;pick=<?= h(rawurlencode((string)$ip0)) ?>#pick">Overvåk tjenester →</a><?php endif; ?></div>
     <?php $aports = (array)($x['data']['agent']['ports'] ?? []);
     if (!$ports && !$aports): ?><p class="muted small">Ingen data.</p><?php endif; ?>
     <?php if ($ports): ?><p class="small muted">Sett utenfra (skann):</p><div class="port-list"><?php foreach ($ports as $pp): ?><span class="port" title="<?= h(trim($pp['service'] . ' ' . $pp['version'])) ?>"><b><?= (int)$pp['port'] ?></b> <?= h($pp['service']) ?><?= $pp['version'] !== '' ? ' <i>' . h($pp['version']) . '</i>' : '' ?></span><?php endforeach; ?></div><?php endif; ?>

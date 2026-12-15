@@ -33,7 +33,7 @@ readonly OUI=$DATA_DIR/oui.csv
 readonly OUI_URL=https://standards-oui.ieee.org/oui/oui.csv
 SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly SRC_DIR
-readonly APP_FILES=(index.php api.php admin.php lib.php dns.php fortigate.php scanner.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE bin/set-password.php bin/scan.php bin/fgt-collect.php agent.php agents.php vuln.php starlink.php agent/linkportal-agent.sh agent/linkportal-agent.ps1 security.php sec_core.php sources/net.php sources/agents.php views/sec-net.php views/sec-agents.php bin/sec-maint.php CHANGELOG.md)
+readonly APP_FILES=(index.php api.php admin.php lib.php dns.php fortigate.php scanner.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE bin/set-password.php bin/scan.php bin/fgt-collect.php agent.php agents.php vuln.php starlink.php agent/linkportal-agent.sh agent/linkportal-agent.ps1 security.php sec_core.php sources/net.php sources/agents.php views/sec-net.php views/sec-agents.php bin/sec-maint.php CHANGELOG.md monitor.php bin/mon-check.php)
 # Navn vi bruker i nginx sin felles http-kontekst – må ikke finnes fra før
 readonly NGINX_NAMES='linkportal_(post_key|post|admin|api|ssl|noquery|from_proxy|https)'
 
@@ -1221,7 +1221,7 @@ verify() {
     [[ $TLS == selfsigned ]] && k=(--cacert "$TLS_DIR/ca.crt")
     local base="$scheme://$DOMAIN"
     _get() { curl -s "${k[@]}" --resolve "$DOMAIN:$port:127.0.0.1" -o /dev/null -w '%{http_code}' --max-time 10 "$base/$1" 2>/dev/null || true; }
-    for f in lib.php config.php bin/set-password.php .git/config README.md install.sh deploy/php-fpm-linkportal.conf links.json settings.json dns.json dns.php fortigate.php fortigate.json scanner.php scan.json bin/scan.php agents.php agents.json accepted.json vuln.php bin/fgt-collect.php starlink.php sec_core.php sources/net.php views/sec-net.php bin/sec-maint.php sec-findings.json; do
+    for f in lib.php config.php bin/set-password.php .git/config README.md install.sh deploy/php-fpm-linkportal.conf links.json settings.json dns.json dns.php fortigate.php fortigate.json scanner.php scan.json bin/scan.php agents.php agents.json accepted.json vuln.php bin/fgt-collect.php starlink.php sec_core.php sources/net.php views/sec-net.php bin/sec-maint.php sec-findings.json monitor.php monitors.json bin/mon-check.php; do
         code=$(_get "$f"); if [[ $code == 200 ]]; then warn "/$f svarer 200 – skal ikke være tilgjengelig!"; bad=1; fi
     done
     (( bad == 0 )) && ok "interne filer er ikke tilgjengelige"
@@ -1815,6 +1815,67 @@ remove_sec_maint() {
     systemctl daemon-reload
 }
 
+# ============================================================
+#  OVERVÅKING: sjekker hvert minutt (ping, TCP, HTTP/HTTPS) – systemd-timer, ingen cron
+# ============================================================
+readonly MON_UNIT=/etc/systemd/system/linkportal-mon.service
+readonly MON_TIMER=/etc/systemd/system/linkportal-mon.timer
+
+setup_monitor() {
+    step "Overvåking"
+    local f
+    for f in "$MON_UNIT" "$MON_TIMER"; do
+        [[ -e $f ]] && ! has_marker "$f" && die "$f finnes og er ikke laget av dette skriptet"
+    done
+    write_file "$MON_UNIT" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – overvåking av tjenester (ping, TCP, HTTP/HTTPS)
+
+[Service]
+Type=oneshot
+User=$APP_USER
+Group=$APP_USER
+Environment=LINKPORTAL_DATA=$DATA_DIR
+ExecStart=/usr/bin/php$PHPV $APP_DIR/bin/mon-check.php
+UMask=0027
+# ping trenger CAP_NET_RAW – bare den, og bare for denne tjenesten
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=$DATA_DIR
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+Nice=5
+TimeoutStartSec=58
+UNIT
+    write_file "$MON_TIMER" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – overvåking hvert minutt
+
+[Timer]
+OnCalendar=*:*:05
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable --quiet --now linkportal-mon.timer
+    ok "linkportal-mon.timer: sjekker hvert minutt (lenker med IP + det du velger i Admin → Overvåking)"
+}
+
+remove_monitor() {
+    has_marker "$MON_UNIT" || return 0
+    systemctl disable --now --quiet linkportal-mon.timer 2>/dev/null || true
+    local f; for f in "$MON_TIMER" "$MON_UNIT"; do has_marker "$f" && rm -f "$f"; done
+    systemctl daemon-reload
+}
+
 remove_fgt_collector() {
     has_marker "$FGT_UNIT" || return 0
     systemctl disable --now --quiet linkportal-fgt.timer 2>/dev/null || true
@@ -2077,6 +2138,7 @@ uninstall() {
     remove_scanner
     remove_fgt_collector
     remove_sec_maint
+    remove_monitor
     remove_tls_renew
     rm -rf "$APP_DIR" "$CONF_DIR"
     ok "kode og lagrede valg fjernet"
@@ -2138,12 +2200,14 @@ main() {
     if [[ $SCANNER == yes ]]; then setup_scanner; else remove_scanner; fi
     setup_fgt_collector
     setup_sec_maint
+    setup_monitor
     save_conf
     verify
     verify_dns
     verify_scanner
     systemctl is-active --quiet linkportal-fgt.timer && ok "FortiGate-historikk logges hvert minutt" || warn "linkportal-fgt.timer er ikke aktiv"
-    systemctl is-active --quiet linkportal-sec.timer && ok "Sikkerhet synkes hver time" || warn "linkportal-sec.timer er ikke aktiv"
+    systemctl is-active --quiet linkportal-sec.timer && ok "Sikkerhet synkes hver time"
+    systemctl is-active --quiet linkportal-mon.timer && ok "Overvåkingen kjører hvert minutt" || warn "linkportal-mon.timer er ikke aktiv" || warn "linkportal-sec.timer er ikke aktiv"
     summary
 }
 

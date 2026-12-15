@@ -3,6 +3,9 @@
 require __DIR__ . '/lib.php';
 require __DIR__ . '/dns.php';
 require __DIR__ . '/fortigate.php';
+require_once __DIR__ . '/scanner.php';
+require_once __DIR__ . '/vuln.php';
+require_once __DIR__ . '/monitor.php';
 admin_session_start();
 
 $hash   = (string)setting('admin_hash', '');
@@ -242,6 +245,47 @@ if ($a !== '') {
                 flash('Lagret.');
                 break;
 
+            // ---------- Overvåking ----------
+            case 'mon_add':
+                mon_add($_POST + ['src' => 'manual']);
+                flash('Sjekken er lagt til. Første resultat kommer innen et minutt.');
+                break;
+            case 'mon_save':
+                mon_save((string)($_POST['id'] ?? ''), $_POST);
+                flash('Sjekken er lagret.');
+                $back = 'admin.php?p=mon';
+                break;
+            case 'mon_toggle':
+                mon_toggle((string)($_POST['id'] ?? ''));
+                break;
+            case 'mon_delete':
+                mon_delete((string)($_POST['id'] ?? ''));
+                flash('Sjekken og historikken er slettet.');
+                break;
+            case 'mon_pick':
+                $n = 0; $skip = 0;
+                foreach ((array)($_POST['pick'] ?? []) as $v) {
+                    if (!is_string($v) || !preg_match('/^(ping|tcp|http|https)\|([0-9a-fA-F:.]+)\|(\d{1,5})$/', $v, $m)) continue;
+                    try { mon_add(['type' => $m[1], 'host' => $m[2], 'port' => (int)$m[3], 'interval' => (int)($_POST['interval'] ?? 60), 'src' => 'scan', 'expect' => 'any']); $n++; }
+                    catch (RuntimeException) { $skip++; }
+                }
+                if (!$n && !$skip) throw new RuntimeException('Velg minst én tjeneste.');
+                flash("$n sjekker lagt til" . ($skip ? ", $skip fantes fra før" : '') . '. Første resultat kommer innen et minutt.');
+                break;
+            case 'mon_settings':
+                mon_update(function ($c) {
+                    $c['settings'] = ['links' => isset($_POST['links']), 'notify' => isset($_POST['notify']),
+                                      'fails' => max(1, min(5, (int)($_POST['fails'] ?? 2))), 'timeout' => max(2, min(15, (int)($_POST['timeout'] ?? 5)))];
+                    return $c;
+                });
+                flash('Lagret.');
+                break;
+            case 'mon_run':
+                @set_time_limit(60);
+                $n = mon_tick(true);
+                flash("$n sjekker kjørt nå.");
+                break;
+
         }
         lplog_action('admin', $a);
     } catch (Throwable $e) {
@@ -264,6 +308,7 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     <a href="?p=data" class="<?= $p === 'data' ? 'on' : '' ?>">Data</a>
     <?php if (dns_enabled()): ?><a href="?p=dns" class="<?= $p === 'dns' ? 'on' : '' ?>">DNS</a><?php endif; ?>
     <a href="?p=fgt" class="<?= $p === 'fgt' ? 'on' : '' ?>">FortiGate</a>
+    <a href="?p=mon" class="<?= $p === 'mon' ? 'on' : '' ?>">Overvåking</a>
     <a href="?p=log" class="<?= $p === 'log' ? 'on' : '' ?>">Systemlogg</a>
     <a href="?p=news" class="<?= $p === 'news' ? 'on' : '' ?>">Hva er nytt<?= news_unseen() ? ' <span class="nb-dot" title="Nytt siden sist"></span>' : '' ?></a>
   </nav>
@@ -484,6 +529,102 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
   </form>
 </div>
 <?php endif; ?>
+<?php elseif ($p === 'mon'):
+    $mc = mon_conf();
+    $mons = mon_all();
+    $mst = mon_state();
+    $lastRun = max([0, ...array_map(fn($x) => (int)($x['last'] ?? 0), $mst)]);
+    $edit = isset($_GET['edit'], $mc['monitors'][$_GET['edit']]) ? $mc['monitors'][$_GET['edit']] + ['id' => (string)$_GET['edit']] : null;
+    $have = []; foreach ($mons as $m) $have[mon_key($m)] = true;
+    $scan = scan_enabled() ? scan_read('latest.json') : null;
+    $pickHost = (string)($_GET['pick'] ?? '');
+    ?>
+<?php if (!$lastRun && $mons): ?>
+<div class="flash warn">Ingen sjekker har kjørt ennå. Overvåkingen kjøres av <code>linkportal-mon.timer</code> – kjør <code>sudo ./install.sh</code> for å sette den opp, eller trykk «Kjør alle nå» for å teste.</div>
+<?php endif; ?>
+
+<div class="sec-cols">
+<div class="sec-col">
+  <div class="card">
+    <div class="card-head"><h2>Overvåking <?= help("Sjekkene kjøres fra serveren hvert minutt (linkportal-mon.timer), også når ingen har siden åpen. Resultatet vises i Monitor-fanen på forsiden, med svartid, oppetid og historikk i 14 dager.\nPing: svarer verten? TCP: er porten åpen? HTTP/HTTPS: svarer webserveren (og når går sertifikatet ut?).") ?></h2>
+      <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="mon_run"><input type="hidden" name="p" value="mon"><button class="btn small">Kjør alle nå</button></form></div>
+    <p class="muted small"><?= count($mons) ?> sjekker · <?= count(array_filter($mons, fn($m) => !empty($m['enabled']))) ?> aktive · sist kjørt <?= $lastRun ? h(date('d.m H:i:s', $lastRun)) : 'aldri' ?> · <a href="index.php#monitor">Åpne Monitor</a></p>
+    <form method="post" class="grid"><?= csrf_field() ?><input type="hidden" name="a" value="mon_settings"><input type="hidden" name="p" value="mon">
+      <label class="check wide"><input type="checkbox" name="links" <?= $mc['settings']['links'] ? 'checked' : '' ?>> Overvåk lenker med IP-adresse automatisk <?= help('Som Monitor-fanen gjorde før: lenker med IP i adressen sjekkes på tjenesten (https://, ssh:// …) eller med ping. Enkeltlenker kan slås av i listen under.') ?></label>
+      <label class="check wide"><input type="checkbox" name="notify" <?= $mc['settings']['notify'] ? 'checked' : '' ?>> Varsle når noe går ned eller kommer opp igjen <?= help('Bruker webhooken under Sikkerhet → Innstillinger → Varsling (Teams/Slack). Varselet sendes med en gang, ikke samlet i timen.') ?></label>
+      <label>Nede etter<select name="fails"><?php for ($i = 1; $i <= 5; $i++): ?><option value="<?= $i ?>" <?= (int)$mc['settings']['fails'] === $i ? 'selected' : '' ?>><?= $i ?> feilet sjekk<?= $i > 1 ? 'er' : '' ?> på rad</option><?php endfor; ?></select></label>
+      <label>Tidsavbrudd<select name="timeout"><?php foreach ([2, 3, 5, 10, 15] as $i): ?><option value="<?= $i ?>" <?= (int)$mc['settings']['timeout'] === $i ? 'selected' : '' ?>><?= $i ?> s</option><?php endforeach; ?></select></label>
+      <div class="wide form-actions"><button class="btn primary">Lagre</button></div>
+    </form>
+  </div>
+</div>
+<div class="sec-col">
+  <div class="card" id="ny">
+    <h2><?= $edit ? 'Endre ' . h($edit['name'] ?: mon_target($edit)) : 'Ny sjekk' ?></h2>
+    <form method="post" class="grid"><?= csrf_field() ?><input type="hidden" name="a" value="<?= $edit ? 'mon_save' : 'mon_add' ?>"><input type="hidden" name="p" value="mon"><?= $edit ? '<input type="hidden" name="id" value="' . h($edit['id']) . '">' : '' ?>
+      <label>Navn<input name="name" maxlength="80" value="<?= h($edit['name'] ?? '') ?>" placeholder="F.eks. NAS webgrensesnitt"></label>
+      <label>Vert eller IP<input name="host" required class="mono" value="<?= h($edit['host'] ?? '') ?>" placeholder="192.168.10.20"></label>
+      <label>Type<select name="type"><?php foreach (MON_TYPES as $k => $v): ?><option value="<?= $k ?>" <?= ($edit['type'] ?? 'tcp') === $k ? 'selected' : '' ?>><?= $v ?></option><?php endforeach; ?></select></label>
+      <label>Port<input name="port" type="number" min="1" max="65535" value="<?= h((string)($edit['port'] ?? '')) ?>" placeholder="443"></label>
+      <label>Sti (HTTP)<input name="path" class="mono" value="<?= h($edit['path'] ?? '/') ?>"></label>
+      <label>Oppe når<select name="expect"><option value="any">Webserveren svarer (alle koder)</option><option value="ok" <?= ($edit['expect'] ?? '') === 'ok' ? 'selected' : '' ?>>Svar under 400 (ikke 4xx/5xx)</option></select></label>
+      <label>Intervall<select name="interval"><?php foreach (MON_INTERVALS as $k => $v): ?><option value="<?= $k ?>" <?= (int)($edit['interval'] ?? 60) === $k ? 'selected' : '' ?>><?= $v ?></option><?php endforeach; ?></select></label>
+      <div class="wide form-actions"><button class="btn primary"><?= $edit ? 'Lagre' : 'Legg til' ?></button><?php if ($edit): ?> <a class="btn ghost" href="?p=mon">Avbryt</a><?php endif; ?></div>
+    </form>
+  </div>
+</div>
+</div>
+
+<div class="card" id="pick">
+  <div class="card-head"><h2>Fra nettverksskannet <?= help('Tjenestene nettverksskannet fant, med forslag til sjekk: ping for verten, HTTP/HTTPS for webporter og TCP for resten. Huk av det du vil overvåke. Det som allerede overvåkes, er markert.') ?></h2>
+    <?php if ($scan): ?><span class="muted small">Skann <?= h(scan_fmt_time($scan['finished'] ?? null)) ?> · <?= count((array)$scan['hosts']) ?> verter</span><?php endif; ?></div>
+  <?php if (!$scan): ?><p class="muted small">Ingen resultater fra nettverksskannet ennå<?= scan_enabled() ? '' : ' (skanneren er ikke installert: sudo ./install.sh --scanner)' ?>.</p>
+  <?php else: ?>
+  <form method="get" class="sec-filter mon-pick-filter"><input type="hidden" name="p" value="mon">
+    <input name="pick" value="<?= h($pickHost) ?>" placeholder="Filtrer på IP eller navn …"><button class="btn small">Filtrer</button><?php if ($pickHost !== ''): ?><a class="btn small ghost" href="?p=mon#pick">Vis alle</a><?php endif; ?></form>
+  <form method="post"><?= csrf_field() ?><input type="hidden" name="a" value="mon_pick"><input type="hidden" name="p" value="mon">
+  <table class="list admin mon-pick">
+    <thead><tr><th>Enhet</th><th>Tjenester</th></tr></thead>
+    <tbody>
+    <?php foreach ((array)$scan['hosts'] as $ip => $hh):
+      $nm = device_name((string)$ip) ?: (string)$hh['name'];
+      if ($pickHost !== '' && !str_contains(strtolower($ip . ' ' . $nm), strtolower($pickHost))) continue; ?>
+      <tr><td class="nowrap"><strong><?= h($nm ?: (string)$ip) ?></strong><div class="mono small muted"><?= h((string)$ip) ?></div></td>
+        <td><div class="pick-svcs"><?php foreach (mon_suggest((string)$ip, (array)$hh['ports']) as $sg): $k = $sg['type'] . '|' . $sg['host'] . '|' . $sg['port']; $on = isset($have[$k]); ?>
+          <label class="pick<?= $on ? ' on' : '' ?>" title="<?= h($sg['svc'] ?? '') ?>"><input type="checkbox" name="pick[]" value="<?= h($k) ?>" <?= $on ? 'checked disabled' : '' ?>> <?= h($sg['label']) ?><?php if (!empty($sg['svc'])): ?> <i><?= h(str_cut($sg['svc'], 28)) ?></i><?php endif; ?><?= $on ? ' ✓' : '' ?></label>
+        <?php endforeach; ?></div></td></tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+  <div class="form-actions pick-actions"><label class="small">Intervall <select name="interval"><?php foreach (MON_INTERVALS as $k => $v): ?><option value="<?= $k ?>" <?= $k === 60 ? 'selected' : '' ?>><?= $v ?></option><?php endforeach; ?></select></label>
+    <button class="btn primary">Overvåk valgte</button></div>
+  </form>
+  <?php endif; ?>
+</div>
+
+<div class="card">
+  <h2>Sjekker <span class="muted">– <?= count($mons) ?></span></h2>
+  <?php if (!$mons): ?><p class="muted small">Ingen sjekker ennå. Legg til fra nettverksskannet eller for hånd.</p><?php else: ?>
+  <table class="list admin">
+    <thead><tr><th>Status</th><th>Navn</th><th>Mål</th><th>Kilde</th><th>Intervall</th><th></th></tr></thead>
+    <tbody>
+    <?php foreach ($mons as $id => $m): $s = $mst[$id] ?? []; $st = empty($m['enabled']) ? 'off' : (string)($s['st'] ?? 'unknown'); ?>
+      <tr class="<?= empty($m['enabled']) ? 'off' : '' ?>"><td><span class="badge <?= ['up' => 'up', 'down' => 'down', 'warn' => 'warn'][$st] ?? '' ?>" title="<?= h((string)($s['err'] ?? '')) ?>"><?= h(MON_STATE_NO[$st] ?? $st) ?></span></td>
+        <td><?= h($m['name'] !== '' ? $m['name'] : mon_group($m)) ?></td>
+        <td class="mono small"><?= h(mon_target($m)) ?></td>
+        <td class="small"><?= ['link' => 'Lenke', 'scan' => 'Skann', 'manual' => 'Manuell'][$m['src']] ?? h($m['src']) ?></td>
+        <td class="small"><?= h(MON_INTERVALS[(int)$m['interval']] ?? '') ?></td>
+        <td class="r nowrap">
+          <?php if ($m['src'] !== 'link'): ?><a class="btn small ghost" href="?p=mon&amp;edit=<?= h((string)$id) ?>#ny">Endre</a><?php endif; ?>
+          <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="mon_toggle"><input type="hidden" name="p" value="mon"><input type="hidden" name="id" value="<?= h((string)$id) ?>"><button class="btn small ghost"><?= empty($m['enabled']) ? 'Slå på' : 'Slå av' ?></button></form>
+          <?php if ($m['src'] !== 'link'): ?><form method="post" class="inline" data-confirm="Slette sjekken og historikken?"><?= csrf_field() ?><input type="hidden" name="a" value="mon_delete"><input type="hidden" name="p" value="mon"><input type="hidden" name="id" value="<?= h((string)$id) ?>"><button class="btn small ghost danger-t">Slett</button></form><?php endif; ?>
+        </td></tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+  <?php endif; ?>
+</div>
+
 <?php elseif ($p === 'log'):
     $lf = log_filter_from($_GET);
     $days = in_array((int)($_GET['days'] ?? 1), [1, 7, 30], true) ? (int)($_GET['days'] ?? 1) : 1;

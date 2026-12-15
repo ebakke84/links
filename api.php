@@ -134,6 +134,26 @@ if ($api === 'layout') {
 // ---------------------------------------------------------------------
 //  FortiGate (SNMPv3) – live status til forsiden
 // ---------------------------------------------------------------------
+// ---------------------------------------------------------------------
+//  Overvåking (Monitor-fanen): status fra serveren (bin/mon-check.php) og historikk
+// ---------------------------------------------------------------------
+if ($api === 'mon' || $api === 'mon_hist') {
+    require_once __DIR__ . '/vuln.php';
+    require_once __DIR__ . '/monitor.php';
+    if (is_file(__DIR__ . '/sec_core.php')) require_once __DIR__ . '/sec_core.php';
+    if ($api === 'mon') {
+        $st = mon_state();
+        $last = max([0, ...array_map(fn($s) => (int)($s['last'] ?? 0), $st)]);
+        out(['checks' => mon_public(), 'last_run' => $last, 'now' => time(), 'running' => $last > time() - 600]);
+    }
+    $id = (string)($_GET['id'] ?? '');
+    $mons = mon_all();
+    if (!isset($mons[$id])) fail(404, 'Ukjent sjekk');
+    $range = in_array($_GET['range'] ?? '', ['1h', '6h', '24h', '7d'], true) ? $_GET['range'] : '24h';
+    $pub = array_values(array_filter(mon_public(), fn($x) => $x['id'] === $id))[0] ?? null;
+    out(['check' => $pub, 'hist' => mon_history($id, $range), 'events' => mon_events($id, 30), 'range' => $range]);
+}
+
 if ($api === 'fgt_detail') {
     require __DIR__ . '/fortigate.php';
     $id = (string)($_GET['id'] ?? '');

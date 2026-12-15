@@ -146,7 +146,7 @@ if (count($runs) >= 2):
           <?php if (!empty($as['agent_id'])): $agd = $as['data']['agent'] ?? []; ?><div class="muted small"><a href="?t=agents&amp;id=<?= h($as['agent_id']) ?>">Agent</a>: <?= (int)($agd['updates_security'] ?? 0) ?> sikkerhetsoppd.<?= !empty($agd['reboot']) ? ' · omstart' : '' ?></div>
           <?php elseif (array_intersect(array_column($hh['ports'], 'port'), [22, 3389, 445, 5985])): ?><div class="muted small">ingen agent</div><?php endif; ?>
           <?php endif; ?></td>
-        <td class="small muted"><?= h($hh['target']) ?></td>
+        <td class="small muted"><?= h($hh['target']) ?><div><a class="small" href="admin.php?p=mon&amp;pick=<?= h(rawurlencode((string)$ip)) ?>#pick" title="Overvåk tjenestene på denne enheten">Overvåk →</a></div></td>
         <td class="ports"><?php foreach ($hh['ports'] as $pp): ?><span class="port" title="<?= h(trim($pp['service'] . ' ' . $pp['version'])) ?>"><b><?= (int)$pp['port'] ?></b> <?= h($pp['service']) ?><?= $pp['version'] !== '' ? ' <i>' . h($pp['version']) . '</i>' : '' ?></span><?php endforeach; ?><?= !$hh['ports'] ? '<span class="muted small">–</span>' : '' ?></td></tr>
     <?php endforeach; ?>
     </tbody>

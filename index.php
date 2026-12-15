@@ -132,11 +132,28 @@ page_head(t('nav.links'), $nav, $right);
 
 <!-- ============ Monitor ============ -->
 <section id="v-monitor" hidden>
-  <div class="card"><table class="list" id="mon">
-    <thead><tr><th><?= h(t('mon.status')) ?></th><th><?= h(t('mon.latency')) ?></th><th><?= h(t('mon.client')) ?></th><th><?= h(t('mon.ip')) ?></th><th><?= h(t('mon.name')) ?></th><th><?= h(t('mon.link')) ?></th></tr></thead>
-    <tbody></tbody>
+  <div class="card mon-head">
+    <div class="mon-sum" id="mon-sum">…</div>
+    <div class="seg" id="mon-filter"><button type="button" data-f="all" class="on">Alle</button><button type="button" data-f="bad">Nede/advarsel</button><button type="button" data-f="up">Oppe</button></div>
+    <input id="mon-q" type="search" placeholder="Filtrer …" autocomplete="off">
+    <a class="btn small" href="admin.php?p=mon" title="Legg til tjenester fra nettverksskannet, egne sjekker og varsling"><?= icon('admin') ?> Administrer</a>
+  </div>
+  <p class="flash warn small" id="mon-stale" hidden>Overvåkingen har ikke kjørt de siste 10 minuttene. Sjekk at <code>linkportal-mon.timer</code> kjører (<code>sudo ./install.sh</code> setter den opp).</p>
+  <div class="card"><table class="list mon-tbl" id="mon">
+    <thead><tr><th><?= h(t('mon.status')) ?></th><th><?= h(t('mon.name')) ?></th><th><?= h(t('mon.target')) ?></th><th><?= h(t('mon.latency')) ?></th><th class="r"><?= h(t('mon.up24')) ?></th><th class="r"><?= h(t('mon.up7')) ?></th><th><?= h(t('mon.since')) ?></th></tr></thead>
+    <tbody><tr><td colspan="7" class="empty">…</td></tr></tbody>
   </table></div>
 </section>
+<dialog id="mon-dlg" class="fw-dlg" aria-label="Overvåking">
+  <div class="fd-head">
+    <div class="fd-title"><span class="dot" id="md-dot"></span><div><h2 id="md-name">…</h2><span class="muted small" id="md-sub"></span></div></div>
+    <div class="seg fd-range" id="md-range">
+      <button type="button" data-r="1h">1 t</button><button type="button" data-r="6h">6 t</button><button type="button" data-r="24h" class="on">24 t</button><button type="button" data-r="7d">7 d</button>
+    </div>
+    <button type="button" class="ghost fd-close" id="md-close" aria-label="Lukk"><?= icon('x') ?></button>
+  </div>
+  <div class="fd-body" id="md-body"></div>
+</dialog>
 
 <!-- ============ Kalkulatorer ============ -->
 <section id="v-calc" hidden>

@@ -2,6 +2,15 @@
 
 Endringer i grove trekk, nyeste først. Oppdateres for hver versjon.
 
+## 1.9.0 – 2026-12-15
+
+- **Monitor er nå ekte overvåking fra serveren**: sjekkene kjøres hvert minutt av `linkportal-mon.timer`, også når ingen har siden åpen. De lagres i 14 dager.
+- **Velg tjenester fra nettverksskannet** (Admin → Overvåking): portalen foreslår ping for verten, HTTP/HTTPS for webporter og TCP for resten. Huk av og trykk «Overvåk valgte». «Overvåk →» i nettverksskannet og på enheter går rett dit.
+- Typer: ping, TCP-port, HTTP og HTTPS. For HTTPS sjekkes også når sertifikatet utløper (advarsel 14 dager før). Intervall 30 s–5 min, og egne sjekker kan legges til for hånd.
+- Monitor-fanen grupperer per enhet, med status, svartid, sparkline, oppetid 24 t og 7 d, og hvor lenge statusen har vart. Klikk en rad for graf over svartid og tilgjengelighet (1 t–7 d) og hendelser.
+- Lenker med IP overvåkes automatisk som før, og kan slås av hver for seg.
+- Varsel med en gang når noe går ned eller kommer opp igjen, til samme webhook som Sikkerhet. Endringene havner også i systemloggen (kilde «Overvåking»).
+
 ## 1.8.0 – 2026-12-15
 
 - **Selvsignert sertifikat**: `install.sh --tls selfsigned` lager en egen CA for portalen (navnebegrenset til portalens navn og IP-er) og et serversertifikat som fornyes automatisk. Ekstra navn og IP-er med `--tls-san`.

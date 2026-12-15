@@ -937,26 +937,76 @@ function portal(CFG) {
     ctx.beginPath(); ctx.arc(lx, ly, 2.3 * dpr, 0, Math.PI * 2); ctx.fillStyle = col; ctx.fill();
   }
 
-  function renderMonitor() {
-    if (!loaded) return;
-    // Monitor viser alltid alle lenker med IP – søkefeltet hører til Lenker-fanen og er skjult her
-    const rows = links
-      .map((l) => ({ ...l, ip: (String(l.url ?? '').match(ipRe) || [])[0] }))
-      .filter((l) => l.ip && parseIp(l.ip) !== null)
-      .sort((a, b) => parseIp(a.ip) - parseIp(b.ip));
-    monQueue = rows.map((l) => ({ id: String(l.id), url: l.url }));
-    const tb = $('mon').tBodies[0];
-    tb.innerHTML = rows.length ? rows.map((l) => {
-      const id = esc(l.id), tgt = isHttp(l.url) ? ' target="_blank" rel="noopener noreferrer"' : '';
-      return `<tr><td><span class="badge" id="st-${id}">…</span></td>
-        <td class="nowrap"><canvas class="spark" id="sp-${id}"></canvas> <span class="small muted mono" id="lat-${id}"></span></td>
-        <td>${esc(l.client || '–')}</td><td class="mono">${esc(l.ip)}</td><td>${esc(l.title)}</td>
-        <td class="mono small"><a href="${esc(safeHref(l.url))}"${tgt}>${esc(l.url)}</a></td></tr>`;
-    }).join('') : `<tr><td colspan="6" class="empty">${esc(L('mon.empty'))}</td></tr>`;
-    monQueue.forEach((t) => paintMonRow(t.id));
-    if (monQueue.length) startMonitor();
+  // -------------------------------------------------------------
+  //  Monitor: overvåking kjørt av serveren (bin/mon-check.php) – lenker, tjenester fra skann og egne sjekker
+  // -------------------------------------------------------------
+  let monData = [], monTimer = null, monFilter = 'all', monQ = '', monBusy = false;
+  const MON_NO = { up: 'OPPE', down: 'NEDE', warn: 'ADVARSEL', unknown: 'VENTER', off: 'AV' };
+  const MON_CLS = { up: 'up', down: 'down', warn: 'warn' };
+  const fmtUp = (v) => (v == null ? '–' : (v >= 99.995 ? '100' : v.toFixed(v >= 99 ? 2 : 1).replace('.', ',')) + ' %');
+  const fmtAgo = (ts) => {
+    if (!ts) return '–';
+    const d = Math.max(0, Date.now() / 1000 - ts);
+    return d < 90 ? Math.round(d) + ' s' : d < 5400 ? Math.round(d / 60) + ' min' : d < 172800 ? Math.round(d / 3600) + ' t' : Math.round(d / 86400) + ' d';
+  };
+  async function loadMonitor() {
+    if (monBusy) return;
+    monBusy = true;
+    try {
+      const d = await api({ a: 'mon' });
+      monData = d.checks || [];
+      $('mon-stale').hidden = !!d.running || !monData.length;
+      paintMonitor();
+    } catch (e) { $('mon-sum').textContent = 'Kunne ikke hente status: ' + e.message; }
+    finally { monBusy = false; }
   }
-  window.addEventListener('themechange', () => monQueue.forEach((t) => paintMonRow(t.id)));
+  function paintMonitor() {
+    const c = { up: 0, down: 0, warn: 0, other: 0 };
+    monData.forEach((m) => { c[m.st in c ? m.st : 'other']++; });
+    $('mon-sum').innerHTML = `<span class="ms-k up"><b>${c.up}</b> oppe</span><span class="ms-k down"><b>${c.down}</b> nede</span><span class="ms-k warn"><b>${c.warn}</b> advarsel</span>`
+      + (c.other ? `<span class="ms-k"><b>${c.other}</b> venter/av</span>` : '');
+    const q = monQ.toLowerCase();
+    const rows = monData.filter((m) => (monFilter === 'all' || (monFilter === 'bad' ? m.st === 'down' || m.st === 'warn' : m.st === monFilter))
+      && (!q || `${m.name} ${m.target} ${m.group} ${m.host}`.toLowerCase().includes(q)));
+    const tb = $('mon').tBodies[0];
+    if (!rows.length) {
+      tb.innerHTML = `<tr><td colspan="7" class="empty">${monData.length ? 'Ingen sjekker med dette filteret.' : esc(L('mon.empty'))}</td></tr>`;
+      return;
+    }
+    let html = '', grp = null;
+    rows.forEach((m) => {
+      if (m.group + '|' + m.host !== grp) {
+        grp = m.group + '|' + m.host;
+        const g = rows.filter((x) => x.group + '|' + x.host === grp);
+        const bad = g.filter((x) => x.st === 'down').length;
+        html += `<tr class="mon-grp"><td colspan="7"><span class="dot ${bad ? 'down' : g.some((x) => x.st === 'warn') ? 'warn' : g.every((x) => x.st === 'up') ? 'up' : ''}"></span><b>${esc(m.group)}</b>${m.group !== m.host ? ` <span class="mono muted small">${esc(m.host)}</span>` : ''}<span class="muted small"> · ${g.length} sjekk${g.length > 1 ? 'er' : ''}${bad ? ` · <span class="bad">${bad} nede</span>` : ''}</span></td></tr>`;
+      }
+      const cert = m.cert_end ? Math.floor((m.cert_end - Date.now() / 1000) / 86400) : null;
+      html += `<tr class="mon-row" data-mon="${esc(m.id)}" tabindex="0">
+        <td><span class="badge ${MON_CLS[m.st] || ''}" title="${esc(m.err || '')}">${MON_NO[m.st] || esc(m.st)}</span></td>
+        <td><span class="mon-name">${esc(m.name)}</span> <span class="tag mon-type">${esc(m.type.toUpperCase())}</span>${cert !== null && cert < 30 ? ` <span class="tag ${cert < 14 ? 'gone' : 'warn'}" title="Sertifikatet utløper">${cert < 0 ? 'sert. utløpt' : 'sert. ' + cert + ' d'}</span>` : ''}${m.st === 'down' && m.err ? `<div class="small bad">${esc(m.err)}</div>` : ''}</td>
+        <td class="mono small">${m.url ? `<a href="${esc(safeHref(m.url))}" target="_blank" rel="noopener noreferrer">${esc(m.target)}</a>` : esc(m.target)}</td>
+        <td class="nowrap"><canvas class="spark" id="msp-${esc(m.id)}"></canvas> <span class="small muted mono">${m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</span></td>
+        <td class="r small mono">${fmtUp(m.up24)}</td><td class="r small mono">${fmtUp(m.up7)}</td>
+        <td class="small muted nowrap" title="${m.since ? esc(new Date(m.since * 1000).toLocaleString('nb-NO')) : ''}">${m.st === 'off' ? '' : fmtAgo(m.since)}</td></tr>`;
+    });
+    tb.innerHTML = html;
+    rows.forEach((m) => drawSpark($('msp-' + m.id), (m.hist || []).map((v) => (v == null ? 0 : v || 0.1)), MON_CLS[m.st] === 'down' ? 'down' : m.st === 'warn' ? 'warn' : 'up'));
+  }
+  function renderMonitor() {
+    monQueue = [];
+    loadMonitor();
+    clearInterval(monTimer);
+    monTimer = setInterval(() => { if (view === 'monitor' && !document.hidden) loadMonitor(); else if (view !== 'monitor') clearInterval(monTimer); }, 20000);
+  }
+  $('mon-filter')?.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-f]'); if (!b) return;
+    monFilter = b.dataset.f;
+    $('mon-filter').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+    paintMonitor();
+  });
+  $('mon-q')?.addEventListener('input', (e) => { monQ = e.target.value.trim(); paintMonitor(); });
+  window.addEventListener('themechange', () => { if (view === 'monitor') paintMonitor(); });
 
   function render() {
     if (view === 'links') renderLinks();
@@ -1770,7 +1820,7 @@ function portal(CFG) {
       return segs.filter((s) => s.length > 1).map((s) => `M${x(s[0]).toFixed(1)},${y(0)}` + s.map((i) => `L${x(i).toFixed(1)},${y(v[i]).toFixed(1)}`).join('') + `L${x(s[s.length - 1]).toFixed(1)},${y(0)}Z`).join(''); };
     let grid = '';
     for (let k = 0; k <= 4; k++) { const v = (max * k) / 4, yy = y(v); grid += `<line class="ch-grid" x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/><text class="ch-y" x="${L - 6}" y="${yy + 3}">${esc(fmtNum(v, unit))}</text>`; }
-    for (let k = 0; k < 5 && n > 1; k++) { const i = Math.round((k / 4) * (n - 1)); grid += `<text class="ch-x" x="${x(i)}" y="${H - 5}" text-anchor="${k === 0 ? 'start' : k === 4 ? 'end' : 'middle'}">${esc(fmtTime(t[i], fdRange))}</text>`; }
+    for (let k = 0; k < 5 && n > 1; k++) { const i = Math.round((k / 4) * (n - 1)); grid += `<text class="ch-x" x="${x(i)}" y="${H - 5}" text-anchor="${k === 0 ? 'start' : k === 4 ? 'end' : 'middle'}">${esc(fmtTime(t[i], opts.range || fdRange))}</text>`; }
     // Perioder uten svar (ok = 0) skraveres
     let gaps = '';
     if (opts.ok) opts.ok.forEach((o, i) => { if (o === 0) gaps += `<rect class="ch-down" x="${x(i) - (W - L - R) / Math.max(1, n - 1) / 2}" y="${T}" width="${Math.max(1, (W - L - R) / Math.max(1, n - 1))}" height="${H - T - B}"/>`; });
@@ -1781,9 +1831,10 @@ function portal(CFG) {
       <div class="ch-wrap" data-chart="${data}"><svg viewBox="0 0 ${W} ${H}" class="ch-svg">${gaps}${grid}${lines}<line class="ch-cursor" x1="0" x2="0" y1="${T}" y2="${H - B}" visibility="hidden"/></svg><div class="ch-tip" hidden></div></div></div>`;
   }
   // Hover: finn nærmeste punkt og vis verdiene
-  fwDlg?.addEventListener('mousemove', (e) => {
+  fwDlg?.addEventListener('mousemove', chartHover);
+  function chartHover(e) {
     const w = e.target.closest('.ch-wrap');
-    fwDlg.querySelectorAll('.ch-wrap').forEach((o) => { if (o !== w) { o.querySelector('.ch-tip').hidden = true; o.querySelector('.ch-cursor').setAttribute('visibility', 'hidden'); } });
+    e.currentTarget.querySelectorAll('.ch-wrap').forEach((o) => { if (o !== w) { o.querySelector('.ch-tip').hidden = true; o.querySelector('.ch-cursor').setAttribute('visibility', 'hidden'); } });
     if (!w) return;
     const d = JSON.parse(w.dataset.chart), r = w.getBoundingClientRect();
     const sx = ((e.clientX - r.left) / r.width) * d.W;
@@ -1796,7 +1847,7 @@ function portal(CFG) {
     tip.hidden = false;
     const px = (cx / d.W) * r.width;
     tip.style.left = Math.min(r.width - tip.offsetWidth - 4, Math.max(4, px + 12)) + 'px';
-  });
+  }
   fwDlg?.addEventListener('mouseleave', () => fwDlg.querySelectorAll('.ch-tip').forEach((t) => { t.hidden = true; }));
 
   async function loadFwDetail() {
@@ -1961,6 +2012,59 @@ function portal(CFG) {
       const b = e.target.closest('button[data-if]'); if (!b) return;
       fdIf = b.dataset.if; loadFwDetail();
     });
+  }
+
+  // -------------------------------------------------------------
+  //  Monitor: detaljvindu med svartid og oppetid over tid
+  // -------------------------------------------------------------
+  const monDlg = $('mon-dlg');
+  let mdId = null, mdRange = '24h';
+  async function loadMonDetail() {
+    if (!mdId) return;
+    try {
+      const d = await api({ a: 'mon_hist', id: mdId, range: mdRange });
+      const m = d.check || {}, h = d.hist || { t: [], ms: [], ok: [] };
+      $('md-name').textContent = m.name || '';
+      $('md-sub').textContent = `${m.target || ''} · ${m.type ? m.type.toUpperCase() : ''} · hvert ${m.interval >= 60 ? m.interval / 60 + ' min' : m.interval + ' s'}`;
+      $('md-dot').className = 'dot ' + (MON_CLS[m.st] || '');
+      const w = Math.max(320, ($('md-body').clientWidth || 760) - 40);
+      const okBin = h.ok.map((v) => (v == null ? null : v < 0.5 ? 0 : 1));
+      const avail = h.ok.map((v) => (v == null ? null : Math.round(v * 1000) / 10));
+      const ev = (d.events || []).map((e) => `<li><span class="muted small nowrap">${esc(new Date(e.t * 1000).toLocaleString('nb-NO', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))}</span> <span class="badge ${MON_CLS[e.st] || ''}">${MON_NO[e.st] || esc(e.st)}</span> <span class="small">${esc(e.msg)}</span></li>`).join('');
+      const cert = m.cert_end ? new Date(m.cert_end * 1000).toLocaleDateString('nb-NO') : null;
+      $('md-body').innerHTML = `<div class="md-kpis">
+          <div><span>Status</span><b class="${MON_CLS[m.st] || ''}">${MON_NO[m.st] || '–'}</b><small>${m.since ? 'siden ' + esc(new Date(m.since * 1000).toLocaleString('nb-NO', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })) : ''}</small></div>
+          <div><span>Svartid nå</span><b>${m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</b><small>${esc(m.err || '')}</small></div>
+          <div><span>Oppetid 24 t</span><b>${fmtUp(m.up24)}</b></div><div><span>Oppetid 7 d</span><b>${fmtUp(m.up7)}</b></div>
+          ${cert ? `<div><span>Sertifikat</span><b>${esc(cert)}</b><small>utløper</small></div>` : ''}
+        </div>
+        ${h.t.length > 1 ? lineChart('Svartid', h.t, [{ name: 'Svartid', cls: 'c-in', v: h.ms }], 'ms', { area: true, ok: okBin, w, range: mdRange })
+                         + lineChart('Tilgjengelighet', h.t, [{ name: 'Oppe', cls: 'c-cpu', v: avail }], '%', { max: 100, ok: okBin, w, h: 120, range: mdRange })
+                         : '<p class="muted small">Ikke nok målinger i perioden ennå.</p>'}
+        <h3>Hendelser</h3>${ev ? `<ul class="md-events">${ev}</ul>` : '<p class="muted small">Ingen endringer registrert.</p>'}`;
+    } catch (e) { $('md-body').innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
+  }
+  if (monDlg) {
+    $('mon').addEventListener('click', (e) => {
+      const tr = e.target.closest('tr[data-mon]');
+      if (!tr || e.target.closest('a')) return;
+      mdId = tr.dataset.mon;
+      $('md-body').innerHTML = '<div class="fw-skel"></div>';
+      if (!monDlg.open) monDlg.showModal();
+      loadMonDetail();
+    });
+    $('mon').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('tr[data-mon]')) e.target.click(); });
+    $('md-close').addEventListener('click', () => monDlg.close());
+    monDlg.addEventListener('click', (e) => { if (e.target === monDlg) monDlg.close(); });
+    monDlg.addEventListener('close', () => { mdId = null; });
+    $('md-range').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-r]'); if (!b) return;
+      mdRange = b.dataset.r;
+      $('md-range').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+      loadMonDetail();
+    });
+    monDlg.addEventListener('mousemove', chartHover);
+    monDlg.addEventListener('mouseleave', () => monDlg.querySelectorAll('.ch-tip').forEach((t) => { t.hidden = true; }));
   }
 
   // -------------------------------------------------------------
