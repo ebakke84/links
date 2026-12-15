@@ -45,6 +45,8 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 
 ## Funksjoner
 
+Forsiden (Links, Monitor, Tools) er **bare på engelsk**. Admin og Sikkerhet er foreløpig på norsk.
+
 | Fane | Innhold |
 |---|---|
 | **Lenker** (forsiden) | Widgets i et rutenett: ett kort per FortiGate (CPU, minne, sesjoner, HA og synk, IPsec-tunneler, oppetid, trafikkgraf og trafikk per WAN-grensesnitt, oppdateres hvert 10. sekund), **Tjenester** (oppe / tjeneste nede / helt nede / svartid – klikk for filter), **Sårbarheter** (funn per alvorlighetsgrad, siste og neste skanning) og én widget per kunde/site med lenkene. Se [Tilpasse forsiden](#tilpasse-forsiden). Lenker gruppert per kunde/site, med søk og kategori. Grønn/rød statusprikk per lenke (hvert 30. sekund, kan slås av med puls-knappen). Lenker med tjeneste (`https://`, `ssh://`, `rdp://`, egen port) sjekkes på tjenesteporten, mens rene IP-adresser pinges. |
@@ -75,7 +77,7 @@ Hengelåsen øverst bestemmer om lenkene kan endres. Er den låst, vises verken 
 
 `admin.php` krever appens eget admin-passord, som settes under installasjonen.
 
-- **Tekster:** alle menyer, knapper og overskrifter kan få egen tekst. Tomt felt gir standardteksten.
+- **Tekster:** alle menyer, knapper og overskrifter på forsiden kan få egen tekst. Tomt felt gir standardteksten (engelsk). Har du lagret egne norske tekster fra før, vises de fortsatt – tøm feltene for å få engelsk.
 - **Innstillinger:** sidetittel og undertittel, intervall for statussjekk, om siden er låst og om live status er på når den åpnes, og bytte av admin-passord.
 - **FortiGate:** legg til brannmurer med SNMPv3-bruker (authPriv: SHA256/SHA512 + AES), test tilkoblingen og velg hvilke grensesnitt som vises. Siden viser også FortiOS-kommandoene som trengs. Passordene lagres bare på serveren (`fortigate.json`, 600) og sendes aldri til nettleseren.
 - **Overvåking:** hva som overvåkes i Monitor-fanen – alle lenker (kan slås av), tjenester fra nettverksskannet og egne sjekker – og når noe regnes som nede og skal varsles. Se [Overvåking](#overvåking-monitor).
@@ -713,6 +715,10 @@ sudo ./install.sh
 ```
 
 Data i `/var/lib/linkportal` (lenker, innstillinger, oppsett, historikk) røres ikke av `git checkout` eller `install.sh`. Det er bare koden i `/var/www/linkportal` som byttes ut. Ny data som en nyere versjon har laget (f.eks. `agents.json` eller `fgt-hist/`), blir bare liggende ubrukt i en eldre versjon.
+
+### Oppgradere til 1.13 (engelsk forside)
+
+Ingen ekstra steg: `git pull && sudo ./install.sh`. Forsiden blir engelsk. Egne tekster du har lagret under Admin → Tekster vinner fortsatt over standardteksten, så tøm dem hvis noe står igjen på norsk. Hendelser som allerede er lagret (FortiGate- og overvåkingshistorikk) beholder teksten de ble lagret med; nye hendelser skrives på engelsk.
 
 ### Oppgradere til 1.10 (agenter etter omstart)
 

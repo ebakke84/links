@@ -11,12 +11,12 @@ $nav = '<nav class="seg" id="nav">';
 foreach ($views as $v => $k) $nav .= '<button type="button" data-view="' . $v . '"' . ($v === 'links' ? ' class="on"' : '') . '>' . h(t($k)) . '</button>';
 $nav .= '</nav>';
 
-$right = '<button type="button" id="cmd-open" class="cmd-btn" title="Hurtigsøk (Ctrl+K / ⌘K)">' . icon('search') . '<kbd>⌘K</kbd></button>'
+$right = '<button type="button" id="cmd-open" class="cmd-btn" title="Quick search (Ctrl+K / ⌘K)">' . icon('search') . '<kbd>⌘K</kbd></button>'
        . '<button type="button" id="lock" class="icon" title="' . h(t('top.locked')) . '">'
        . '<span class="when-locked">' . icon('lock') . '</span><span class="when-unlocked">' . icon('unlock') . '</span></button>'
        . '<button type="button" id="live" class="icon" title="' . h(t('top.status')) . '">' . icon('pulse') . '</button>'
-       . (sec_sources() ? '<a class="btn icon" href="security.php" title="Sikkerhet">' . icon('shield') . '</a>' : '')
-       . '<a class="btn icon" href="' . (news_unseen() ? 'admin.php?p=news' : 'admin.php') . '" title="' . h(t('top.admin')) . (news_unseen() ? ' – nytt i versjon ' . h(news_latest()) : '') . '">' . icon('admin') . (news_unseen() ? '<span class="nb-dot"></span>' : '') . '</a>';
+       . (sec_sources() ? '<a class="btn icon" href="security.php" title="Security">' . icon('shield') . '</a>' : '')
+       . '<a class="btn icon" href="' . (news_unseen() ? 'admin.php?p=news' : 'admin.php') . '" title="' . h(t('top.admin')) . (news_unseen() ? ' – new in version ' . h(news_latest()) : '') . '">' . icon('admin') . (news_unseen() ? '<span class="nb-dot"></span>' : '') . '</a>';
 
 // Til JavaScript: tekster og innstillinger (data, ikke kjørbart skript – tillatt av CSP)
 $jsCfg = [
@@ -37,6 +37,7 @@ if ($vuln) {
 }
 $jsCfg['dashboard'] = setting('dashboard');
 
+$GLOBALS['LP_LANG'] = 'en';   // forsiden er kun på engelsk
 page_head(t('nav.links'), $nav, $right);
 ?>
 <script type="application/json" id="cfg"><?= json_encode($jsCfg, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?></script>
@@ -84,7 +85,7 @@ page_head(t('nav.links'), $nav, $right);
         </button>
         <div class="kpi kpi-lat">
           <span class="kpi-head"><span><?= h(t('kpi.lat')) ?></span></span>
-          <span class="kpi-val"><b id="kpi-lat">–</b><span class="kpi-sub">snitt</span></span>
+          <span class="kpi-val"><b id="kpi-lat">–</b><span class="kpi-sub">avg</span></span>
         </div>
       </div>
     </div>
@@ -98,7 +99,7 @@ page_head(t('nav.links'), $nav, $right);
     <div class="w w-vuln<?= $worst ? ' worst-' . $worst : '' ?>" data-w="vuln">
       <div class="w-head">
         <span class="w-title"><?= icon('shield') ?> <?= h(t('vuln.title')) ?></span>
-        <?php if ($sec): ?><span class="w-grade grade-<?= h($sec['score']['grade']) ?>" title="Sikkerhetsscore <?= (int)$sec['score']['score'] ?>/100"><?= h($sec['score']['grade']) ?></span><?php endif; ?>
+        <?php if ($sec): ?><span class="w-grade grade-<?= h($sec['score']['grade']) ?>" title="Security score <?= (int)$sec['score']['score'] ?>/100"><?= h($sec['score']['grade']) ?></span><?php endif; ?>
         <a class="w-go" href="security.php"><?= h(t('vuln.open')) ?> <?= icon('right') ?></a>
       </div>
       <?php if ($never): ?>
@@ -106,7 +107,7 @@ page_head(t('nav.links'), $nav, $right);
       <?php else: ?>
       <div class="vuln-tiles">
         <?php foreach (VULN_SEVERITIES as $sv): ?>
-        <a class="vt sev-<?= $sv ?><?= $vuln['counts'][$sv] ? '' : ' zero' ?>" href="<?= h($tileLink) ?>&amp;sev=<?= $sv ?>"><b><?= (int)$vuln['counts'][$sv] ?></b><span><?= h(VULN_SEV_NO[$sv]) ?></span></a>
+        <a class="vt sev-<?= $sv ?><?= $vuln['counts'][$sv] ? '' : ' zero' ?>" href="<?= h($tileLink) ?>&amp;sev=<?= $sv ?>"><b><?= (int)$vuln['counts'][$sv] ?></b><span><?= h(VULN_SEV_EN[$sv]) ?></span></a>
         <?php endforeach; ?>
       </div>
       <?php endif; ?>
@@ -114,16 +115,16 @@ page_head(t('nav.links'), $nav, $right);
         <?php if (!$worst && !$never): ?><span class="vf-ok"><?= icon('check') ?> <?= h(t('vuln.none')) ?></span><?php endif; ?>
         <?php if ($net): ?>
           <a class="vf-src" href="security.php?t=net">
-            <?php if ($net['running']): ?><span class="dot wn pulse"></span><?= h($net['phase'] ?: t('vuln.running')) ?>
-            <?php else: ?>Nett: <?= h(scan_fmt_time($net['finished'])) ?><?= $net['hosts'] !== null ? ' · ' . (int)$net['hosts'] . ' verter' : '' ?><?= $net['new'] ? ' · <b>+' . (int)$net['new'] . ' nye</b>' : '' ?><?php endif; ?>
+            <?php if ($net['running']): ?><span class="dot wn pulse"></span><?= h(t('vuln.running')) ?>
+            <?php else: ?>Network: <?= h(scan_fmt_time($net['finished'], true)) ?><?= $net['hosts'] !== null ? ' · ' . (int)$net['hosts'] . ' hosts' : '' ?><?= $net['new'] ? ' · <b>+' . (int)$net['new'] . ' new</b>' : '' ?><?php endif; ?>
           </a>
         <?php endif; ?>
         <?php if ($agt): ?>
-          <a class="vf-src" href="security.php?t=agents">Agenter: <?= (int)$agt['total'] ?><?= $agt['offline'] ? ' · <span class="bad">' . (int)$agt['offline'] . ' borte</span>' : '' ?><?= $agt['security_updates'] ? ' · ' . (int)$agt['security_updates'] . ' oppdateringer' : '' ?></a>
+          <a class="vf-src" href="security.php?t=agents">Agents: <?= (int)$agt['total'] ?><?= $agt['offline'] ? ' · <span class="bad">' . (int)$agt['offline'] . ' offline</span>' : '' ?><?= $agt['security_updates'] ? ' · ' . (int)$agt['security_updates'] . ' updates' : '' ?></a>
         <?php endif; ?>
-        <?php if ($sec && $sec['kev']): ?><a class="vf-src bad" href="security.php?t=funn&amp;kev=1"><b><?= (int)$sec['kev'] ?></b> aktivt utnyttet</a><?php endif; ?>
-        <?php if ($sec && $sec['overdue']): ?><a class="vf-src" href="security.php?t=funn&amp;overdue=1"><?= (int)$sec['overdue'] ?> over frist</a><?php endif; ?>
-        <?php if ($vuln['accepted']): ?><span class="muted"><?= (int)$vuln['accepted'] ?> godkjent</span><?php endif; ?>
+        <?php if ($sec && $sec['kev']): ?><a class="vf-src bad" href="security.php?t=funn&amp;kev=1"><b><?= (int)$sec['kev'] ?></b> actively exploited</a><?php endif; ?>
+        <?php if ($sec && $sec['overdue']): ?><a class="vf-src" href="security.php?t=funn&amp;overdue=1"><?= (int)$sec['overdue'] ?> overdue</a><?php endif; ?>
+        <?php if ($vuln['accepted']): ?><span class="muted"><?= (int)$vuln['accepted'] ?> accepted</span><?php endif; ?>
       </div>
     </div>
     <?php endif; ?>
@@ -134,23 +135,23 @@ page_head(t('nav.links'), $nav, $right);
 <section id="v-monitor" hidden>
   <div class="card mon-head">
     <div class="mon-sum" id="mon-sum">…</div>
-    <div class="seg" id="mon-filter"><button type="button" data-f="all" class="on">Alle</button><button type="button" data-f="bad">Nede/advarsel</button><button type="button" data-f="up">Oppe</button></div>
-    <input id="mon-q" type="search" placeholder="Filtrer …" autocomplete="off">
-    <a class="btn small" href="admin.php?p=mon" title="Legg til tjenester fra nettverksskannet, egne sjekker og varsling"><?= icon('admin') ?> Administrer</a>
+    <div class="seg" id="mon-filter"><button type="button" data-f="all" class="on">All</button><button type="button" data-f="bad">Down/warning</button><button type="button" data-f="up">Up</button></div>
+    <input id="mon-q" type="search" placeholder="Filter …" autocomplete="off">
+    <a class="btn small" href="admin.php?p=mon" title="Add services from the network scan, custom checks and notifications"><?= icon('admin') ?> Manage</a>
   </div>
-  <p class="flash warn small" id="mon-stale" hidden>Overvåkingen har ikke kjørt de siste 10 minuttene. Sjekk at <code>linkportal-mon.timer</code> kjører (<code>sudo ./install.sh</code> setter den opp).</p>
+  <p class="flash warn small" id="mon-stale" hidden>Monitoring has not run in the last 10 minutes. Check that <code>linkportal-mon.timer</code> is running (<code>sudo ./install.sh</code> sets it up).</p>
   <div class="card"><table class="list mon-tbl" id="mon">
     <thead><tr><th><?= h(t('mon.status')) ?></th><th><?= h(t('mon.name')) ?></th><th><?= h(t('mon.target')) ?></th><th><?= h(t('mon.latency')) ?></th><th class="r"><?= h(t('mon.up24')) ?></th><th class="r"><?= h(t('mon.up7')) ?></th><th><?= h(t('mon.since')) ?></th></tr></thead>
     <tbody><tr><td colspan="7" class="empty">…</td></tr></tbody>
   </table></div>
 </section>
-<dialog id="mon-dlg" class="fw-dlg" aria-label="Overvåking">
+<dialog id="mon-dlg" class="fw-dlg" aria-label="Monitoring">
   <div class="fd-head">
     <div class="fd-title"><span class="dot" id="md-dot"></span><div><h2 id="md-name">…</h2><span class="muted small" id="md-sub"></span></div></div>
     <div class="seg fd-range" id="md-range">
-      <button type="button" data-r="1h">1 t</button><button type="button" data-r="6h">6 t</button><button type="button" data-r="24h" class="on">24 t</button><button type="button" data-r="7d">7 d</button>
+      <button type="button" data-r="1h">1 h</button><button type="button" data-r="6h">6 h</button><button type="button" data-r="24h" class="on">24 h</button><button type="button" data-r="7d">7 d</button>
     </div>
-    <button type="button" class="ghost fd-close" id="md-close" aria-label="Lukk"><?= icon('x') ?></button>
+    <button type="button" class="ghost fd-close" id="md-close" aria-label="Close"><?= icon('x') ?></button>
   </div>
   <div class="fd-body" id="md-body"></div>
 </dialog>
@@ -186,12 +187,12 @@ page_head(t('nav.links'), $nav, $right);
   <div class="card tool" data-pane="tools-scan" hidden>
     <div class="tool-head"><h2><?= h(t('tools.scan')) ?></h2><p class="muted small"><?= h(t('tools.d.scan')) ?></p></div>
     <form class="form" id="scan-form">
-      <label class="grow">Mål – IP, CIDR (10.0.0.0/24), område (10.0.0.1-50) eller domene<input id="scan-target" class="mono" autocomplete="off"></label>
-      <label>Porter<input id="scan-ports" class="w-md mono" placeholder="22,80,443,1-1024"></label>
+      <label class="grow">Target – IP, CIDR (10.0.0.0/24), range (10.0.0.1-50) or domain<input id="scan-target" class="mono" autocomplete="off"></label>
+      <label>Ports<input id="scan-ports" class="w-md mono" placeholder="22,80,443,1-1024"></label>
       <button type="submit" class="primary"><?= h(t('btn.scan')) ?></button>
       <button type="button" data-preset="web">Web</button>
       <button type="button" data-preset="ad">AD</button>
-      <button type="button" id="scan-stop" class="danger" hidden>Stopp</button>
+      <button type="button" id="scan-stop" class="danger" hidden>Stop</button>
     </form>
     <div id="scan-out" class="out"></div>
   </div>
@@ -199,8 +200,8 @@ page_head(t('nav.links'), $nav, $right);
   <div class="card tool" data-pane="tools-ping" hidden>
     <div class="tool-head"><h2><?= h(t('tools.ping')) ?></h2><p class="muted small"><?= h(t('tools.d.ping')) ?></p></div>
     <form class="form" id="ping-form">
-      <label class="grow">IP eller vertsnavn<input id="ping-target" class="mono" autocomplete="off"></label>
-      <label>Pakker<select id="ping-count" class="w-sm"><option>5</option><option selected>10</option><option>20</option><option>50</option></select></label>
+      <label class="grow">IP or hostname<input id="ping-target" class="mono" autocomplete="off"></label>
+      <label>Packets<select id="ping-count" class="w-sm"><option>5</option><option selected>10</option><option>20</option><option>50</option></select></label>
       <button type="submit" class="primary"><?= h(t('btn.ping')) ?></button>
     </form>
     <div id="ping-out" class="out"></div>
@@ -209,11 +210,11 @@ page_head(t('nav.links'), $nav, $right);
   <div class="card tool" data-pane="tools-dns" hidden>
     <div class="tool-head"><h2><?= h(t('tools.dns')) ?></h2><p class="muted small"><?= h(t('tools.d.dns')) ?></p></div>
     <form class="form" id="dns-form">
-      <label class="grow">Domene<input id="dns-domain" class="mono" autocomplete="off"></label>
+      <label class="grow">Domain<input id="dns-domain" class="mono" autocomplete="off"></label>
       <label>Type<select id="dns-type" class="w-sm">
         <option>A</option><option>AAAA</option><option>MX</option><option>TXT</option><option>CNAME</option><option>NS</option>
         <option>SOA</option><option>PTR</option><option>SRV</option><option>CAA</option><option>ANY</option></select></label>
-      <label>DNS-server <span class="muted">(valgfri)</span><input id="dns-server" class="w-md mono" placeholder="1.1.1.1"></label>
+      <label>DNS server <span class="muted">(optional)</span><input id="dns-server" class="w-md mono" placeholder="1.1.1.1"></label>
       <button type="submit" class="primary"><?= h(t('btn.dns')) ?></button>
     </form>
     <pre id="dns-out" class="out"></pre>
@@ -222,8 +223,8 @@ page_head(t('nav.links'), $nav, $right);
   <div class="card tool" data-pane="tools-vlsm" hidden>
     <div class="tool-head"><h2><?= h(t('calc.vlsm')) ?></h2><p class="muted small"><?= h(t('tools.d.vlsm')) ?></p></div>
     <div class="form">
-      <label>Nett (CIDR)<input id="vlsm-net" class="w-lg mono" value="192.168.1.0/24" autocomplete="off"></label>
-      <label>Del opp i /<input id="vlsm-split" class="w-xs" type="number" min="1" max="32" placeholder="27"></label>
+      <label>Network (CIDR)<input id="vlsm-net" class="w-lg mono" value="192.168.1.0/24" autocomplete="off"></label>
+      <label>Split into /<input id="vlsm-split" class="w-xs" type="number" min="1" max="32" placeholder="27"></label>
     </div>
     <div id="vlsm-out" class="out"></div>
   </div>
@@ -231,10 +232,10 @@ page_head(t('nav.links'), $nav, $right);
   <div class="card tool" data-pane="tools-agg" hidden>
     <div class="tool-head"><h2><?= h(t('calc.agg')) ?></h2><p class="muted small"><?= h(t('tools.d.agg')) ?></p></div>
     <div class="cols">
-      <label>Nett – ett per linje (10.0.0.0/24, 10.0.0.0 255.255.255.0 eller IP). Annen tekst ignoreres.
+      <label>Networks – one per line (10.0.0.0/24, 10.0.0.0 255.255.255.0 or IP). Other text is ignored.
         <textarea id="agg-in" class="mono" rows="6" placeholder="10.0.0.0/24&#10;10.0.1.0/24&#10;10.0.2.0 255.255.254.0"></textarea></label>
       <div>
-        <label>Hvilke nett ligger denne IP-en i?<input id="agg-ip" class="mono" placeholder="10.0.1.37" autocomplete="off"></label>
+        <label>Which networks contain this IP?<input id="agg-ip" class="mono" placeholder="10.0.1.37" autocomplete="off"></label>
         <div id="agg-lookup" class="mt small"></div>
       </div>
     </div>
@@ -243,7 +244,7 @@ page_head(t('nav.links'), $nav, $right);
 
   <div class="card tool" data-pane="tools-mask" hidden>
     <div class="tool-head"><h2><?= h(t('calc.mask')) ?></h2><p class="muted small"><?= h(t('tools.d.mask')) ?></p></div>
-    <label>Ett per linje: 10.1.2.0/24 · 10.1.2.0 255.255.255.0 · 10.1.2.0 0.0.0.255 · 255.255.240.0 · /22
+    <label>One per line: 10.1.2.0/24 · 10.1.2.0 255.255.255.0 · 10.1.2.0 0.0.0.255 · 255.255.240.0 · /22
       <textarea id="mask-in" class="mono" rows="4">10.1.2.0/24
 172.16.0.0 0.0.15.255
 255.255.252.0</textarea></label>
@@ -260,9 +261,9 @@ page_head(t('nav.links'), $nav, $right);
         <option value="cisco">aabb.ccdd.eeff (Cisco)</option>
         <option value="bare">aabbccddeeff</option>
       </select></label>
-      <button type="button" id="mac-copy"><?= icon('copy') ?> Kopier alle</button>
+      <button type="button" id="mac-copy"><?= icon('copy') ?> Copy all</button>
     </div>
-    <label class="mt">MAC-adresser i alle format – eller lim inn en hel «show mac address-table» / ARP-tabell
+    <label class="mt">MAC addresses in any format – or paste a whole “show mac address-table” / ARP table
       <textarea id="mac-in" class="mono" rows="4"></textarea></label>
     <div id="mac-out" class="out"></div>
   </div>
@@ -270,8 +271,8 @@ page_head(t('nav.links'), $nav, $right);
   <div class="card tool" data-pane="tools-mail" hidden>
     <div class="tool-head"><h2><?= h(t('tools.mail')) ?></h2><p class="muted small"><?= h(t('tools.d.mail')) ?></p></div>
     <form class="form" id="mail-form">
-      <label class="grow">Domene<input id="mail-domain" class="mono" autocomplete="off"></label>
-      <label>Ekstra DKIM-selector <span class="muted">(valgfri, kommaseparert)</span><input id="mail-sel" class="w-lg mono"></label>
+      <label class="grow">Domain<input id="mail-domain" class="mono" autocomplete="off"></label>
+      <label>Extra DKIM selector <span class="muted">(optional, comma-separated)</span><input id="mail-sel" class="w-lg mono"></label>
       <button type="submit" class="primary"><?= h(t('btn.mail')) ?></button>
     </form>
     <div id="mail-out" class="out"></div>
@@ -280,7 +281,7 @@ page_head(t('nav.links'), $nav, $right);
   <div class="card tool" data-pane="tools-ssl" hidden>
     <div class="tool-head"><h2><?= h(t('tools.ssl')) ?></h2><p class="muted small"><?= h(t('tools.d.ssl')) ?></p></div>
     <form class="form" id="ssl-form">
-      <label class="grow">Domene, IP eller host:port<input id="ssl-target" class="mono" placeholder="firma.no eller 10.0.0.1:8443" autocomplete="off"></label>
+      <label class="grow">Domain, IP or host:port<input id="ssl-target" class="mono" placeholder="example.com or 10.0.0.1:8443" autocomplete="off"></label>
       <button type="submit" class="primary"><?= h(t('btn.ssl')) ?></button>
     </form>
     <div id="ssl-out" class="out"></div>
@@ -298,19 +299,19 @@ page_head(t('nav.links'), $nav, $right);
   <div class="card tool" data-pane="tools-pw" hidden>
     <div class="tool-head"><h2><?= h(t('calc.pw')) ?></h2><p class="muted small"><?= h(t('tools.d.pw')) ?></p></div>
     <div class="form">
-      <label>Lengde <strong id="pw-len-v">24</strong><input type="range" id="pw-len" min="8" max="64" value="24"></label>
+      <label>Length <strong id="pw-len-v">24</strong><input type="range" id="pw-len" min="8" max="64" value="24"></label>
       <label class="check"><input type="checkbox" id="pw-lower" checked> a-z</label>
       <label class="check"><input type="checkbox" id="pw-upper" checked> A-Z</label>
       <label class="check"><input type="checkbox" id="pw-digits" checked> 0-9</label>
-      <label class="check"><input type="checkbox" id="pw-symbols"> Symboler</label>
-      <label class="check"><input type="checkbox" id="pw-noamb" checked> Uten 0 O 1 l I</label>
-      <button type="button" id="pw-gen" class="primary">Lag nye</button>
+      <label class="check"><input type="checkbox" id="pw-symbols"> Symbols</label>
+      <label class="check"><input type="checkbox" id="pw-noamb" checked> Without 0 O 1 l I</label>
+      <button type="button" id="pw-gen" class="primary">Generate</button>
     </div>
     <div class="form mt">
       <button type="button" class="small" data-pw="psk">WPA2/3 PSK (24)</button>
-      <button type="button" class="small" data-pw="admin">Admin (32 + symboler)</button>
-      <button type="button" class="small" data-pw="hex">Hex 64 (rå PSK)</button>
-      <button type="button" class="small" data-pw="pin">PIN (8 siffer)</button>
+      <button type="button" class="small" data-pw="admin">Admin (32 + symbols)</button>
+      <button type="button" class="small" data-pw="hex">Hex 64 (raw PSK)</button>
+      <button type="button" class="small" data-pw="pin">PIN (8 digits)</button>
     </div>
     <div id="pw-info" class="small muted mt"></div>
     <div id="pw-out"></div>
@@ -348,7 +349,7 @@ page_head(t('nav.links'), $nav, $right);
     <input type="hidden" id="f-id">
     <label><?= h(t('field.client')) ?><input id="f-client" list="dl-clients" autocomplete="off"></label>
     <label><?= h(t('field.title')) ?><input id="f-title" required autocomplete="off"></label>
-    <label><?= h(t('field.url')) ?><input id="f-url" required class="mono" placeholder="https://10.0.0.1 eller ssh://admin@10.0.0.1" autocomplete="off"></label>
+    <label><?= h(t('field.url')) ?><input id="f-url" required class="mono" placeholder="https://10.0.0.1 or ssh://admin@10.0.0.1" autocomplete="off"></label>
     <label><?= h(t('field.category')) ?><input id="f-cat" list="dl-cats" autocomplete="off"></label>
     <datalist id="dl-clients"></datalist><datalist id="dl-cats"></datalist>
     <div class="btns">
@@ -359,13 +360,13 @@ page_head(t('nav.links'), $nav, $right);
 </dialog>
 
 <!-- ============ Kommandopalett (Ctrl+K / ⌘K) ============ -->
-<dialog id="fw-dlg" class="fw-dlg" aria-label="Brannmur">
+<dialog id="fw-dlg" class="fw-dlg" aria-label="Firewall">
   <div class="fd-head">
     <div class="fd-title"><span class="dot" id="fd-dot"></span><div><h2 id="fd-name">…</h2><span class="muted small" id="fd-sub"></span></div></div>
     <div class="seg fd-range" id="fd-range">
-      <button type="button" data-r="1h">1 t</button><button type="button" data-r="6h">6 t</button><button type="button" data-r="24h" class="on">24 t</button><button type="button" data-r="7d">7 d</button>
+      <button type="button" data-r="1h">1 h</button><button type="button" data-r="6h">6 h</button><button type="button" data-r="24h" class="on">24 h</button><button type="button" data-r="7d">7 d</button>
     </div>
-    <button type="button" class="ghost fd-close" id="fd-close" aria-label="Lukk"><?= icon('x') ?></button>
+    <button type="button" class="ghost fd-close" id="fd-close" aria-label="Close"><?= icon('x') ?></button>
   </div>
   <div class="fd-body" id="fd-body"><div class="fw-skel"></div></div>
 </dialog>
@@ -378,9 +379,9 @@ page_head(t('nav.links'), $nav, $right);
   </div>
   <div id="cmd-list" class="cmd-list" role="listbox"></div>
   <div class="cmd-foot">
-    <span><kbd>↑</kbd><kbd>↓</kbd> velg</span>
-    <span><kbd>↵</kbd> åpne / gå til</span>
-    <span><kbd>Shift</kbd>+<kbd>↵</kbd> kopier adresse</span>
+    <span><kbd>↑</kbd><kbd>↓</kbd> select</span>
+    <span><kbd>↵</kbd> open / go to</span>
+    <span><kbd>Shift</kbd>+<kbd>↵</kbd> copy address</span>
   </div>
 </dialog>
 <?php page_foot(['vendor/diff.min.js']);

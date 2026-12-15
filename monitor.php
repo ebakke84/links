@@ -16,6 +16,7 @@ const MON_INTERVALS = [30 => '30 s', 60 => '1 min', 120 => '2 min', 300 => '5 mi
 const MON_HIST_DAYS = 14;
 const MON_CERT_WARN = 14 * 86400;
 const MON_STATE_NO  = ['up' => 'Oppe', 'down' => 'Nede', 'warn' => 'Advarsel', 'unknown' => 'Venter', 'off' => 'Av'];
+const MON_STATE_EN  = ['up' => 'Up', 'down' => 'Down', 'warn' => 'Warning', 'unknown' => 'Pending', 'off' => 'Off'];   // forsiden og hendelser
 const MON_WEB_PORTS = [80 => 'http', 8080 => 'http', 8000 => 'http', 8008 => 'http', 443 => 'https', 8443 => 'https', 4443 => 'https', 9443 => 'https', 10443 => 'https'];
 
 // ---------------------------------------------------------------------
@@ -265,7 +266,7 @@ function mon_run(array $mons, int $timeout = 5): array {
         $t0[$id] = microtime(true);
         $s = @stream_socket_client("tcp://$host:{$m['port']}", $en, $es, $timeout, STREAM_CLIENT_CONNECT | STREAM_CLIENT_ASYNC_CONNECT);
         if ($s) { stream_set_blocking($s, false); $socks[$id] = $s; }
-        else $res[$id] = ['ok' => false, 'ms' => null, 'err' => $es ?: 'kunne ikke koble til', 'code' => 0, 'cert_end' => null];
+        else $res[$id] = ['ok' => false, 'ms' => null, 'err' => $es ?: 'could not connect', 'code' => 0, 'cert_end' => null];
     }
     // Ping: én prosess per vert, parallelt. I PHP-FPM er proc_open slått av (bare exec er tillatt) –
     // da pinges det etter hverandre med kort tidsavbrudd («Kjør alle nå» i admin).
@@ -278,11 +279,11 @@ function mon_run(array $mons, int $timeout = 5): array {
             $out = []; $rc = 1;
             @exec(escapeshellarg(mon_ping_bin()) . ' -n -c 1 -W 1 ' . escapeshellarg($m['host']) . ' 2>/dev/null', $out, $rc);
             $ms = preg_match('/time[=<]([\d.]+)\s*ms/', implode("\n", $out), $mm) ? (float)$mm[1] : round((microtime(true) - $t0p) * 1000, 1);
-            $res[$id] = ['ok' => $rc === 0, 'ms' => $rc === 0 ? $ms : null, 'err' => $rc === 0 ? '' : 'svarer ikke på ping', 'code' => 0, 'cert_end' => null];
+            $res[$id] = ['ok' => $rc === 0, 'ms' => $rc === 0 ? $ms : null, 'err' => $rc === 0 ? '' : 'no ping reply', 'code' => 0, 'cert_end' => null];
             continue;
         }
         $p = @proc_open([mon_ping_bin(), '-n', '-c', '1', '-W', (string)min(3, $timeout), $m['host']], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
-        if (!is_resource($p)) { $res[$id] = ['ok' => false, 'ms' => null, 'err' => 'ping kunne ikke startes', 'code' => 0, 'cert_end' => null]; continue; }
+        if (!is_resource($p)) { $res[$id] = ['ok' => false, 'ms' => null, 'err' => 'ping could not be started', 'code' => 0, 'cert_end' => null]; continue; }
         stream_set_blocking($pipes[1], false);
         $procs[$id] = [$p, $pipes, ''];
     }
@@ -295,7 +296,7 @@ function mon_run(array $mons, int $timeout = 5): array {
             if (@stream_select($r, $w, $e, 0, 50000)) foreach ($w as $s) {
                 $id = array_search($s, $socks, true);
                 $ok = stream_socket_get_name($s, true) !== false;
-                $res[$id] = ['ok' => $ok, 'ms' => $ok ? round((microtime(true) - $t0[$id]) * 1000, 1) : null, 'err' => $ok ? '' : 'tilkobling avvist', 'code' => 0, 'cert_end' => null];
+                $res[$id] = ['ok' => $ok, 'ms' => $ok ? round((microtime(true) - $t0[$id]) * 1000, 1) : null, 'err' => $ok ? '' : 'connection refused', 'code' => 0, 'cert_end' => null];
                 fclose($s); unset($socks[$id]);
             }
         }
@@ -306,15 +307,15 @@ function mon_run(array $mons, int $timeout = 5): array {
             $procs[$id][2] .= (string)stream_get_contents($pipes[1]);
             $ms = preg_match('/time[=<]([\d.]+)\s*ms/', $procs[$id][2], $mm) ? (float)$mm[1] : null;
             $ok = $stt['exitcode'] === 0;
-            $res[$id] = ['ok' => $ok, 'ms' => $ok ? ($ms ?? 0.1) : null, 'err' => $ok ? '' : 'svarer ikke på ping', 'code' => 0, 'cert_end' => null];
+            $res[$id] = ['ok' => $ok, 'ms' => $ok ? ($ms ?? 0.1) : null, 'err' => $ok ? '' : 'no ping reply', 'code' => 0, 'cert_end' => null];
             fclose($pipes[1]); fclose($pipes[2]); proc_close($p); unset($procs[$id]);
         }
         $busy = ($handles && ($running ?? 0) > 0) || $socks || $procs;
         if ($busy && !$handles) usleep(20000);
     } while ($busy && microtime(true) < $deadline);
 
-    foreach ($socks as $id => $s) { fclose($s); $res[$id] = ['ok' => false, 'ms' => null, 'err' => 'tidsavbrudd', 'code' => 0, 'cert_end' => null]; }
-    foreach ($procs as $id => [$p, $pipes]) { proc_terminate($p); fclose($pipes[1]); fclose($pipes[2]); proc_close($p); $res[$id] = ['ok' => false, 'ms' => null, 'err' => 'svarer ikke på ping', 'code' => 0, 'cert_end' => null]; }
+    foreach ($socks as $id => $s) { fclose($s); $res[$id] = ['ok' => false, 'ms' => null, 'err' => 'timeout', 'code' => 0, 'cert_end' => null]; }
+    foreach ($procs as $id => [$p, $pipes]) { proc_terminate($p); fclose($pipes[1]); fclose($pipes[2]); proc_close($p); $res[$id] = ['ok' => false, 'ms' => null, 'err' => 'no ping reply', 'code' => 0, 'cert_end' => null]; }
     foreach ($handles as $id => $ch) {
         $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
         $errno = curl_errno($ch);
@@ -324,7 +325,7 @@ function mon_run(array $mons, int $timeout = 5): array {
         if (!empty($ci[0]['Expire date'])) $cert = strtotime((string)$ci[0]['Expire date']) ?: null;
         $answered = $code > 0 && ($errno === 0 || $errno === CURLE_WRITE_ERROR);
         $ok = $answered && ($mons[$id]['expect'] === 'any' || $code < 400);
-        $err = $ok ? '' : ($answered ? "HTTP $code" : (curl_error($ch) ?: 'svarer ikke'));
+        $err = $ok ? '' : ($answered ? "HTTP $code" : (curl_error($ch) ?: 'not responding'));
         $res[$id] = ['ok' => $ok, 'ms' => $ok ? $ms : null, 'err' => str_cut($err, 160), 'code' => $code, 'cert_end' => $cert];
         curl_multi_remove_handle($mh, $ch);
         curl_close($ch);
@@ -355,10 +356,10 @@ function mon_tick(bool $all = false): int {
             if ($new !== $prev && !($prev === 'unknown' && $new === 'up')) {
                 $name = $m['name'] !== '' ? $m['name'] : mon_target($m);
                 $msg = match ($new) {
-                    'down' => 'Nede – ' . ($r['err'] ?: 'svarer ikke'),
-                    'up'   => 'Oppe igjen' . ($prev === 'down' && $s['since'] ? ' etter ' . mon_fmt_dur($now - (int)$s['since']) : ''),
-                    'warn' => $r['cert_end'] < $now ? 'Sertifikatet er utløpt' : 'Sertifikatet utløper ' . date('d.m.Y', (int)$r['cert_end']),
-                    default => MON_STATE_NO[$new] ?? $new,
+                    'down' => 'Down – ' . ($r['err'] ?: 'not responding'),
+                    'up'   => 'Up again' . ($prev === 'down' && $s['since'] ? ' after ' . mon_fmt_dur($now - (int)$s['since']) : ''),
+                    'warn' => $r['cert_end'] < $now ? 'Certificate has expired' : 'Certificate expires ' . date('d.m.Y', (int)$r['cert_end']),
+                    default => MON_STATE_EN[$new] ?? $new,
                 };
                 $events[] = ['t' => $now, 'id' => $id, 'name' => $name, 'target' => mon_target($m), 'st' => $new, 'prev' => $prev, 'msg' => $msg];
             }
@@ -388,7 +389,7 @@ function mon_tick(bool $all = false): int {
 }
 
 function mon_fmt_dur(int $s): string {
-    return $s < 90 ? "$s s" : ($s < 5400 ? round($s / 60) . ' min' : ($s < 172800 ? round($s / 3600, 1) . ' t' : round($s / 86400) . ' d'));
+    return $s < 90 ? "$s s" : ($s < 5400 ? round($s / 60) . ' min' : ($s < 172800 ? round($s / 3600, 1) . ' h' : round($s / 86400) . ' d'));
 }
 
 /** Varsle med samme webhook som Sikkerhet (Sikkerhet → Innstillinger → Varsling) – med en gang, ikke i timen-jobben */
@@ -398,7 +399,7 @@ function mon_notify(array $events): void {
         if ((sec_settings()['notify']['url'] ?? '') === '') return;
         $lines = array_map(fn($e) => (['down' => '🔴', 'up' => '🟢', 'warn' => '🟡'][$e['st']] ?? '•') . " {$e['name']} ({$e['target']}): {$e['msg']}", $events);
         $down = count(array_filter($events, fn($e) => $e['st'] === 'down'));
-        sec_notify_send($down ? "Link Portal: $down tjeneste" . ($down > 1 ? 'r' : '') . ' nede' : 'Link Portal: endring i overvåkingen', $lines, $events);
+        sec_notify_send($down ? "Link Portal: $down service" . ($down > 1 ? 's' : '') . ' down' : 'Link Portal: monitoring change', $lines, $events);
     } catch (Throwable $e) {
         lplog('monitor', 'warn', 'Varsel kunne ikke sendes: ' . $e->getMessage());
     }

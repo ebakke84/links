@@ -114,7 +114,7 @@ function fgt_session(array $d) {
 /** Hent skalarer: [oid => verdi] (manglende OID-er blir null) */
 function fgt_get($s, array $oids): array {
     $r = @$s->get($oids);
-    if ($r === false) throw new RuntimeException('Ingen svar: ' . ($s->getError() ?: 'sjekk adresse, SNMPv3-bruker og at SNMP er tillatt på grensesnittet'));
+    if ($r === false) throw new RuntimeException('No response: ' . ($s->getError() ?: 'check the address, the SNMPv3 user and that SNMP is allowed on the interface'));
     $out = [];
     foreach ((array)$r as $k => $v) $out[ltrim((string)$k, '.')] = $v;
     $res = [];
@@ -278,7 +278,7 @@ function fgt_status(array $d): array {
             ]);
             if ($slc = fgt_starlink($d)) {
                 try { $view['starlink'] = sl_status($slc) + ['if' => $slc['if']]; }
-                catch (Throwable $e) { $view['starlink'] = ['ok' => false, 'error' => $e->getMessage(), 'if' => $slc['if'], 'state' => 'Ingen kontakt', 'level' => 'dn']; }
+                catch (Throwable $e) { $view['starlink'] = ['ok' => false, 'error' => $e->getMessage(), 'if' => $slc['if'], 'state' => 'No contact', 'level' => 'dn']; }
             }
             $c = ['ts' => $now, 'raw_ts' => $now, 'raw' => ['ifs' => array_map(fn($i) => ['in' => $i['in'], 'out' => $i['out']], $m['ifs'])], 'hist' => $hist, 'view' => $view,
                   'detail' => ['ifs' => $all, 'vpn' => $m['vpn'], 'mem_mb' => $m['mem_mb']]];
@@ -435,22 +435,22 @@ function fgt_collect(array $d): array {
     $new = ['ok' => $v['ok']];
     $ev = [];
     $log = function (string $level, string $text) use (&$ev, $now) { $ev[] = ['t' => $now, 'l' => $level, 'm' => $text]; };
-    if ($old && ($old['ok'] ?? null) !== $v['ok']) $log($v['ok'] ? 'ok' : 'dn', $v['ok'] ? 'Svarer på SNMP igjen' : 'Svarer ikke på SNMP: ' . ($v['error'] ?? ''));
+    if ($old && ($old['ok'] ?? null) !== $v['ok']) $log($v['ok'] ? 'ok' : 'dn', $v['ok'] ? 'Responding to SNMP again' : 'Not responding to SNMP: ' . ($v['error'] ?? ''));
     if ($v['ok']) {
         $new += ['vpn' => $det['vpn'] ?? [], 'ifs' => array_column($det['ifs'] ?? [], 'up', 'name'), 'uptime' => $v['uptime'], 'version' => $v['version'],
                  'ha_sync' => $v['ha_mode'] > 1 ? count(array_filter($v['ha'], fn($m) => $m['sync'])) : null, 'ha_n' => count($v['ha']),
                  'cpu_high' => ($old['cpu_high'] ?? false) ? (int)$v['cpu'] >= 80 : (int)$v['cpu'] >= 90];
         if (isset($old['vpn'])) {
-            foreach ($new['vpn'] as $n => $up) if (isset($old['vpn'][$n]) && $old['vpn'][$n] !== $up) $log($up ? 'ok' : 'dn', "VPN «{$n}» " . ($up ? 'er oppe' : 'gikk ned'));
-            foreach (array_diff_key($old['vpn'], $new['vpn']) as $n => $_) $log('info', "VPN «{$n}» er fjernet");
-            foreach (array_diff_key($new['vpn'], $old['vpn']) as $n => $up) $log('info', "Ny VPN-tunnel «{$n}»");
+            foreach ($new['vpn'] as $n => $up) if (isset($old['vpn'][$n]) && $old['vpn'][$n] !== $up) $log($up ? 'ok' : 'dn', "VPN “{$n}” " . ($up ? 'is up' : 'went down'));
+            foreach (array_diff_key($old['vpn'], $new['vpn']) as $n => $_) $log('info', "VPN “{$n}” was removed");
+            foreach (array_diff_key($new['vpn'], $old['vpn']) as $n => $up) $log('info', "New VPN tunnel “{$n}”");
         }
-        if (isset($old['ifs'])) foreach ($new['ifs'] as $n => $up) if (isset($old['ifs'][$n]) && $old['ifs'][$n] !== $up) $log($up ? 'ok' : 'wn', "Grensesnitt {$n} " . ($up ? 'er oppe' : 'gikk ned'));
-        if (isset($old['uptime']) && $v['uptime'] + 120 < $old['uptime']) $log('wn', 'Enheten har startet på nytt');
-        if (!empty($old['version']) && $old['version'] !== $v['version']) $log('info', 'Ny FortiOS-versjon: ' . $v['version']);
-        if (isset($old['ha_sync']) && $new['ha_sync'] !== null && $new['ha_sync'] < $new['ha_n'] && ($old['ha_sync'] ?? 0) >= ($old['ha_n'] ?? 0)) $log('dn', 'HA er ikke synkronisert');
-        if (isset($old['ha_sync']) && $new['ha_sync'] !== null && $new['ha_sync'] >= $new['ha_n'] && ($old['ha_sync'] ?? 0) < ($old['ha_n'] ?? 0)) $log('ok', 'HA er synkronisert igjen');
-        if (isset($old['ha_n']) && $old['ha_n'] !== $new['ha_n']) $log('wn', "Antall HA-medlemmer endret: {$old['ha_n']} → {$new['ha_n']}");
+        if (isset($old['ifs'])) foreach ($new['ifs'] as $n => $up) if (isset($old['ifs'][$n]) && $old['ifs'][$n] !== $up) $log($up ? 'ok' : 'wn', "Interface {$n} " . ($up ? 'is up' : 'went down'));
+        if (isset($old['uptime']) && $v['uptime'] + 120 < $old['uptime']) $log('wn', 'The device has restarted');
+        if (!empty($old['version']) && $old['version'] !== $v['version']) $log('info', 'New FortiOS version: ' . $v['version']);
+        if (isset($old['ha_sync']) && $new['ha_sync'] !== null && $new['ha_sync'] < $new['ha_n'] && ($old['ha_sync'] ?? 0) >= ($old['ha_n'] ?? 0)) $log('dn', 'HA is not in sync');
+        if (isset($old['ha_sync']) && $new['ha_sync'] !== null && $new['ha_sync'] >= $new['ha_n'] && ($old['ha_sync'] ?? 0) < ($old['ha_n'] ?? 0)) $log('ok', 'HA is in sync again');
+        if (isset($old['ha_n']) && $old['ha_n'] !== $new['ha_n']) $log('wn', "Number of HA members changed: {$old['ha_n']} → {$new['ha_n']}");
         // SD-WAN-medlemmer: nede/oppe og pakketap
         $new['sla'] = [];
         foreach ($v['sla'] ?? [] as $x) {
@@ -458,8 +458,8 @@ function fgt_collect(array $d): array {
             $lossHigh = ($old['sla'][$k]['loss_high'] ?? false) ? ($x['loss'] ?? 0) >= 2 : ($x['loss'] ?? 0) >= 5;
             $new['sla'][$k] = ['up' => $x['up'], 'loss_high' => $lossHigh];
             $o = $old['sla'][$k] ?? null;
-            if ($o && $o['up'] !== $x['up']) $log($x['up'] ? 'ok' : 'dn', "SD-WAN: {$x['if']} " . ($x['up'] ? 'er oppe igjen' : 'er nede') . " (helsesjekk {$x['check']})");
-            if ($o && $o['loss_high'] !== $lossHigh) $log($lossHigh ? 'wn' : 'ok', "SD-WAN: {$x['if']} " . ($lossHigh ? "pakketap {$x['loss']} %" : 'pakketap normalt igjen'));
+            if ($o && $o['up'] !== $x['up']) $log($x['up'] ? 'ok' : 'dn', "SD-WAN: {$x['if']} " . ($x['up'] ? 'is up again' : 'is down') . " (health check {$x['check']})");
+            if ($o && $o['loss_high'] !== $lossHigh) $log($lossHigh ? 'wn' : 'ok', "SD-WAN: {$x['if']} " . ($lossHigh ? "packet loss {$x['loss']} %" : 'packet loss normal again'));
         }
         // Starlink
         if (!empty($v['starlink'])) {
@@ -467,22 +467,22 @@ function fgt_collect(array $d): array {
             $new['sl'] = $sl['ok'] ? ['ok' => true, 'out' => $sl['outage']['cause'] ?? null, 'cob' => $sl['cob'], 'alerts' => $sl['alerts'], 'sw' => $sl['sw'], 'up' => $sl['uptime']] : ['ok' => false];
             $o = $old['sl'] ?? null;
             if ($o) {
-                if ($o['ok'] !== $new['sl']['ok']) $log($new['sl']['ok'] ? 'ok' : 'dn', $new['sl']['ok'] ? 'Starlink: svarer igjen' : 'Starlink: får ikke kontakt (' . ($sl['error'] ?? '') . ')');
+                if ($o['ok'] !== $new['sl']['ok']) $log($new['sl']['ok'] ? 'ok' : 'dn', $new['sl']['ok'] ? 'Starlink: responding again' : 'Starlink: no contact (' . ($sl['error'] ?? '') . ')');
                 if ($new['sl']['ok'] && $o['ok']) {
-                    if (($o['out'] ?? null) !== $new['sl']['out']) $log($new['sl']['out'] ? 'dn' : 'ok', $new['sl']['out'] ? "Starlink: ute – {$new['sl']['out']}" : 'Starlink: tilkoblet igjen');
-                    if (($o['cob'] ?? false) !== $new['sl']['cob']) $log($new['sl']['cob'] ? 'wn' : 'ok', $new['sl']['cob'] ? 'Starlink: hindret (noe står i veien)' : 'Starlink: fri sikt igjen');
+                    if (($o['out'] ?? null) !== $new['sl']['out']) $log($new['sl']['out'] ? 'dn' : 'ok', $new['sl']['out'] ? "Starlink: outage – {$new['sl']['out']}" : 'Starlink: connected again');
+                    if (($o['cob'] ?? false) !== $new['sl']['cob']) $log($new['sl']['cob'] ? 'wn' : 'ok', $new['sl']['cob'] ? 'Starlink: obstructed (something is in the way)' : 'Starlink: clear view again');
                     foreach (array_diff($new['sl']['alerts'], (array)($o['alerts'] ?? [])) as $a) $log('wn', "Starlink: $a");
-                    foreach (array_diff((array)($o['alerts'] ?? []), $new['sl']['alerts']) as $a) $log('ok', "Starlink: «{$a}» er borte");
-                    if (!empty($o['sw']) && $o['sw'] !== $new['sl']['sw']) $log('info', "Starlink: ny programvare {$new['sl']['sw']}");
-                    if (isset($o['up']) && $new['sl']['up'] + 120 < $o['up']) $log('wn', 'Starlink: parabolen har startet på nytt');
+                    foreach (array_diff((array)($o['alerts'] ?? []), $new['sl']['alerts']) as $a) $log('ok', "Starlink: “{$a}” cleared");
+                    if (!empty($o['sw']) && $o['sw'] !== $new['sl']['sw']) $log('info', "Starlink: new software {$new['sl']['sw']}");
+                    if (isset($o['up']) && $new['sl']['up'] + 120 < $o['up']) $log('wn', 'Starlink: the dish has restarted');
                 }
             }
         }
-        if (isset($old['cpu_high']) && $old['cpu_high'] !== $new['cpu_high']) $log($new['cpu_high'] ? 'wn' : 'ok', $new['cpu_high'] ? "Høy CPU: {$v['cpu']} %" : "CPU normal igjen: {$v['cpu']} %");
+        if (isset($old['cpu_high']) && $old['cpu_high'] !== $new['cpu_high']) $log($new['cpu_high'] ? 'wn' : 'ok', $new['cpu_high'] ? "High CPU: {$v['cpu']} %" : "CPU normal again: {$v['cpu']} %");
     } else {
         $new = array_merge($old, ['ok' => false]);
     }
-    if (!$old) $log('info', 'Historikk startet');
+    if (!$old) $log('info', 'History started');
     if ($ev) file_put_contents($dir . '/events.jsonl', implode("\n", array_map('json_encode', $ev)) . "\n", FILE_APPEND | LOCK_EX);
     foreach ($ev as $e) lplog('fortigate', ['ok' => 'ok', 'dn' => 'err', 'wn' => 'warn'][$e['l']] ?? 'info', $d['name'] . ': ' . $e['m'], ['enhet' => $d['id']]);
     file_put_contents($sf, json_encode($new));

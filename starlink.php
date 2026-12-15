@@ -15,13 +15,13 @@ const SL_REQ_OBSMAP   = 2008;   // Request.dish_get_obstruction_map
 const SL_RESP_OBSMAP  = 2008;   // Response.dish_get_obstruction_map
 
 const SL_ALERTS = [
-    1 => 'Motorene sitter fast', 2 => 'Avslått pga. varme', 3 => 'Strupet pga. varme', 4 => 'Uventet posisjon',
-    5 => 'Masten står ikke loddrett', 6 => 'Treg ethernet (under 1 Gbit/s)', 7 => 'Roaming', 8 => 'Venter på installasjon av programvare',
-    9 => 'Varmer (snø/is)', 10 => 'Strømforsyningen strupet pga. varme', 11 => 'Strømsparing', 12 => 'Flyttes, men har ikke mobilabonnement',
-    13 => 'Flyttes for fort for abonnementet', 14 => 'Utdatert telemetri', 15 => 'Lav motorstrøm', 16 => 'Svakere signal enn forventet',
+    1 => 'Motors stuck', 2 => 'Thermal shutdown', 3 => 'Thermal throttle', 4 => 'Unexpected location',
+    5 => 'Mast not near vertical', 6 => 'Slow ethernet (below 1 Gbit/s)', 7 => 'Roaming', 8 => 'Software install pending',
+    9 => 'Heating (snow/ice)', 10 => 'Power supply thermal throttle', 11 => 'Power save', 12 => 'Moving without a mobile plan',
+    13 => 'Moving too fast for the plan', 14 => 'Stale telemetry', 15 => 'Low motor current', 16 => 'Lower signal than predicted',
 ];
-const SL_OUTAGE = [0 => 'ukjent', 1 => 'starter opp', 2 => 'pakket ned (stow)', 3 => 'avslått pga. varme', 4 => 'ingen tildelt satellitt',
-    5 => 'ingen satellitter', 6 => 'hindring', 7 => 'ingen nedlink', 8 => 'ingen ping-svar', 9 => 'motorene beveger seg', 10 => 'kabeltest', 11 => 'dvale'];
+const SL_OUTAGE = [0 => 'unknown', 1 => 'booting', 2 => 'stowed', 3 => 'thermal shutdown', 4 => 'no satellite scheduled',
+    5 => 'no satellites', 6 => 'obstructed', 7 => 'no downlink', 8 => 'no ping replies', 9 => 'motors moving', 10 => 'cable test', 11 => 'sleeping'];
 
 // ---------------------------------------------------------------------
 //  Protobuf (bare det vi trenger)
@@ -129,8 +129,8 @@ function sl_call(string $host, int $port, int $reqField, float $timeout = 3.0): 
     ]);
     $res = curl_exec($ch);
     $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-    if ($res === false) throw new RuntimeException('Får ikke kontakt med Starlink på ' . "$host:$port" . ' (' . curl_error($ch) . ')');
-    if ($code !== 200) throw new RuntimeException("Starlink svarte HTTP $code på $host:$port");
+    if ($res === false) throw new RuntimeException('Cannot reach Starlink at ' . "$host:$port" . ' (' . curl_error($ch) . ')');
+    if ($code !== 200) throw new RuntimeException("Starlink answered HTTP $code at $host:$port");
     // Rammer: 1 byte flagg + 4 byte lengde + data. Flagg 0x80 = trailere (gRPC-web).
     $data = ''; $i = 0; $n = strlen((string)$res);
     while ($i + 5 <= $n) {
@@ -141,8 +141,8 @@ function sl_call(string $host, int $port, int $reqField, float $timeout = 3.0): 
             if (preg_match('/grpc-message:\s*([^\r\n]+)/i', $chunk, $m)) $grpcMsg = rawurldecode(trim($m[1]));
         } else $data .= $chunk;
     }
-    if ($grpcStatus) throw new RuntimeException("Starlink svarte gRPC-feil $grpcStatus" . ($grpcMsg !== '' ? ": $grpcMsg" : '') . ($grpcStatus === 7 ? ' (forespørselen er ikke tillatt – nyere firmware krever kanskje innlogging for denne)' : ''));
-    if ($data === '') throw new RuntimeException('Tomt svar fra Starlink');
+    if ($grpcStatus) throw new RuntimeException("Starlink returned gRPC error $grpcStatus" . ($grpcMsg !== '' ? ": $grpcMsg" : '') . ($grpcStatus === 7 ? ' (request not permitted – newer firmware may require sign-in for this)' : ''));
+    if ($data === '') throw new RuntimeException('Empty response from Starlink');
     return $data;
 }
 
@@ -156,17 +156,17 @@ function sl_status(array $cfg): array {
     if ($s === null) {   // ukjent feltnummer i ny firmware: ta den største delmeldingen
         $best = null;
         foreach ($resp as $f => $vals) if ($vals[0][0] === 2 && strlen($vals[0][1]) > strlen((string)($best[1] ?? ''))) $best = [$f, $vals[0][1]];
-        if (!$best) throw new RuntimeException('Fant ikke status i svaret fra Starlink');
+        if (!$best) throw new RuntimeException('No status found in the response from Starlink');
         $s = pb_decode($best[1]);
     }
     $info = pb_msg($s, 1); $state = pb_msg($s, 2); $obs = pb_msg($s, 1004); $al = pb_msg($s, 1005);
     $gps = pb_msg($s, 1015); $out = pb_msg($s, 1014);
     $alerts = [];
-    foreach ((array)$al as $f => $vals) if ($vals[0][0] === 0 && $vals[0][1]) $alerts[] = SL_ALERTS[$f] ?? "Varsel #$f";
+    foreach ((array)$al as $f => $vals) if ($vals[0][0] === 0 && $vals[0][1]) $alerts[] = SL_ALERTS[$f] ?? "Alert #$f";
     $outage = null;
     if ($out) {
         $cause = pb_int($out, 1) ?? 0;
-        $outage = ['cause' => SL_OUTAGE[$cause] ?? "årsak $cause", 'code' => $cause, 'start' => (int)floor((pb_int($out, 2) ?? 0) / 1e9),
+        $outage = ['cause' => SL_OUTAGE[$cause] ?? "cause $cause", 'code' => $cause, 'start' => (int)floor((pb_int($out, 2) ?? 0) / 1e9),
                    'dur' => round((pb_int($out, 3) ?? 0) / 1e9, 1)];
     }
     $v = [
@@ -180,7 +180,7 @@ function sl_status(array $cfg): array {
         'eth' => pb_int($s, 1016), 'snr_ok' => isset($s[1018]) ? pb_bool($s, 1018) : null,
         'alerts' => $alerts, 'outage' => $outage,
     ];
-    $v['state'] = $outage ? 'Ute: ' . $outage['cause'] : ($v['cob'] ? 'Hindret' : 'Tilkoblet');
+    $v['state'] = $outage ? 'Outage: ' . $outage['cause'] : ($v['cob'] ? 'Obstructed' : 'Connected');
     $v['level'] = $outage ? 'dn' : (($v['cob'] || $alerts || ($v['drop'] ?? 0) > 0.05) ? 'wn' : 'ok');
     return $v;
 }

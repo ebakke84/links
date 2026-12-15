@@ -5,6 +5,7 @@ declare(strict_types=1);
 
 const VULN_SEVERITIES = ['critical', 'high', 'medium', 'low'];
 const VULN_SEV_NO = ['critical' => 'Kritisk', 'high' => 'Høy', 'medium' => 'Middels', 'low' => 'Lav'];
+const VULN_SEV_EN = ['critical' => 'Critical', 'high' => 'High', 'medium' => 'Medium', 'low' => 'Low'];   // forsiden
 function sev_rank(string $s): int { return ['critical' => 4, 'high' => 3, 'medium' => 2, 'low' => 1][$s] ?? 0; }
 function sev_max(string $a, string $b): string { return sev_rank($a) >= sev_rank($b) ? $a : $b; }
 

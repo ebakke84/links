@@ -2,6 +2,15 @@
 
 Endringer i grove trekk, nyeste først. Oppdateres for hver versjon.
 
+## 1.13.0 – 2026-12-15
+
+- **Forsiden er nå på engelsk – og bare engelsk.** Links, Monitor og Tools med alle widgets, verktøy, dialoger, hurtigsøket (⌘K), FortiGate-kort og -detaljer, Starlink og overvåkingsdialogen.
+  - Tall og datoer vises på engelsk (punktum som desimaltegn, «h» for timer).
+  - Feilmeldinger fra verktøyene (portskanner, ping, DNS, e-post- og SSL-sjekk) er også på engelsk.
+  - Nye hendelser fra overvåkingen og FortiGate/Starlink skrives på engelsk. Eldre hendelser beholder den teksten de ble lagret med.
+- **Admin og Sikkerhet er fortsatt på norsk** inntil videre.
+- Standardtekstene under Admin → Tekster er nå engelske. Egne tekster du har lagret fra før vinner fortsatt – tøm feltet for å få engelsk.
+
 ## 1.12.0 – 2026-12-15
 
 - **Verktøy samlet:** Kalkulatorer og Diff ligger nå under **Verktøy**, så toppmenyen er Lenker · Monitor · Verktøy.

@@ -98,10 +98,11 @@ function scan_is_due(array $cfg, int $lastStart, int $now): bool {
     return $slot !== null && max($lastStart, (int)$cfg['schedule']['set_at']) < $slot;
 }
 
-function scan_fmt_time(?int $ts): string {
+function scan_fmt_time(?int $ts, bool $en = false): string {
     if (!$ts) return '–';
     $d = date('Y-m-d', $ts);
-    $day = $d === date('Y-m-d') ? 'i dag' : ($d === date('Y-m-d', strtotime('-1 day')) ? 'i går' : ($d === date('Y-m-d', strtotime('+1 day')) ? 'i morgen' : date('d.m.Y', $ts)));
+    $w = $en ? ['today', 'yesterday', 'tomorrow'] : ['i dag', 'i går', 'i morgen'];
+    $day = $d === date('Y-m-d') ? $w[0] : ($d === date('Y-m-d', strtotime('-1 day')) ? $w[1] : ($d === date('Y-m-d', strtotime('+1 day')) ? $w[2] : date('d.m.Y', $ts)));
     return $day . ' ' . date('H:i', $ts);
 }
 function scan_fmt_dur(int $s): string {

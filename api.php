@@ -20,7 +20,7 @@ function out(array $data): never {
 
 // CSRF-sperre: en fremmed nettside kan ikke sende egendefinerte headere på tvers
 // av domener uten preflight, så kall uten denne avvises.
-if (($_SERVER['HTTP_X_PORTAL'] ?? '') !== '1') fail(403, 'Mangler X-Portal-header');
+if (($_SERVER['HTTP_X_PORTAL'] ?? '') !== '1') fail(403, 'Missing X-Portal header');
 
 // Gyldig IP eller hostnavn. Avviser ledende '-' (argument-injeksjon) og
 // prefiks som udp:// eller unix://. Tillater '_' (f.eks. _dmarc.domene.no).
@@ -88,13 +88,13 @@ $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 // ---------------------------------------------------------------------
 if ($api === 'links') {
     if ($method === 'GET') out(['links' => load_links(), 'rev' => json_rev('links.json')]);
-    if ($method !== 'POST') fail(405, 'Bare GET og POST');
+    if ($method !== 'POST') fail(405, 'Only GET and POST');
 
     $raw = (string)file_get_contents('php://input');
-    if (strlen($raw) > MAX_BODY_BYTES) fail(413, 'For mye data');
+    if (strlen($raw) > MAX_BODY_BYTES) fail(413, 'Too much data');
     $in = json_decode($raw, true);
     if (!is_array($in) || !isset($in['links']) || !is_array($in['links']) || !is_list_array($in['links'])) {
-        fail(400, 'Ugyldig format – ingenting er lagret');
+        fail(400, 'Invalid format – nothing was saved');
     }
     $links = [];
     foreach ($in['links'] as $l) {
@@ -104,7 +104,7 @@ if ($api === 'links') {
     try {
         $rev = with_lock(function () use ($in, $links) {
             if (isset($in['rev']) && is_string($in['rev']) && $in['rev'] !== json_rev('links.json')) {
-                fail(409, 'Lenkene er endret et annet sted siden siden ble lastet. Lista er oppdatert – gjør endringen på nytt.');
+                fail(409, 'The links were changed elsewhere after the page was loaded. The list has been refreshed – make the change again.');
             }
             write_json('links.json', ['links' => $links], true);
             return json_rev('links.json');
@@ -120,13 +120,13 @@ if ($api === 'links') {
 // ---------------------------------------------------------------------
 if ($api === 'layout') {
     if ($method === 'GET') out(['layout' => setting('dashboard')]);
-    if ($method !== 'POST') fail(405, 'Bare GET og POST');
+    if ($method !== 'POST') fail(405, 'Only GET and POST');
     $raw = (string)file_get_contents('php://input');
-    if (strlen($raw) > 65536) fail(413, 'For mye data');
+    if (strlen($raw) > 65536) fail(413, 'Too much data');
     $in = json_decode($raw, true);
-    if (!is_array($in) || !array_key_exists('layout', $in)) fail(400, 'Ugyldig format');
+    if (!is_array($in) || !array_key_exists('layout', $in)) fail(400, 'Invalid format');
     $layout = $in['layout'] === null ? null : dash_clean($in['layout']);
-    if ($in['layout'] !== null && $layout === null) fail(400, 'Ugyldig oppsett');
+    if ($in['layout'] !== null && $layout === null) fail(400, 'Invalid layout');
     try { save_settings(['dashboard' => $layout]); } catch (RuntimeException $e) { fail(500, $e->getMessage()); }
     out(['status' => 'ok', 'layout' => $layout]);
 }
@@ -148,7 +148,7 @@ if ($api === 'mon' || $api === 'mon_hist') {
     }
     $id = (string)($_GET['id'] ?? '');
     $mons = mon_all();
-    if (!isset($mons[$id])) fail(404, 'Ukjent sjekk');
+    if (!isset($mons[$id])) fail(404, 'Unknown check');
     $range = in_array($_GET['range'] ?? '', ['1h', '6h', '24h', '7d'], true) ? $_GET['range'] : '24h';
     $pub = array_values(array_filter(mon_public(), fn($x) => $x['id'] === $id))[0] ?? null;
     out(['check' => $pub, 'hist' => mon_history($id, $range), 'events' => mon_events($id, 30), 'range' => $range]);
@@ -159,7 +159,7 @@ if ($api === 'fgt_detail') {
     $id = (string)($_GET['id'] ?? '');
     $dev = null;
     foreach (fgt_devices() as $d) if ($d['id'] === $id) $dev = $d;
-    if (!$dev) fail(404, 'Ukjent enhet');
+    if (!$dev) fail(404, 'Unknown device');
     $ranges = ['1h' => 3600, '6h' => 21600, '24h' => 86400, '7d' => 7 * 86400];
     $sec = $ranges[$_GET['range'] ?? '24h'] ?? 86400;
     $view = fgt_status($dev);
@@ -184,12 +184,12 @@ if ($api === 'tools') {
     // Portskanner
     if ($action === 'port_scan') {
         $target = trim($_GET['target'] ?? '');
-        if (!validHost($target)) fail(400, 'Ugyldig mål');
+        if (!validHost($target)) fail(400, 'Invalid target');
 
         $ports = array_map('intval', explode(',', $_GET['ports'] ?? ''));
         $ports = array_values(array_unique(array_filter($ports, fn($p) => $p > 0 && $p <= 65535)));
-        if (!$ports) fail(400, 'Mangler porter');
-        if (count($ports) > MAX_PORTS_PER_REQUEST) fail(400, 'Maks ' . MAX_PORTS_PER_REQUEST . ' porter per kall');
+        if (!$ports) fail(400, 'Missing ports');
+        if (count($ports) > MAX_PORTS_PER_REQUEST) fail(400, 'Max ' . MAX_PORTS_PER_REQUEST . ' ports per request');
 
         // Alle portene kobles opp samtidig (ikke-blokkerende), og svarene samles med
         // stream_select – en hel batch er ferdig på maks ~1 s i stedet for 0,5 s per port.
@@ -203,7 +203,7 @@ if ($api === 'tools') {
             } else {
                 $aaaa = @dns_get_record($target, DNS_AAAA);
                 if ($aaaa && !empty($aaaa[0]['ipv6'])) $resolved = $aaaa[0]['ipv6'];
-                else fail(502, "Kunne ikke slå opp «{$target}»");
+                else fail(502, "Could not resolve “{$target}”");
             }
         }
         $host = sockHost($resolved);
@@ -240,11 +240,11 @@ if ($api === 'tools') {
         $server = trim($_GET['server'] ?? '');
         $types  = ['A', 'AAAA', 'MX', 'TXT', 'CNAME', 'NS', 'SOA', 'PTR', 'SRV', 'CAA', 'ANY'];
 
-        if (!validHost($domain))                    fail(400, 'Ugyldig domene');
-        if (!in_array($type, $types, true))         fail(400, 'Ugyldig posttype');
-        if ($server !== '' && !validHost($server))  fail(400, 'Ugyldig DNS-server');
+        if (!validHost($domain))                    fail(400, 'Invalid domain');
+        if (!in_array($type, $types, true))         fail(400, 'Invalid record type');
+        if ($server !== '' && !validHost($server))  fail(400, 'Invalid DNS server');
 
-        if (!function_exists('exec')) fail(500, 'exec() er slått av på serveren');
+        if (!function_exists('exec')) fail(500, 'exec() is disabled on the server');
         $cmd = 'nslookup -timeout=3 -type=' . $type . ' ' . escapeshellarg($domain)
              . ($server !== '' ? ' ' . escapeshellarg($server) : '') . ' 2>&1';
         exec($cmd, $out);
@@ -263,7 +263,7 @@ if ($api === 'tools') {
             $port   = (int)$m[2];
         }
         $target = trim($target, '[]');
-        if (!validHost($target) || $port < 1 || $port > 65535) fail(400, 'Ugyldig mål');
+        if (!validHost($target) || $port < 1 || $port > 65535) fail(400, 'Invalid target');
 
         $context = stream_context_create(['ssl' => [
             'capture_peer_cert' => true,
@@ -272,12 +272,12 @@ if ($api === 'tools') {
             'peer_name'         => $target,   // SNI
         ]]);
         $client = @stream_socket_client('ssl://' . sockHost($target) . ":$port", $errno, $errstr, 3, STREAM_CLIENT_CONNECT, $context);
-        if (!$client) fail(502, "Fikk ikke kontakt, eller ingen SSL på port $port");
+        if (!$client) fail(502, "No connection, or no SSL on port $port");
 
         $params   = stream_context_get_params($client);
         $certinfo = @openssl_x509_parse($params['options']['ssl']['peer_certificate'] ?? '');
         fclose($client);
-        if (!$certinfo) fail(502, 'Kunne ikke lese sertifikatet');
+        if (!$certinfo) fail(502, 'Could not read the certificate');
 
         $cn = $certinfo['subject']['CN'] ?? '';
         if (is_array($cn)) $cn = implode(', ', $cn);
@@ -287,7 +287,7 @@ if ($api === 'tools') {
             if (stripos($e, 'DNS:') === 0)            $san[] = strtolower(substr($e, 4));
             elseif (stripos($e, 'IP Address:') === 0) $san[] = strtolower(trim(substr($e, 11)));
         }
-        $issuer = $certinfo['issuer']['O'] ?? $certinfo['issuer']['CN'] ?? 'Ukjent utsteder';
+        $issuer = $certinfo['issuer']['O'] ?? $certinfo['issuer']['CN'] ?? 'Unknown issuer';
         if (is_array($issuer)) $issuer = implode(', ', $issuer);
 
         $validTo = $certinfo['validTo_time_t'];
@@ -309,8 +309,8 @@ if ($api === 'tools') {
     if ($action === 'ping') {
         $target = trim($_GET['target'] ?? '');
         $count  = max(1, min(50, (int)($_GET['count'] ?? 10)));
-        if (!validHost($target)) fail(400, 'Ugyldig mål');
-        if (!function_exists('exec')) fail(500, 'exec() er slått av på serveren');
+        if (!validHost($target)) fail(400, 'Invalid target');
+        if (!function_exists('exec')) fail(500, 'exec() is disabled on the server');
 
         $deadline = (int)ceil($count * 0.2) + 2;
         set_time_limit($deadline + 15);
@@ -322,7 +322,7 @@ if ($api === 'tools') {
             if (preg_match('/icmp_seq=(\d+).*time=([\d.]+)\s*ms/', $line, $m)) $replies[(int)$m[1]] = (float)$m[2];
         }
         if (!preg_match('/(\d+) packets transmitted, (\d+) (?:packets )?received/', $raw, $m)) {
-            fail(502, trim($raw) ?: 'Ping feilet');
+            fail(502, trim($raw) ?: 'Ping failed');
         }
         $sent = (int)$m[1];
         $recv = (int)$m[2];
@@ -353,7 +353,7 @@ if ($api === 'tools') {
     // E-postsjekk: MX, SPF, DMARC, DKIM
     if ($action === 'mail') {
         $domain = strtolower(rtrim(trim($_GET['domain'] ?? ''), '.'));
-        if (!validHost($domain) || filter_var($domain, FILTER_VALIDATE_IP) !== false) fail(400, 'Ugyldig domene');
+        if (!validHost($domain) || filter_var($domain, FILTER_VALIDATE_IP) !== false) fail(400, 'Invalid domain');
         set_time_limit(60);
 
         $checks = [];
@@ -365,17 +365,17 @@ if ($api === 'tools') {
         $mx = @dns_get_record($domain, DNS_MX) ?: [];
         usort($mx, fn($a, $b) => $a['pri'] <=> $b['pri']);
         $mx = array_map(fn($r) => ['pri' => $r['pri'], 'target' => $r['target']], $mx);
-        if (!$mx) $add('warn', 'MX', 'Ingen MX – e-post faller tilbake til A-posten, eller domenet tar ikke imot e-post');
-        elseif (count($mx) === 1 && in_array($mx[0]['target'], ['', '.'], true)) $add('info', 'MX', 'Null MX (RFC 7505) – domenet tar uttrykkelig ikke imot e-post');
+        if (!$mx) $add('warn', 'MX', 'No MX – mail falls back to the A record, or the domain does not accept mail');
+        elseif (count($mx) === 1 && in_array($mx[0]['target'], ['', '.'], true)) $add('info', 'MX', 'Null MX (RFC 7505) – the domain explicitly accepts no mail');
         else $add('ok', 'MX', count($mx) . ' MX-post(er) funnet');
 
         // SPF
         $spfRecords = array_values(array_filter(txtRecords($domain), fn($t) => stripos($t, 'v=spf1') === 0));
         $spf = ['records' => $spfRecords, 'lookups' => null, 'includes' => [], 'all' => null];
         if (!$spfRecords) {
-            $add('error', 'SPF', 'Ingen SPF-post');
+            $add('error', 'SPF', 'No SPF record');
         } elseif (count($spfRecords) > 1) {
-            $add('error', 'SPF', 'Flere SPF-poster – mottakere tolker dette som permerror');
+            $add('error', 'SPF', 'Multiple SPF records – receivers treat this as permerror');
         } else {
             $seen = [];
             $n = spfLookups($spfRecords[0], 0, $seen);
@@ -383,17 +383,17 @@ if ($api === 'tools') {
             $spf['includes'] = array_keys($seen);
             if (preg_match('/(?:^|\s)([+\-~?]?)all\b/i', $spfRecords[0], $m)) $spf['all'] = ($m[1] ?: '+') . 'all';
 
-            if ($n > 10)     $add('error', 'SPF', "$n DNS-oppslag – over grensen på 10 (permerror)");
-            elseif ($n >= 8) $add('warn', 'SPF', "$n DNS-oppslag – nær grensen på 10");
+            if ($n > 10)     $add('error', 'SPF', "$n DNS lookups – over the limit of 10 (permerror)");
+            elseif ($n >= 8) $add('warn', 'SPF', "$n DNS lookups – close to the limit of 10");
             else             $add('ok', 'SPF', "$n DNS-oppslag av maks 10");
 
             switch ($spf['all']) {
-                case '-all': $add('ok', 'SPF', 'Slutter med -all (hard fail)'); break;
-                case '~all': $add('ok', 'SPF', 'Slutter med ~all (soft fail)'); break;
-                case '?all': $add('warn', 'SPF', 'Slutter med ?all (nøytral) – gir ingen beskyttelse'); break;
-                case '+all': $add('error', 'SPF', 'Slutter med +all – alle kan sende som domenet'); break;
+                case '-all': $add('ok', 'SPF', 'Ends with -all (hard fail)'); break;
+                case '~all': $add('ok', 'SPF', 'Ends with ~all (soft fail)'); break;
+                case '?all': $add('warn', 'SPF', 'Ends with ?all (neutral) – gives no protection'); break;
+                case '+all': $add('error', 'SPF', 'Ends with +all – anyone can send as the domain'); break;
                 default:
-                    if (stripos($spfRecords[0], 'redirect=') === false) $add('warn', 'SPF', 'Mangler «all» og redirect');
+                    if (stripos($spfRecords[0], 'redirect=') === false) $add('warn', 'SPF', 'Missing “all” and redirect');
             }
         }
 
@@ -401,9 +401,9 @@ if ($api === 'tools') {
         $dmRecords = array_values(array_filter(txtRecords("_dmarc.$domain"), fn($t) => stripos($t, 'v=DMARC1') === 0));
         $dmarc = ['records' => $dmRecords, 'tags' => []];
         if (!$dmRecords) {
-            $add('error', 'DMARC', "Ingen DMARC-post på _dmarc.$domain");
+            $add('error', 'DMARC', "No DMARC record at _dmarc.$domain");
         } elseif (count($dmRecords) > 1) {
-            $add('error', 'DMARC', 'Flere DMARC-poster – DMARC blir ignorert');
+            $add('error', 'DMARC', 'Multiple DMARC records – DMARC is ignored');
         } else {
             foreach (explode(';', $dmRecords[0]) as $part) {
                 $kv = array_map('trim', explode('=', $part, 2));
@@ -412,11 +412,11 @@ if ($api === 'tools') {
             $p = strtolower($dmarc['tags']['p'] ?? '');
             if ($p === 'reject')         $add('ok', 'DMARC', 'Policy p=reject');
             elseif ($p === 'quarantine') $add('ok', 'DMARC', 'Policy p=quarantine');
-            elseif ($p === 'none')       $add('warn', 'DMARC', 'Policy p=none – bare overvåking, ingen håndheving');
-            else                         $add('error', 'DMARC', 'Mangler eller ugyldig p=');
-            if (isset($dmarc['tags']['pct']) && (int)$dmarc['tags']['pct'] < 100) $add('info', 'DMARC', 'pct=' . (int)$dmarc['tags']['pct'] . ' – policyen gjelder bare deler av e-posten');
-            if (empty($dmarc['tags']['rua'])) $add('warn', 'DMARC', 'Mangler rua= – du får ingen samlerapporter');
-            if (isset($dmarc['tags']['sp'])) $add('info', 'DMARC', 'Policy for underdomener sp=' . $dmarc['tags']['sp']);
+            elseif ($p === 'none')       $add('warn', 'DMARC', 'Policy p=none – monitoring only, no enforcement');
+            else                         $add('error', 'DMARC', 'Missing or invalid p=');
+            if (isset($dmarc['tags']['pct']) && (int)$dmarc['tags']['pct'] < 100) $add('info', 'DMARC', 'pct=' . (int)$dmarc['tags']['pct'] . ' – the policy applies to only part of the mail');
+            if (empty($dmarc['tags']['rua'])) $add('warn', 'DMARC', 'Missing rua= – you get no aggregate reports');
+            if (isset($dmarc['tags']['sp'])) $add('info', 'DMARC', 'Policy for subdomains sp=' . $dmarc['tags']['sp']);
         }
 
         // DKIM — vanlige selectorer + egne
@@ -433,15 +433,15 @@ if ($api === 'tools') {
                 $info['key'] = 'ed25519';
             } elseif (preg_match('/(?:^|;)\s*p\s*=\s*([A-Za-z0-9+\/=\s]*)/', $txt, $m)) {
                 $b = strlen(base64_decode(preg_replace('/\s+/', '', $m[1])) ?: '');
-                $info['key'] = $b === 0 ? 'trukket' : ($b <= 170 ? 'RSA ~1024' : ($b <= 310 ? 'RSA ~2048' : 'RSA ~4096'));
+                $info['key'] = $b === 0 ? 'revoked' : ($b <= 170 ? 'RSA ~1024' : ($b <= 310 ? 'RSA ~2048' : 'RSA ~4096'));
             }
             $dkim[] = $info;
         }
-        if (!$dkim) $add('warn', 'DKIM', 'Fant ingen DKIM-nøkkel på vanlige selectorer – skriv inn din selector');
+        if (!$dkim) $add('warn', 'DKIM', 'No DKIM key found on common selectors – enter your selector');
         foreach ($dkim as $d) {
-            if ($d['key'] === 'trukket')       $add('info', 'DKIM', "Selector {$d['selector']}: tom p= (nøkkel trukket tilbake)");
-            elseif ($d['key'] === 'RSA ~1024') $add('warn', 'DKIM', "Selector {$d['selector']}: 1024-bit nøkkel – 2048 anbefales");
-            else                               $add('ok', 'DKIM', "Selector {$d['selector']}: " . ($d['key'] ?? 'nøkkel funnet'));
+            if ($d['key'] === 'revoked')       $add('info', 'DKIM', "Selector {$d['selector']}: empty p= (key revoked)");
+            elseif ($d['key'] === 'RSA ~1024') $add('warn', 'DKIM', "Selector {$d['selector']}: 1024-bit key – 2048 recommended");
+            else                               $add('ok', 'DKIM', "Selector {$d['selector']}: " . ($d['key'] ?? 'key found'));
         }
 
         out(compact('domain', 'mx', 'spf', 'dmarc', 'dkim', 'checks'));
@@ -533,4 +533,4 @@ if ($api === 'status') {
     out($res);
 }
 
-fail(404, 'Ukjent API-kall');
+fail(404, 'Unknown API call');
