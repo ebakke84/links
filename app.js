@@ -93,6 +93,67 @@ function toast(msg, type = 'ok', ms = 2600) {
   setInterval(tick, 4000);
 })();
 
+// Tabeller med class="tt": klikk på en kolonne for å sortere, og data-filter gir et søkefelt over tabellen.
+// En celle kan ha data-v med verdien det skal sorteres på (tidspunkt, IP som tall, alvorlighet …).
+(function tableTools() {
+  const ipNum = (s) => { const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?!\d)/.exec(s); return m ? ((+m[1] * 256 + +m[2]) * 256 + +m[3]) * 256 + +m[4] : null; };
+  const numOf = (s) => (/^-?\d[\d\s]*([.,]\d+)?$/.test(s) ? parseFloat(s.replace(/\s/g, '').replace(',', '.')) : null);
+  const val = (td) => (td ? (td.dataset.v ?? td.textContent.replace(/\s+/g, ' ').trim()) : '');
+  const cmp = (a, b) => {
+    const ia = ipNum(a), ib = ipNum(b);
+    if (ia !== null && ib !== null) return ia - ib;
+    const na = numOf(a), nb = numOf(b);
+    if (na !== null && nb !== null) return na - nb;
+    if (a === '' && b !== '') return 1;
+    if (b === '' && a !== '') return -1;
+    return a.localeCompare(b, 'nb', { numeric: true, sensitivity: 'base' });
+  };
+  document.querySelectorAll('table.tt').forEach((t) => {
+    const body = t.tBodies[0];
+    if (!body || !t.tHead) return;
+    const ths = [...t.tHead.rows[0].cells];
+    ths.forEach((th, i) => {
+      if (th.classList.contains('nosort') || !th.textContent.trim()) return;
+      th.classList.add('sort-th');
+      th.tabIndex = 0;
+      th.title = th.title || 'Klikk for å sortere';
+      const go = () => {
+        const dir = th.dataset.dir === 'asc' ? 'desc' : 'asc';
+        ths.forEach((x) => { delete x.dataset.dir; x.removeAttribute('aria-sort'); });
+        th.dataset.dir = dir;
+        th.setAttribute('aria-sort', dir === 'asc' ? 'ascending' : 'descending');
+        const rows = [...body.rows];
+        rows.sort((r1, r2) => (dir === 'asc' ? 1 : -1) * cmp(val(r1.cells[i]), val(r2.cells[i])));
+        rows.forEach((r) => body.appendChild(r));
+      };
+      th.addEventListener('click', (e) => { if (!e.target.closest('.help-q, input, a, button')) go(); });
+      th.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+    });
+    if (t.dataset.filter === undefined || body.rows.length < 6) return;
+    const bar = document.createElement('div');
+    bar.className = 'tt-bar';
+    const inp = document.createElement('input');
+    inp.type = 'search'; inp.placeholder = t.dataset.filter || 'Filtrer …'; inp.autocomplete = 'off';
+    const cnt = document.createElement('span');
+    cnt.className = 'muted small';
+    bar.append(inp, cnt);
+    t.parentNode.insertBefore(bar, t);
+    const upd = () => {
+      const q = inp.value.trim().toLowerCase();
+      let n = 0;
+      [...body.rows].forEach((r) => {
+        const hay = (r.textContent + ' ' + [...r.querySelectorAll('input')].map((x) => x.value).join(' ')).toLowerCase();
+        r.hidden = !!q && !q.split(/\s+/).every((w) => hay.includes(w));
+        if (!r.hidden) n++;
+      });
+      cnt.textContent = q ? `${n} av ${body.rows.length}` : `${body.rows.length} rader`;
+    };
+    inp.addEventListener('input', upd);
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') e.preventDefault(); });   // ikke send skjemaet tabellen ligger i
+    upd();
+  });
+})();
+
 // Sikkerhet: velg flere funn, skriv ut rapport
 (function secPage() {
   const bulk = document.getElementById('bulk');
@@ -108,7 +169,7 @@ function toast(msg, type = 'ok', ms = 2600) {
       if (all) { all.checked = k > 0 && k === cbs().length; all.indeterminate = k > 0 && k < cbs().length; }
     };
     bulk.addEventListener('change', (e) => {
-      if (e.target === all) cbs().forEach((c) => { c.checked = all.checked; });
+      if (e.target === all) cbs().forEach((c) => { if (!c.closest('tr').hidden) c.checked = all.checked; });
       upd();
     });
     upd();

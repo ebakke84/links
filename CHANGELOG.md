@@ -2,6 +2,14 @@
 
 Endringer i grove trekk, nyeste først. Oppdateres for hver versjon.
 
+## 1.11.0 – 2026-12-15
+
+- **Sortering og filter i Sikkerhet:** klikk på en kolonneoverskrift for å sortere. Funn, Enheter, nettverksskannets verter, agenter, brukere, oppdateringer, pakker og sjekkene under Admin → Overvåking kan sorteres. IP-adresser sorteres som tall og datoer etter tid. Lengre lister har også et søkefelt rett over tabellen som filtrerer mens du skriver.
+- **Enheter kan filtreres** på med eller uten agent, bare sett i skann, med eller uten åpne funn, laveste alvorlighet, lokasjon og kunde.
+- **Ryddigere visning:** kolonnen med alvorlighet er smal overalt, så teksten står rett ved siden av (Prioriter først, Funn og Rapport). Tallene i rapporten står på én rad, og det er bedre luft under tabeller.
+- **Retting:** agentsiden sa at en v4-agent «ikke kan Sjekk nå eller oppdatere seg selv». Den meldingen gjelder bare v1. Nyere agenter får i stedet beskjed om at de oppdaterer seg selv.
+- Små rettinger: «1 sikkerhetsoppdatering» i entall, og «0» i stedet for «−0» i rapporten.
+
 ## 1.10.4 – 2026-12-15
 
 - **Dokumentasjon gjennomgått:** filoversikten, Monitor, timerne skriptet setter opp, og et nytt og utvidet avsnitt om feilsøking av agenter. Det har en tabell over hva `--status` viser og hva du gjør, hvordan du rydder en agent som henger, og hvordan du legger inn nyeste agent for hånd.

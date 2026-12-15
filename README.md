@@ -618,6 +618,8 @@ Monitor-fanen viser overvåking som kjøres **fra serveren** av `linkportal-mon.
 | **Rapport** | Utskriftsvennlig rapport (Skriv ut / PDF) for en periode og eventuelt én kunde: score, sammendrag, nye og løste funn, viktigste åpne funn, enheter og akseptert risiko |
 | **Innstillinger** | Frister, varsling, KEV/EPSS, kunder og lokasjoner, og hvilke kilder som er i bruk |
 
+**Sortering og filter:** klikk på en kolonneoverskrift for å sortere (▲/▼). IP-adresser sorteres som tall og datoer etter tid. Lengre lister har et søkefelt rett over tabellen, som filtrerer mens du skriver. Funn og Enheter har i tillegg filtre øverst, som går på hele databasen: status, alvorlighet, kilde, kunde, lokasjon, KEV, over frist, og med eller uten agent eller åpne funn.
+
 ### Livsløp for funn
 
 Hvert funn har status **åpen**, **godkjent** eller **løst**, med først sett, sist sett og historikk.

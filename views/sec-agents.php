@@ -40,9 +40,11 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Enhet
         <button class="btn small primary" title="Agenten sender ny rapport innen 1–2 minutter">⟳ Sjekk nå</button></form><?= help('Ber agenten sende en ny rapport med en gang, i stedet for å vente på neste time. Nyttig rett etter at du har oppdatert maskinen. Agenten spør portalen hvert minutt (Windows: hvert 2. minutt), så det tar 1–2 minutter. Siden oppdateres av seg selv.') ?><?php endif; ?>
     </div>
   </div>
-  <?php if ($av < AGENT_LATEST): ?><p class="flash warn small">Agenten er v<?= $av ?> og kan ikke «Sjekk nå» eller oppdatere seg selv. Kjør installasjonskommandoen (Legg til agent) én gang på maskinen – etter det oppdaterer den seg selv.</p><?php endif; ?>
+  <?php $av = max($av, (int)($contact['version'] ?? 0));
+  if ($av < 2): ?><p class="flash warn small">Agenten er v<?= $av ?> og kan ikke «Sjekk nå» eller oppdatere seg selv. Kjør installasjonskommandoen (Legg til agent) én gang på maskinen – etter det oppdaterer den seg selv.</p>
+  <?php elseif ($av < AGENT_LATEST): ?><p class="flash small">Agenten er v<?= $av ?>, nyeste er v<?= AGENT_LATEST ?>. Den oppdaterer seg selv ved neste kontakt med portalen (innen et par minutter).<?= $online ? '' : ' Den har ikke kontakt nå – se Feilsøking i README for å legge inn nyeste versjon for hånd.' ?></p><?php endif; ?>
   <?php if (!empty($contact['error'])): ?><p class="flash warn small"><strong>Agenten meldte feil</strong> <?= h(date('d.m H:i', (int)strtok($contact['error'], ' '))) ?>: <?= h(preg_replace('/^\d+ /', '', $contact['error'])) ?></p><?php endif; ?>
-  <?php if (!$online): ?><p class="flash err small">Ingen kontakt siden <?= h(date('d.m H:i', agent_last_contact($ag))) ?>. Kjør <code>sudo linkportal-agent --status</code> på maskinen for å se hvorfor.</p><?php endif; ?>
+  <?php if (!$online): ?><p class="flash err small">Ingen kontakt siden <?= h(date('d.m H:i', agent_last_contact($ag))) ?>. Kjør <code>sudo /usr/local/sbin/linkportal-agent --status</code> på maskinen for å se hvorfor.</p><?php endif; ?>
   <dl class="agent-meta">
     <div><dt>Vertsnavn</dt><dd class="mono"><?= h($m['fqdn'] ?? $ag['hostname'] ?? '') ?></dd></div>
     <div><dt>IP</dt><dd class="mono"><?= h(str_replace(',', ', ', $m['ips'] ?? '')) ?: h($ag['ip'] ?? '') ?></dd></div>
@@ -136,7 +138,7 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Enhet
   <div class="card">
     <h2>Brukere <span class="muted">– <?= ($ag['os_family'] ?? '') === 'windows' ? 'lokale og medlemmer av Administratorer' : 'med innlogging eller sudo' ?></span></h2>
     <?php if (!$rp['users']): ?><p class="muted small">Ingen data.</p><?php else: ?>
-    <table class="list admin">
+    <table class="list admin tt">
       <thead><tr><th>Bruker</th><th>Rolle</th><th>Detaljer</th></tr></thead>
       <tbody>
       <?php foreach ($rp['users'] as $u): ?>
@@ -166,7 +168,7 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Enhet
 <?php if ($rp['updates']): ?>
 <details class="card">
   <summary><h2>Ventende oppdateringer <span class="muted">– <?= count($rp['updates']) ?>, <?= (int)($d['updates_security'] ?? 0) ?> sikkerhet</span></h2></summary>
-  <table class="list admin">
+  <table class="list admin tt" data-filter="Filtrer oppdateringer …">
     <thead><tr><th><?= ($ag['os_family'] ?? '') === 'windows' ? 'KB' : 'Pakke' ?></th><th><?= ($ag['os_family'] ?? '') === 'windows' ? 'Tittel' : 'Versjon' ?></th><th></th></tr></thead>
     <tbody>
     <?php foreach ($rp['updates'] as $u): ?>
@@ -181,7 +183,7 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Enhet
 
 <details class="card">
   <summary><h2><?= ($ag['os_family'] ?? '') === 'windows' ? 'Installerte programmer' : 'Installerte pakker' ?> <span class="muted">– <?= count($rp['packages']) ?></span></h2></summary>
-  <table class="list admin">
+  <table class="list admin tt" data-filter="Filtrer pakker: navn, versjon …">
     <thead><tr><th>Navn</th><th>Versjon</th><th><?= ($ag['os_family'] ?? '') === 'windows' ? 'Utgiver' : 'Kildepakke' ?></th></tr></thead>
     <tbody>
     <?php foreach ($rp['packages'] as $pk): ?>
@@ -216,8 +218,8 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Enhet
     <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="agent_check"><input type="hidden" name="t" value="agents"><input type="hidden" name="id" value="all"><button class="btn small" title="Alle agenter (v2+) sender ny rapport innen 1–2 minutter">⟳ Sjekk alle</button></form><?= help('Ber alle agenter (v2 og nyere) sende ny rapport innen et par minutter.') ?>
     <?php if (!$adding): ?><a class="btn primary small" href="?t=agents&amp;add=1"><svg class="i"><use href="#i-plus"/></svg> Legg til agent</a><?php endif; ?>
   </div>
-  <table class="list admin agents">
-    <thead><tr><th>Maskin</th><th>OS</th><th>IP</th><th>Sist sett</th><th>Funn</th><th>Oppdateringer</th></tr></thead>
+  <table class="list admin agents tt" data-filter="Filtrer maskiner: navn, OS, IP …">
+    <thead><tr><th>Maskin</th><th>OS</th><th>IP</th><th>Sist kontakt</th><th>Funn</th><th>Oppdateringer</th></tr></thead>
     <tbody>
     <?php foreach ($list as $ag): $dd = $ag['data'] ?? []; ?>
       <tr>
@@ -225,9 +227,9 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Enhet
           <?php if (($ag['name'] ?? '') !== ''): ?><span class="muted small mono"> <?= h($ag['hostname']) ?></span><?php endif; ?></td>
         <td class="small"><?= h(($dd['os_name'] ?? '') ?: ($ag['os'] ?? '')) ?><?= !empty($dd['eol']) && $dd['eol']['ts'] < time() ? ' <span class="tag gone">uten støtte</span>' : '' ?></td>
         <td class="mono small"><?php $tp = AGENT_TRANSPORT[$ag['transport'] ?? ''] ?? null; if ($tp && $tp[0] !== 'ok'): ?><span class="tag <?= $tp[0] ?>" title="<?= h($tp[2]) ?>"><?= h($tp[1]) ?></span> <?php endif; ?><?= h($ag['ip'] ?? '') ?><?php foreach (sec_assets() as $asx) if (($asx['agent_id'] ?? '') === $ag['id']) { if (!empty($asx['links']['net'])) echo ' <span class="src-b b-net" title="Også sett i nettverksskann">skann</span>'; break; } ?></td>
-        <td class="small<?= $ag['online'] ? '' : ' bad' ?>" title="Sist rapport: <?= h($ago($ag['last_seen'] ?? 0)) ?>"><?= h($ago($ag['contact'])) ?><?= agent_check_pending($ag) ? ' <span class="tag warn">sjekker …</span>' : '' ?></td>
-        <td class="nowrap"><?php $any = false; foreach (VULN_SEVERITIES as $s): if (!$ag['counts'][$s]) continue; $any = true; ?><span class="vc-pill sev-<?= $s ?>"><b><?= (int)$ag['counts'][$s] ?></b> <?= VULN_SEV_NO[$s] ?></span> <?php endforeach; ?><?= $any ? '' : '<span class="vc-pill ok">Ingen</span>' ?></td>
-        <td class="small"><?= (int)($dd['updates_security'] ?? 0) ?> sikk. / <?= (int)($dd['updates_total'] ?? 0) ?><?= !empty($dd['reboot']) ? ' <span class="tag warn">omstart</span>' : '' ?></td>
+        <td data-v="<?= (int)$ag['contact'] ?>" class="small<?= $ag['online'] ? '' : ' bad' ?>" title="Sist rapport: <?= h($ago($ag['last_seen'] ?? 0)) ?>"><?= h($ago($ag['contact'])) ?><?= agent_check_pending($ag) ? ' <span class="tag warn">sjekker …</span>' : '' ?></td>
+        <td class="nowrap" data-v="<?= array_sum(array_map(fn($s) => (int)$ag['counts'][$s] * [1, 100, 10000, 1000000][sev_rank($s) - 1], VULN_SEVERITIES)) ?>"><?php $any = false; foreach (VULN_SEVERITIES as $s): if (!$ag['counts'][$s]) continue; $any = true; ?><span class="vc-pill sev-<?= $s ?>"><b><?= (int)$ag['counts'][$s] ?></b> <?= VULN_SEV_NO[$s] ?></span> <?php endforeach; ?><?= $any ? '' : '<span class="vc-pill ok">Ingen</span>' ?></td>
+        <td class="small" data-v="<?= (int)($dd['updates_security'] ?? 0) * 100000 + (int)($dd['updates_total'] ?? 0) ?>"><?= (int)($dd['updates_security'] ?? 0) ?> sikk. / <?= (int)($dd['updates_total'] ?? 0) ?><?= !empty($dd['reboot']) ? ' <span class="tag warn">omstart</span>' : '' ?></td>
       </tr>
     <?php endforeach; ?>
     </tbody>

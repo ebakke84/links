@@ -15,7 +15,7 @@ sec_register_source([
     'status' => function () {
         $s = agents_summary();
         if (!$s) return [];
-        return ['text' => ($s['total'] - $s['offline']) . ' av ' . $s['total'] . ' på nett' . ($s['security_updates'] ? ' · ' . $s['security_updates'] . ' sikkerhetsoppdateringer' : ''),
+        return ['text' => ($s['total'] - $s['offline']) . ' av ' . $s['total'] . ' på nett' . ($s['security_updates'] ? ' · ' . $s['security_updates'] . ' sikkerhetsoppdatering' . ($s['security_updates'] === 1 ? '' : 'er') : ''),
                 'level' => $s['offline'] ? 'wn' : 'ok', 'link' => 'security.php?t=agents'];
     },
     'collect' => function (?string $only) {

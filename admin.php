@@ -605,15 +605,15 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
 <div class="card">
   <h2>Sjekker <span class="muted">– <?= count($mons) ?></span></h2>
   <?php if (!$mons): ?><p class="muted small">Ingen sjekker ennå. Legg til fra nettverksskannet eller for hånd.</p><?php else: ?>
-  <table class="list admin">
-    <thead><tr><th>Status</th><th>Navn</th><th>Mål</th><th>Kilde</th><th>Intervall</th><th></th></tr></thead>
+  <table class="list admin tt" data-filter="Filtrer sjekker: navn, mål, status …">
+    <thead><tr><th>Status</th><th>Navn</th><th>Mål</th><th>Kilde</th><th>Intervall</th><th class="nosort"></th></tr></thead>
     <tbody>
     <?php foreach ($mons as $id => $m): $s = $mst[$id] ?? []; $st = empty($m['enabled']) ? 'off' : (string)($s['st'] ?? 'unknown'); ?>
       <tr class="<?= empty($m['enabled']) ? 'off' : '' ?>"><td><span class="badge <?= ['up' => 'up', 'down' => 'down', 'warn' => 'warn'][$st] ?? '' ?>" title="<?= h((string)($s['err'] ?? '')) ?>"><?= h(MON_STATE_NO[$st] ?? $st) ?></span></td>
         <td><?= h($m['name'] !== '' ? $m['name'] : mon_group($m)) ?><?php if (($s['st'] ?? '') === 'down' && !empty($s['err'])): ?><div class="small bad"><?= h((string)$s['err']) ?></div><?php endif; ?></td>
         <td class="mono small"><?= h(mon_target($m)) ?></td>
         <td class="small"><?= ['link' => 'Lenke', 'scan' => 'Skann', 'manual' => 'Manuell'][$m['src']] ?? h($m['src']) ?></td>
-        <td class="small"><?= h(MON_INTERVALS[(int)$m['interval']] ?? '') ?></td>
+        <td class="small" data-v="<?= (int)$m['interval'] ?>"><?= h(MON_INTERVALS[(int)$m['interval']] ?? '') ?></td>
         <td class="r nowrap">
           <?php if ($m['src'] !== 'link'): ?><a class="btn small ghost" href="?p=mon&amp;edit=<?= h((string)$id) ?>#ny">Endre</a><?php endif; ?>
           <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="mon_toggle"><input type="hidden" name="p" value="mon"><input type="hidden" name="id" value="<?= h((string)$id) ?>"><button class="btn small ghost"><?= empty($m['enabled']) ? 'Slå på' : 'Slå av' ?></button></form>

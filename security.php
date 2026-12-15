@@ -361,7 +361,7 @@ if ($t === 'oversikt'):
     <?php // Enkeltfunn først – ventende oppdateringer fyller på (de løses gjerne samlet)
     $top = array_slice(array_merge(array_filter($open, fn($x) => $x['kind'] !== 'update' || $x['kev']), array_filter($open, fn($x) => $x['kind'] === 'update' && !$x['kev'])), 0, 8);
     if (!$top): ?><p class="muted small">Ingen åpne funn. 👍</p><?php else: ?>
-    <table class="list admin sec-list"><tbody>
+    <table class="list admin sec-list mini"><tbody>
     <?php foreach ($top as $x): ?>
       <tr><td class="nowrap"><?= $sevPill($x['severity']) ?></td>
         <td><a href="?t=funn&amp;f=<?= h($x['id']) ?>"><?= h($x['title']) ?></a> <?= $kevTag($x) ?> <?= $epssTag($x) ?><div class="muted small"><?= h($x['asset_name']) ?> · <?= h($srcLabel($x['src'])) ?></div></td>
@@ -538,20 +538,20 @@ elseif ($t === 'funn'):
     <?php if ($flt['status'] !== 'accepted'): ?><?= accept_fields() ?><button class="btn small" name="op" value="accept"><?= icon('check') ?> Godkjenn valgte</button><?= help('Godkjente funn telles ikke lenger, men ligger under status «Godkjente» og vises i rapporten som akseptert risiko. Med varighet blir funnet åpent igjen når tiden går ut.') ?><?php endif; ?>
     <?php if ($flt['status'] !== 'open'): ?><button class="btn small" name="op" value="reopen">Gjenåpne valgte</button><?php endif; ?>
   </div>
-  <table class="list admin sec-list findings-tbl">
-    <thead><tr><th><input type="checkbox" class="bulk-all" title="Velg alle"></th><th>Alvorlighet</th><th>Funn</th><th>Enhet</th><th>Først sett</th><th>Frist</th><th class="r">Risiko <?= help('0–10: alvorlighet, pluss om sårbarheten utnyttes aktivt (CISA KEV), sannsynlighet for utnyttelse (EPSS) og om fristen er passert – justert for hvor kritisk enheten er.') ?></th></tr></thead>
+  <table class="list admin sec-list findings-tbl tt" data-filter="Filtrer i listen: tittel, CVE, enhet …">
+    <thead><tr><th class="nosort"><input type="checkbox" class="bulk-all" title="Velg alle"></th><th>Alvorlighet</th><th>Funn</th><th>Enhet</th><th>Først sett</th><th>Frist</th><th class="r">Risiko <?= help('0–10: alvorlighet, pluss om sårbarheten utnyttes aktivt (CISA KEV), sannsynlighet for utnyttelse (EPSS) og om fristen er passert – justert for hvor kritisk enheten er.') ?></th></tr></thead>
     <tbody>
     <?php foreach (array_slice($rows, 0, $max) as $x): ?>
       <tr class="<?= $x['status'] !== 'open' ? 'off' : '' ?>">
         <td><?php if ($x['status'] !== 'resolved'): ?><input type="checkbox" name="fids[]" value="<?= h($x['id']) ?>" class="bulk-cb"><?php endif; ?></td>
-        <td class="nowrap"><?= $sevPill($x['severity']) ?></td>
+        <td class="nowrap" data-v="<?= sev_rank($x['severity']) ?>"><?= $sevPill($x['severity']) ?></td>
         <td><a href="?t=funn&amp;f=<?= h($x['id']) ?>"><?= h($x['title']) ?></a> <?= $kevTag($x) ?> <?= $epssTag($x) ?>
           <?= $x['status'] !== 'open' ? '<span class="tag st-' . h($x['status']) . '">' . h(SEC_STATUS[$x['status']]) . '</span>' : '' ?>
           <?= $x['owner'] !== '' ? '<span class="tag">' . h($x['owner']) . '</span>' : '' ?>
           <div class="muted small"><?= h($srcLabel($x['src'])) ?><?= $x['cves'] ? ' · ' . h(implode(', ', array_slice($x['cves'], 0, 3))) . (count($x['cves']) > 3 ? ' +' . (count($x['cves']) - 3) : '') : '' ?></div></td>
         <td class="small"><?= $assetLink($x['asset'], $x['asset_name']) ?></td>
-        <td class="small nowrap"><?= h(date('d.m.Y', $x['first_seen'])) ?></td>
-        <td class="nowrap"><?= $x['status'] === 'resolved' ? '<span class="muted small">løst ' . h(date('d.m', (int)($x['resolved_at'] ?? 0))) . '</span>' : $dueTxt($x) ?></td>
+        <td class="small nowrap" data-v="<?= (int)$x['first_seen'] ?>"><?= h(date('d.m.Y', $x['first_seen'])) ?></td>
+        <td class="nowrap" data-v="<?= (int)$x['due'] ?>"><?= $x['status'] === 'resolved' ? '<span class="muted small">løst ' . h(date('d.m', (int)($x['resolved_at'] ?? 0))) . '</span>' : $dueTxt($x) ?></td>
         <td class="r"><span class="risk"><?= h(number_format($x['risk'], 1, ',', '')) ?></span></td>
       </tr>
     <?php endforeach; ?>
@@ -653,7 +653,15 @@ elseif ($t === 'enheter'):
     $openAll = sec_findings(['status' => 'open']);
     $cnt = [];
     foreach ($openAll as $f) if ($f['asset']) $cnt[$f['asset']][$f['severity']] = ($cnt[$f['asset']][$f['severity']] ?? 0) + 1;
-    $list = array_filter($assets, function ($x) use ($q, $fCust, $fCov) {
+    $fSev = isset(VULN_SEV_NO[$_GET['sev'] ?? '']) ? (string)$_GET['sev'] : '';
+    $fSite = isset($orgs['sites'][$_GET['site'] ?? '']) ? (string)$_GET['site'] : '';
+    $list = array_filter($assets, function ($x) use ($q, $fCust, $fCov, $fSev, $fSite, $cnt) {
+        $c = $cnt[$x['id']] ?? [];
+        if ($fCov === 'net' && (!empty($x['agent_id']) || empty($x['links']['net']))) return false;
+        if ($fCov === 'findings' && !array_sum($c)) return false;
+        if ($fCov === 'clean' && array_sum($c)) return false;
+        if ($fSev !== '' && !array_filter($c, fn($n, $sv) => $n && sev_rank($sv) >= sev_rank($fSev), ARRAY_FILTER_USE_BOTH)) return false;
+        if ($fSite !== '' && sec_asset_site($x) !== $fSite) return false;
         if ($q !== '' && !str_contains(strtolower(sec_asset_label($x) . ' ' . implode(' ', array_keys((array)$x['ips'])) . ' ' . implode(' ', array_keys((array)$x['hostnames'])) . ' ' . ($x['os'] ?? '') . ' ' . implode(' ', (array)$x['tags'])), $q)) return false;
         if ($fCust !== '' && sec_asset_customer($x) !== $fCust) return false;
         if ($fCov === 'noagent' && !empty($x['agent_id'])) return false;
@@ -669,25 +677,28 @@ elseif ($t === 'enheter'):
 <form method="get" class="card sec-filter">
   <input type="hidden" name="t" value="enheter">
   <input name="q" value="<?= h($q) ?>" placeholder="Søk: navn, IP, OS, merke …">
-  <select name="cov"><option value="">Alle</option><option value="agent" <?= $fCov === 'agent' ? 'selected' : '' ?>>Med agent</option><option value="noagent" <?= $fCov === 'noagent' ? 'selected' : '' ?>>Uten agent</option></select>
+  <select name="cov"><?php foreach (['' => 'Alle enheter', 'agent' => 'Med agent', 'noagent' => 'Uten agent', 'net' => 'Bare sett i skann', 'findings' => 'Med åpne funn', 'clean' => 'Uten åpne funn'] as $k => $v): ?><option value="<?= $k ?>" <?= $fCov === $k ? 'selected' : '' ?>><?= $v ?></option><?php endforeach; ?></select>
+  <select name="sev"><option value="">Alle alvorlighetsgrader</option><?php foreach (VULN_SEVERITIES as $s): ?><option value="<?= $s ?>" <?= $fSev === $s ? 'selected' : '' ?>><?= VULN_SEV_NO[$s] ?><?= $s !== 'critical' ? ' eller høyere' : '' ?></option><?php endforeach; ?></select>
+  <?php if ($orgs['sites']): ?><select name="site"><option value="">Alle lokasjoner</option><?php foreach ($orgs['sites'] as $sid => $sx): ?><option value="<?= h((string)$sid) ?>" <?= $fSite === (string)$sid ? 'selected' : '' ?>><?= h($sx['name']) ?></option><?php endforeach; ?></select><?php endif; ?>
   <?php if ($orgs['customers']): ?><select name="customer"><option value="">Alle kunder</option><?php foreach ($orgs['customers'] as $cid => $c): ?><option value="<?= h((string)$cid) ?>" <?= $fCust === (string)$cid ? 'selected' : '' ?>><?= h($c['name']) ?></option><?php endforeach; ?></select><?php endif; ?>
   <button class="btn small primary">Filtrer</button>
+  <?php if ($q !== '' || $fCov !== '' || $fSev !== '' || $fSite !== '' || $fCust !== ''): ?><a class="btn small ghost" href="?t=enheter">Nullstill</a><?php endif; ?>
 </form>
 <div class="card">
   <h2>Enheter <span class="muted">– <?= count($list) ?> · satt sammen fra skann og agenter (samme IP, MAC eller vertsnavn = samme maskin)</span></h2>
   <?php if (!$list): ?><p class="muted small">Ingen enheter ennå. De dukker opp etter første skanning eller agentrapport.</p><?php else: ?>
-  <table class="list admin sec-list">
+  <table class="list admin sec-list tt">
     <thead><tr><th>Enhet</th><th>IP</th><th>OS</th><th>Kilder</th><?= $orgs['sites'] ? '<th>Lokasjon</th>' : '' ?><th>Åpne funn</th><th>Sist sett</th></tr></thead>
     <tbody>
     <?php foreach ($list as $aid => $x): $sid = sec_asset_site($x); ?>
       <tr><td><a href="?t=enheter&amp;a=<?= h($aid) ?>"><strong><?= h(sec_asset_label($x)) ?></strong></a> <?= ($x['crit'] ?? 'normal') !== 'normal' ? '<span class="tag crit-' . h($x['crit']) . '">' . h(SEC_CRIT[$x['crit']]) . '</span>' : '' ?>
           <?php foreach ((array)$x['tags'] as $tg): ?><span class="tag"><?= h($tg) ?></span><?php endforeach; ?></td>
-        <td class="mono small"><?= h(implode(', ', array_slice(array_keys((array)$x['ips']), 0, 2))) ?></td>
+        <td class="mono small" data-v="<?= h(sprintf('%010u', ip2long((string)array_key_first((array)$x['ips'])) ?: 0)) ?>"><?= h(implode(', ', array_slice(array_keys((array)$x['ips']), 0, 2))) ?></td>
         <td class="small"><?= h(str_cut((string)($x['os'] ?? ''), 40)) ?></td>
-        <td class="nowrap"><?= sec_asset_badges($x) ?></td>
+        <td class="nowrap" data-v="<?= (!empty($x['agent_id']) ? 2 : 0) + (!empty($x['links']['net']) ? 1 : 0) ?>"><?= sec_asset_badges($x) ?></td>
         <?= $orgs['sites'] ? '<td class="small">' . h($orgs['sites'][$sid]['name'] ?? '') . '</td>' : '' ?>
-        <td class="nowrap"><?php $any = false; foreach (VULN_SEVERITIES as $s): if (empty($cnt[$aid][$s])) continue; $any = true; ?><span class="vc-pill sev-<?= $s ?>"><b><?= (int)$cnt[$aid][$s] ?></b> <?= VULN_SEV_NO[$s] ?></span> <?php endforeach; ?><?= $any ? '' : '<span class="vc-pill ok">Ingen</span>' ?></td>
-        <td class="small nowrap"><?= h($ago($x['last_seen'] ?? 0)) ?></td></tr>
+        <td class="nowrap" data-v="<?= $rank($aid)[0] * 10000 + $rank($aid)[1] ?>"><?php $any = false; foreach (VULN_SEVERITIES as $s): if (empty($cnt[$aid][$s])) continue; $any = true; ?><span class="vc-pill sev-<?= $s ?>"><b><?= (int)$cnt[$aid][$s] ?></b> <?= VULN_SEV_NO[$s] ?></span> <?php endforeach; ?><?= $any ? '' : '<span class="vc-pill ok">Ingen</span>' ?></td>
+        <td class="small nowrap" data-v="<?= (int)($x['last_seen'] ?? 0) ?>"><?= h($ago($x['last_seen'] ?? 0)) ?></td></tr>
     <?php endforeach; ?>
     </tbody>
   </table>
@@ -742,7 +753,7 @@ elseif ($t === 'rapport'):
   <div class="sev-tiles">
     <?php foreach (VULN_SEVERITIES as $s): ?><div class="sev-tile sev-<?= $s ?>"><b><?= $c[$s] ?></b><span><?= VULN_SEV_NO[$s] ?></span></div><?php endforeach; ?>
     <div class="sev-tile"><b><?= $kev ?></b><span>KEV</span></div><div class="sev-tile"><b><?= $over ?></b><span>Over frist</span></div>
-    <div class="sev-tile"><b>+<?= count($evNew) ?></b><span>Nye</span></div><div class="sev-tile"><b>−<?= count($evRes) ?></b><span>Løst</span></div>
+    <div class="sev-tile"><b><?= count($evNew) ? '+' . count($evNew) : '0' ?></b><span>Nye</span></div><div class="sev-tile"><b><?= count($evRes) ? '−' . count($evRes) : '0' ?></b><span>Løst</span></div>
   </div>
   <?php if ($fCust === ''): ?><h3>Utvikling</h3><?= sec_trend_svg($trend, min($days, 365)) ?><?php endif; ?>
   <h3>Viktigste åpne funn</h3>

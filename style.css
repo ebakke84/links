@@ -1173,3 +1173,24 @@ label.pick input { margin:0; }
 label.pick { flex-direction:row !important; white-space:nowrap; font-weight:500; color:var(--fg); }
 label.pick input[type=checkbox] { width:auto !important; height:auto; min-height:0; padding:0; flex:none; box-shadow:none; }
 label.pick.on { color:var(--up); }
+
+/* Sorterbare tabeller og filter over tabellen */
+th.sort-th { cursor:pointer; user-select:none; white-space:nowrap; }
+th.sort-th:hover { color:var(--fg); }
+th.sort-th::after { content:"↕"; margin-left:5px; font-size:10px; opacity:.35; }
+th.sort-th[data-dir="asc"]::after { content:"▲"; opacity:.9; color:var(--blue); }
+th.sort-th[data-dir="desc"]::after { content:"▼"; opacity:.9; color:var(--blue); }
+th.sort-th:focus-visible { outline:2px solid var(--blue); outline-offset:-2px; }
+.tt-bar { display:flex; align-items:center; gap:10px; margin:0 0 10px; }
+.tt-bar input { flex:1 1 auto; max-width:420px; margin:0; }
+/* Korte lister på oversikten: alvorlighet i en smal kolonne, teksten rett etter */
+.sec-list.mini td:first-child { width:1%; white-space:nowrap; padding-right:14px; }
+.sec-list.mini td { vertical-align:middle; }
+.sec-list.mini td.r { width:1%; }
+.sec-list td.r .risk + div { margin-top:3px; }
+
+/* Kolonner som bare har en alvorlighetsmerkelapp, skal være smale – teksten ved siden av står da rett etter */
+.list td:has(> .sev-pill:only-child) { width:1%; white-space:nowrap; padding-right:14px; }
+.findings-tbl td:first-child { width:1%; }
+.report .sev-tiles { grid-template-columns:repeat(auto-fit, minmax(110px, 1fr)); }
+.card > h3 + form.grid, .card table + h3 { margin-top:18px; }

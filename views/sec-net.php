@@ -134,12 +134,12 @@ if (count($runs) >= 2):
 <div class="card">
   <h2>Verter og åpne porter <span class="muted">– gi enhetene navn, så vises de i funn og på tvers av skanninger</span></h2>
   <?php if (!$l['hosts']): ?><p class="muted small">Fant ingen verter som svarte.</p><?php else: ?>
-  <table class="list admin">
+  <table class="list admin tt" data-filter="Filtrer verter: IP, navn, port, tjeneste …">
     <thead><tr><th>IP</th><th>Navn</th><th>Enhet</th><th>Nett</th><th>Åpne porter</th></tr></thead>
     <tbody>
     <?php foreach ($l['hosts'] as $ip => $hh): ?>
-      <tr><td class="mono"><?= h((string)$ip) ?><?= in_array((string)$ip, $ch['new_hosts'] ?? [], true) ? ' <span class="tag new">ny</span>' : '' ?></td>
-        <td class="small"><form method="post" class="name-form"><?= csrf_field() ?><input type="hidden" name="a" value="device_name"><input type="hidden" name="t" value="net"><input type="hidden" name="ip" value="<?= h((string)$ip) ?>">
+      <tr><td class="mono" data-v="<?= sprintf('%010u', ip2long((string)$ip) ?: 0) ?>"><?= h((string)$ip) ?><?= in_array((string)$ip, $ch['new_hosts'] ?? [], true) ? ' <span class="tag new">ny</span>' : '' ?></td>
+        <td class="small" data-v="<?= h(device_name((string)$ip) ?: (string)$hh['name']) ?>"><form method="post" class="name-form"><?= csrf_field() ?><input type="hidden" name="a" value="device_name"><input type="hidden" name="t" value="net"><input type="hidden" name="ip" value="<?= h((string)$ip) ?>">
           <input name="name" maxlength="80" value="<?= h(device_name((string)$ip)) ?>" placeholder="<?= h($hh['name'] ?: 'Gi navn …') ?>"><button class="btn small ghost" title="Lagre navn"><svg class="i"><use href="#i-check"/></svg></button></form></td>
         <td class="small nowrap"><?php $as = $assetByIp((string)$ip);
           if ($as): ?><a href="?t=enheter&amp;a=<?= h($as['id']) ?>" title="Åpne enheten"><?= h(sec_asset_label($as)) ?></a> <?= sec_asset_badges($as) ?>
@@ -147,7 +147,7 @@ if (count($runs) >= 2):
           <?php elseif (array_intersect(array_column($hh['ports'], 'port'), [22, 3389, 445, 5985])): ?><div class="muted small">ingen agent</div><?php endif; ?>
           <?php endif; ?></td>
         <td class="small muted"><?= h($hh['target']) ?><div><a class="small" href="admin.php?p=mon&amp;pick=<?= h(rawurlencode((string)$ip)) ?>#pick" title="Overvåk tjenestene på denne enheten">Overvåk →</a></div></td>
-        <td class="ports"><?php foreach ($hh['ports'] as $pp): ?><span class="port" title="<?= h(trim($pp['service'] . ' ' . $pp['version'])) ?>"><b><?= (int)$pp['port'] ?></b> <?= h($pp['service']) ?><?= $pp['version'] !== '' ? ' <i>' . h($pp['version']) . '</i>' : '' ?></span><?php endforeach; ?><?= !$hh['ports'] ? '<span class="muted small">–</span>' : '' ?></td></tr>
+        <td class="ports" data-v="<?= count($hh['ports']) ?>"><?php foreach ($hh['ports'] as $pp): ?><span class="port" title="<?= h(trim($pp['service'] . ' ' . $pp['version'])) ?>"><b><?= (int)$pp['port'] ?></b> <?= h($pp['service']) ?><?= $pp['version'] !== '' ? ' <i>' . h($pp['version']) . '</i>' : '' ?></span><?php endforeach; ?><?= !$hh['ports'] ? '<span class="muted small">–</span>' : '' ?></td></tr>
     <?php endforeach; ?>
     </tbody>
   </table>
