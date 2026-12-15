@@ -1,128 +1,136 @@
-# Hva er nytt
+# What's new
 
-Endringer i grove trekk, nyeste først. Oppdateres for hver versjon.
+Changes in broad strokes, newest first. Updated for every version.
+
+## 1.14.0 – 2026-12-15
+
+- **Admin is now in English – and only English.** All tabs: Texts, Settings, Data, DNS, FortiGate, Monitoring, System log and What's new, including the login page, help texts, confirmations and all messages after saving.
+  - Error messages from DNS, FortiGate/Starlink and monitoring setup are in English too.
+  - The system log shows sources, levels and admin actions in English. Lines already logged keep the text they were written with.
+- Shared table tools (sorting, the filter field and the Copy buttons) are now in English everywhere, also on the Security page.
+- **Security is still in Norwegian** for now.
+- This page (What's new) is now in English.
 
 ## 1.13.0 – 2026-12-15
 
-- **Forsiden er nå på engelsk – og bare engelsk.** Links, Monitor og Tools med alle widgets, verktøy, dialoger, hurtigsøket (⌘K), FortiGate-kort og -detaljer, Starlink og overvåkingsdialogen.
-  - Tall og datoer vises på engelsk (punktum som desimaltegn, «h» for timer).
-  - Feilmeldinger fra verktøyene (portskanner, ping, DNS, e-post- og SSL-sjekk) er også på engelsk.
-  - Nye hendelser fra overvåkingen og FortiGate/Starlink skrives på engelsk. Eldre hendelser beholder den teksten de ble lagret med.
-- **Admin og Sikkerhet er fortsatt på norsk** inntil videre.
-- Standardtekstene under Admin → Tekster er nå engelske. Egne tekster du har lagret fra før vinner fortsatt – tøm feltet for å få engelsk.
+- **The front page is now in English – and only English.** Links, Monitor and Tools with all widgets, tools, dialogs, quick search (⌘K), FortiGate cards and details, Starlink and the monitoring dialog.
+  - Numbers and dates are shown in English (dot as decimal separator, “h” for hours).
+  - Error messages from the tools (port scanner, ping, DNS, e-mail and SSL check) are in English too.
+  - New events from monitoring and FortiGate/Starlink are written in English. Older events keep the text they were stored with.
+- The default texts under Admin → Texts are now English. Custom texts you saved earlier still win – clear the field to get English.
 
 ## 1.12.0 – 2026-12-15
 
-- **Verktøy samlet:** Kalkulatorer og Diff ligger nå under **Verktøy**, så toppmenyen er Lenker · Monitor · Verktøy.
-  - Verktøyene står i en meny til venstre, gruppert som Nettverk, Kalkulatorer, E-post og sertifikater, og Annet. Hvert verktøy har en kort beskrivelse.
-  - **«Finn verktøy …»** filtrerer menyen mens du skriver, og Enter åpner det første treffet.
-  - På mobil blir menyen en rad du kan bla sidelengs i.
-- Gamle lenker og bokmerker (`#calc/vlsm`, `#diff`) virker fortsatt og åpner riktig verktøy. Hurtigsøket (⌘K) går også dit.
-- Gruppenavn og beskrivelser kan endres under Admin → Tekster («Verktøy – meny og beskrivelser»).
+- **Tools combined:** Calculators and Diff now live under **Tools**, so the top menu is Links · Monitor · Tools.
+  - The tools are in a menu on the left, grouped as Network, Calculators, E-mail and certificates, and Other. Each tool has a short description.
+  - **“Find tool …”** filters the menu as you type, and Enter opens the first match.
+  - On mobile the menu becomes a row you can scroll sideways.
+- Old links and bookmarks (`#calc/vlsm`, `#diff`) still work and open the right tool. Quick search (⌘K) goes there too.
+- Group names and descriptions can be changed under Admin → Texts.
 
 ## 1.11.0 – 2026-12-15
 
-- **Sortering og filter i Sikkerhet:** klikk på en kolonneoverskrift for å sortere. Funn, Enheter, nettverksskannets verter, agenter, brukere, oppdateringer, pakker og sjekkene under Admin → Overvåking kan sorteres. IP-adresser sorteres som tall og datoer etter tid. Lengre lister har også et søkefelt rett over tabellen som filtrerer mens du skriver.
-- **Enheter kan filtreres** på med eller uten agent, bare sett i skann, med eller uten åpne funn, laveste alvorlighet, lokasjon og kunde.
-- **Ryddigere visning:** kolonnen med alvorlighet er smal overalt, så teksten står rett ved siden av (Prioriter først, Funn og Rapport). Tallene i rapporten står på én rad, og det er bedre luft under tabeller.
-- **Retting:** agentsiden sa at en v4-agent «ikke kan Sjekk nå eller oppdatere seg selv». Den meldingen gjelder bare v1. Nyere agenter får i stedet beskjed om at de oppdaterer seg selv.
-- Små rettinger: «1 sikkerhetsoppdatering» i entall, og «0» i stedet for «−0» i rapporten.
+- **Sorting and filtering in Security:** click a column heading to sort. Findings, devices, network scan hosts, agents, users, updates, packages and the checks under Admin → Monitoring can be sorted. IP addresses sort as numbers and dates by time. Longer lists also have a search field right above the table that filters as you type.
+- **Devices can be filtered** by with or without agent, seen in scans only, with or without open findings, lowest severity, site and customer.
+- **Tidier layout:** the severity column is narrow everywhere, so the text sits right next to it. The report figures are on one row, and there is more space below tables.
+- **Fix:** the agent page said a v4 agent “cannot Check now or update itself”. That message only applies to v1. Newer agents are told they update themselves instead.
+- Small fixes: singular “1 security update”, and “0” instead of “−0” in the report.
 
 ## 1.10.4 – 2026-12-15
 
-- **Dokumentasjon gjennomgått:** filoversikten, Monitor, timerne skriptet setter opp, og et nytt og utvidet avsnitt om feilsøking av agenter. Det har en tabell over hva `--status` viser og hva du gjør, hvordan du rydder en agent som henger, og hvordan du legger inn nyeste agent for hånd.
-- **Retting:** «Kjør alle nå» under Admin → Overvåking ga feilaktig «svarer ikke på ping». Ping virket ikke fra webserveren, bare fra timeren. Nå pinges det også derfra.
+- **Documentation reviewed:** the file overview, Monitor, the timers the script sets up, and a new, extended section on troubleshooting agents. It has a table of what `--status` shows and what to do, how to clean up a hung agent, and how to install the newest agent by hand.
+- **Fix:** “Run all now” under Admin → Monitoring wrongly reported “no ping reply”. Ping did not work from the web server, only from the timer. It now pings from there too.
 
 ## 1.10.3 – 2026-12-15
 
-- **Retting (agent v7, Linux):** kommandoer agenten starter, arver ikke lenger låsen. Før kunne en kommando som hang (f.eks. apt-get), holde låsen etter at agenten selv var stoppet, og alle nye kjøringer svarte «kjører allerede». Står låsen fast i over 30 minutter, tar agenten den over selv.
+- **Fix (agent v7, Linux):** commands the agent starts no longer inherit its lock. Before, a hung command (e.g. apt-get) could hold the lock after the agent itself had stopped, and every new run answered “already running”. If the lock is stuck for more than 30 minutes, the agent takes it over itself.
 
 ## 1.10.2 – 2026-12-15
 
-- **Retting (agent v6, Linux):** alle kommandoene agenten bruker for å samle inn data, kjøres nå med tidsavbrudd: apt, dpkg, rpm, ss, getent, ufw/nft/iptables, sshd, df, hostname og lsblk. Én kommando som henger (apt-lås etter omstart, nettverksdisk, LDAP eller DNS), kan ikke lenger stoppe hele agenten.
-- `--run` i terminal viser hvert steg, og `--status` viser hvor agenten sist var.
-- Svarer en annen kjøring allerede, sier agenten hvilket steg den står på og hvordan den stoppes.
+- **Fix (agent v6, Linux):** all commands the agent uses to collect data now run with a timeout: apt, dpkg, rpm, ss, getent, ufw/nft/iptables, sshd, df, hostname and lsblk. One hung command (apt lock after a reboot, network disk, LDAP or DNS) can no longer stop the whole agent.
+- `--run` in a terminal shows each step, and `--status` shows where the agent last was.
+- If another run is already active, the agent says which step it is on and how to stop it.
 
 ## 1.10.1 – 2026-12-15
 
-- **Retting (agent v5, Linux):** når agenten oppdaterte seg selv, kunne den henge for godt. Den kjørte `systemctl enable --now` på sin egen timer fra innsiden av tjenesten, og ventet dermed på seg selv. Timeren viste da `Trigger: n/a`, og `--run` svarte «kjører allerede». Nå settes timeren opp i bakgrunnen, og systemctl-kall har tidsavbrudd.
+- **Fix (agent v5, Linux):** when the agent updated itself, it could hang for good. It ran `systemctl enable --now` on its own timer from inside the service, and so waited for itself. The timer then showed `Trigger: n/a`, and `--run` answered “already running”. The timer is now set up in the background, and systemctl calls have timeouts.
 
 ## 1.10.0 – 2026-12-15
 
-- **Retting for agenter som ble «borte» etter omstart (Linux, agent v4):**
-  - Timeren fyrer nå på klokka hvert minutt (`OnCalendar`) og 45 sekunder etter oppstart, i stedet for å regne fra forrige kjøring. Den starter derfor alltid igjen etter en omstart.
-  - Agenten sjekker selv at timeren er slått på, og slår den på igjen ved behov.
-  - Installasjonen sier fra hvis timeren ikke kan slås på.
-- **Livstegn hvert minutt:** agenten melder versjon, når maskinen startet, siste rapport og siste feil.
-  - En agent regnes som «på nett» når portalen har hørt fra den de siste 10 minuttene. Før var det siste rapport de siste 3 timene.
-  - Systemloggen viser omstarter, feil agenten melder og når kontakten kommer tilbake.
-- **Feilsøking:** `sudo linkportal-agent --status` viser timeren, siste rapport, siste feil og tester kontakten med portalen. Detaljsiden for agenten viser feil og når portalen sist hørte fra den.
-- Agentene oppdaterer seg selv til v4. Windows-agenten sender også livstegn.
+- **Fix for agents that went “missing” after a reboot (Linux, agent v4):**
+  - The timer now fires on the clock every minute (`OnCalendar`) and 45 seconds after boot, instead of counting from the previous run. So it always starts again after a reboot.
+  - The agent checks that its timer is enabled, and re-enables it when needed.
+  - The installation tells you if the timer cannot be enabled.
+- **Heartbeat every minute:** the agent reports its version, when the machine booted, the last report and the last error.
+  - An agent counts as “online” when the portal has heard from it in the last 10 minutes. Before, it was the last report within 3 hours.
+  - The system log shows reboots, errors the agent reports and when contact comes back.
+- **Troubleshooting:** `sudo linkportal-agent --status` shows the timer, last report, last error and tests contact with the portal. The agent detail page shows errors and when the portal last heard from it.
+- Agents update themselves to v4. The Windows agent sends heartbeats too.
 
 ## 1.9.1 – 2026-12-15
 
-- **Retting:** alle lenker overvåkes nå, også de med vertsnavn (f.eks. `https://www.google.com` eller `https://nas.bakke.lan`). Før kom bare lenker med IP-adresse med. Derfor dukket nye lenker og eksterne tjenester ikke opp i Monitor.
-- En ny lenke vises i Monitor med en gang («Venter») og får første resultat innen et minutt.
-- Admin → Overvåking viser feilmeldingen rett under sjekker som er nede.
+- **Fix:** all links are now monitored, including those with hostnames (e.g. `https://www.google.com` or `https://nas.bakke.lan`). Before, only links with an IP address were included, so new links and external services did not show up in Monitor.
+- A new link shows up in Monitor right away (“Pending”) and gets its first result within a minute.
+- Admin → Monitoring shows the error message right below checks that are down.
 
 ## 1.9.0 – 2026-12-15
 
-- **Monitor er nå ekte overvåking fra serveren**: sjekkene kjøres hvert minutt av `linkportal-mon.timer`, også når ingen har siden åpen. De lagres i 14 dager.
-- **Velg tjenester fra nettverksskannet** (Admin → Overvåking): portalen foreslår ping for verten, HTTP/HTTPS for webporter og TCP for resten. Huk av og trykk «Overvåk valgte». «Overvåk →» i nettverksskannet og på enheter går rett dit.
-- Typer: ping, TCP-port, HTTP og HTTPS. For HTTPS sjekkes også når sertifikatet utløper (advarsel 14 dager før). Intervall 30 s–5 min, og egne sjekker kan legges til for hånd.
-- Monitor-fanen grupperer per enhet, med status, svartid, sparkline, oppetid 24 t og 7 d, og hvor lenge statusen har vart. Klikk en rad for graf over svartid og tilgjengelighet (1 t–7 d) og hendelser.
-- Lenker med IP overvåkes automatisk som før, og kan slås av hver for seg.
-- Varsel med en gang når noe går ned eller kommer opp igjen, til samme webhook som Sikkerhet. Endringene havner også i systemloggen (kilde «Overvåking»).
+- **Monitor is now real monitoring from the server**: the checks run every minute from `linkportal-mon.timer`, even when nobody has the page open. They are kept for 14 days.
+- **Pick services from the network scan** (Admin → Monitoring): the portal suggests ping for the host, HTTP/HTTPS for web ports and TCP for the rest. Tick and press “Monitor selected”. “Overvåk →” in the network scan and on devices goes straight there.
+- Types: ping, TCP port, HTTP and HTTPS. For HTTPS, certificate expiry is checked too (warning 14 days before). Interval 30 s–5 min, and custom checks can be added by hand.
+- The Monitor tab groups by device, with status, response time, sparkline, uptime 24 h and 7 d, and how long the status has lasted. Click a row for a chart of response time and availability (1 h–7 d) and events.
+- Links are monitored automatically as before, and can be turned off one by one.
+- Instant notification when something goes down or comes back up, to the same webhook as Security. The changes also go to the system log (source “Monitoring”).
 
 ## 1.8.0 – 2026-12-15
 
-- **Selvsignert sertifikat**: `install.sh --tls selfsigned` lager en egen CA for portalen (navnebegrenset til portalens navn og IP-er) og et serversertifikat som fornyes automatisk. Ekstra navn og IP-er med `--tls-san`.
-- **Agentene krever HTTPS**: de nekter `http://` uten `--allow-http`. Med selvsignert portal sjekker installasjonskommandoene CA-ens fingeravtrykk og bruker CA-en til å sjekke sertifikatet, så `--insecure` ikke trengs.
-- «Legg til agent» viser en rød advarsel når portalen ikke har HTTPS, og kommandoene har en Kopier-knapp.
-- Agentlisten og oversikten viser agenter som rapporterer ukryptert eller uten sertifikatsjekk. Agentene oppdaterer seg selv til v3, som melder dette.
+- **Self-signed certificate**: `install.sh --tls selfsigned` creates a CA for the portal (name-constrained to the portal's names and IPs) and a server certificate that renews automatically. Extra names and IPs with `--tls-san`.
+- **Agents require HTTPS**: they refuse `http://` without `--allow-http`. With a self-signed portal, the install commands check the CA fingerprint and use the CA to verify the certificate, so `--insecure` is not needed.
+- “Add agent” shows a red warning when the portal has no HTTPS, and the commands have a Copy button.
+- The agent list and overview show agents that report unencrypted or without certificate checks. Agents update themselves to v3, which reports this.
 
 ## 1.7.0 – 2026-12-14
 
-- **Systemlogg** (Admin → Systemlogg): endringer gjort i admin og Sikkerhet, og meldinger fra jobbene som går av seg selv: nettverksskann, agentrapporter og avviste agenter, FortiGate-hendelser (SD-WAN, VPN, HA, Starlink), synk og varsler fra Sikkerhet, og installasjoner og oppdateringer. Filtrer på kilde, nivå og tekst. Nye linjer dukker opp av seg selv (Live). Linjene beholdes i 30 dager.
-- **Hjelp**: små **?**-knapper med forklaring ved knapper og valg som ikke sier seg selv.
-- **Ryddigere Sikkerhet**: Oversikt og Innstillinger har faste kolonner uten hull, og kunder og lokasjoner vises som lister og en tabell med redigering på plass.
-- **Hva er nytt**: denne siden. En prikk i menyen viser at det har kommet noe nytt siden du var her sist.
+- **System log** (Admin → System log): changes made in admin and Security, and messages from the jobs that run by themselves: network scans, agent reports and rejected agents, FortiGate events (SD-WAN, VPN, HA, Starlink), Security sync and notifications, and installs and upgrades. Filter by source, level and text. New lines appear by themselves (Live). Lines are kept for 30 days.
+- **Help**: small **?** buttons with an explanation next to buttons and options that are not self-explanatory.
+- **Tidier Security**: Overview and Settings have fixed columns without gaps, and customers and sites are shown as lists and a table with inline editing.
+- **What's new**: this page. A dot in the menu shows that something new has arrived since your last visit.
 
 ## 1.6.0 – 2026-12-14
 
-- **Sikkerhet** er nå en egen side med fanene Oversikt, Funn, Enheter, Nettverksskann, Agenter, Rapport og Innstillinger.
-- Én felles liste over funn fra alle kilder. Hvert funn har status (åpen, godkjent eller løst), historikk, ansvarlig og notat.
-- Godkjenning med årsak og varighet. Når godkjenningen utløper, blir funnet åpent igjen.
-- Frister per alvorlighet, CISA KEV (sårbarheter som utnyttes aktivt), EPSS, risikoscore og sikkerhetsscore A–E med trend.
-- Enheter settes sammen på tvers av skann og agenter. Nettverksskannet viser om en IP har agent, og maskiner uten agent flagges.
-- Varsler til Teams, Slack eller som JSON, kunder og lokasjoner, utskriftsvennlig rapport, CSV-eksport og sammenligning av skanninger.
-- Klart for flere kilder (f.eks. UniFi) i `sources/`.
+- **Security** is now a separate page with the tabs Overview, Findings, Devices, Network scan, Agents, Report and Settings.
+- One shared list of findings from all sources. Each finding has a status (open, accepted or resolved), history, owner and note.
+- Acceptance with reason and duration. When the acceptance expires, the finding opens again.
+- Deadlines per severity, CISA KEV (actively exploited vulnerabilities), EPSS, risk score and a security score A–E with trend.
+- Devices are merged across scans and agents. The network scan shows whether an IP has an agent, and machines without an agent are flagged.
+- Notifications to Teams, Slack or as JSON, customers and sites, a print-friendly report, CSV export and scan comparison.
+- Ready for more sources (e.g. UniFi) in `sources/`.
 
 ## 1.5.0 – 2026-12-13
 
-- **Agenter** for Linux og Windows: pakker og kjente CVE-er, oppdateringer, herding, brukere og porter. «Sjekk nå» og automatisk oppdatering av agenten.
-- Tillatte nett for agenter kan endres i GUI.
-- **FortiGate**: klikk på en brannmur for detaljer og 7 dagers historikk, SD-WAN-helsesjekker og Starlink-telemetri.
-- Nettverksskann: live status, stoppknapp, valg av omfang og anslått tid.
-- Widgets på forsiden kan endre størrelse i bredde og høyde.
+- **Agents** for Linux and Windows: packages and known CVEs, updates, hardening, users and ports. “Check now” and automatic agent updates.
+- Allowed networks for agents can be changed in the GUI.
+- **FortiGate**: click a firewall for details and 7 days of history, SD-WAN health checks and Starlink telemetry.
+- Network scan: live status, stop button, choice of scope and estimated time.
+- Front page widgets can be resized in width and height.
 
 ## 1.4.0 – 2026-12-13
 
-- Forsiden er bygget som widgets: flytt, endre bredde, kompakt visning og skjul.
+- The front page is built from widgets: move, change width, compact view and hide.
 
 ## 1.3.0 – 2026-12-13
 
-- **Sårbarhetsskanner** (nmap + Nuclei) med tidsplan, funn og godkjenning.
-- Live FortiGate-data via SNMPv3 på forsiden.
+- **Vulnerability scanner** (nmap + Nuclei) with schedule, findings and acceptance.
+- Live FortiGate data via SNMPv3 on the front page.
 
 ## 1.2.0 – 2026-12-09
 
-- Nytt design (NOC Obsidian Glass), hurtigsøk (⌘K) og en rekke forbedringer etter gjennomgang.
+- New design (NOC Obsidian Glass), quick search (⌘K) and a number of improvements after review.
 
 ## 1.1.0 – 2026-12-04
 
-- **Intern DNS** (valgfritt): PowerDNS for VPN-klienter, med soner og A/CNAME-poster fra admin.
+- **Internal DNS** (optional): PowerDNS for VPN clients, with zones and A/CNAME records from admin.
 
 ## 1.0.0 – 2026-12-04
 
-- Link Portal med lenker, monitor, kalkulatorer, nettverksverktøy og config-diff, lås, admin-panel og `install.sh`.
+- Link Portal with links, monitor, calculators, network tools and config diff, lock, admin panel and `install.sh`.

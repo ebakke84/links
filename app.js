@@ -116,7 +116,7 @@ function toast(msg, type = 'ok', ms = 2600) {
       if (th.classList.contains('nosort') || !th.textContent.trim()) return;
       th.classList.add('sort-th');
       th.tabIndex = 0;
-      th.title = th.title || 'Klikk for å sortere';
+      th.title = th.title || 'Click to sort';
       const go = () => {
         const dir = th.dataset.dir === 'asc' ? 'desc' : 'asc';
         ths.forEach((x) => { delete x.dataset.dir; x.removeAttribute('aria-sort'); });
@@ -133,7 +133,7 @@ function toast(msg, type = 'ok', ms = 2600) {
     const bar = document.createElement('div');
     bar.className = 'tt-bar';
     const inp = document.createElement('input');
-    inp.type = 'search'; inp.placeholder = t.dataset.filter || 'Filtrer …'; inp.autocomplete = 'off';
+    inp.type = 'search'; inp.placeholder = t.dataset.filter || 'Filter …'; inp.autocomplete = 'off';
     const cnt = document.createElement('span');
     cnt.className = 'muted small';
     bar.append(inp, cnt);
@@ -146,7 +146,7 @@ function toast(msg, type = 'ok', ms = 2600) {
         r.hidden = !!q && !q.split(/\s+/).every((w) => hay.includes(w));
         if (!r.hidden) n++;
       });
-      cnt.textContent = q ? `${n} av ${body.rows.length}` : `${body.rows.length} rader`;
+      cnt.textContent = q ? `${n} of ${body.rows.length}` : `${body.rows.length} rows`;
     };
     inp.addEventListener('input', upd);
     inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') e.preventDefault(); });   // ikke send skjemaet tabellen ligger i
@@ -177,12 +177,12 @@ function toast(msg, type = 'ok', ms = 2600) {
   // Kopier-knapp på kodeblokker (installasjonskommandoer o.l.)
   document.querySelectorAll('pre.code').forEach((pre) => {
     const b = document.createElement('button');
-    b.type = 'button'; b.className = 'btn small copy-btn'; b.textContent = 'Kopier';
+    b.type = 'button'; b.className = 'btn small copy-btn'; b.textContent = 'Copy';
     b.addEventListener('click', async () => {
       const txt = [...pre.childNodes].filter((n) => n !== b).map((n) => n.textContent).join('');
-      try { await navigator.clipboard.writeText(txt.trim()); b.textContent = 'Kopiert ✓'; }
-      catch (_) { const r = document.createRange(); r.selectNodeContents(pre); getSelection().removeAllRanges(); getSelection().addRange(r); b.textContent = 'Merket – Ctrl+C'; }
-      setTimeout(() => { b.textContent = 'Kopier'; }, 1800);
+      try { await navigator.clipboard.writeText(txt.trim()); b.textContent = 'Copied ✓'; }
+      catch (_) { const r = document.createRange(); r.selectNodeContents(pre); getSelection().removeAllRanges(); getSelection().addRange(r); b.textContent = 'Selected – Ctrl+C'; }
+      setTimeout(() => { b.textContent = 'Copy'; }, 1800);
     });
     pre.appendChild(b);
   });

@@ -19,7 +19,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | Fil / mappe | Innhold |
 |---|---|
 | `install.sh` | Installerer og oppdaterer alt på Ubuntu/Debian med nginx |
-| `CHANGELOG.md` | Hva er nytt – oppdateres for hver versjon og vises i Admin → Hva er nytt |
+| `CHANGELOG.md` | Hva er nytt – oppdateres for hver versjon og vises i Admin → What's new (på engelsk) |
 | `index.php` | Portalen (lenker, monitor, kalkulatorer, verktøy, diff) |
 | `api.php` | JSON-API for lenker, statussjekk og nettverksverktøy |
 | `admin.php` | Admin-panel: tekster, innstillinger, data, DNS, FortiGate, overvåking, systemlogg og Hva er nytt |
@@ -45,7 +45,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 
 ## Funksjoner
 
-Forsiden (Links, Monitor, Tools) er **bare på engelsk**. Admin og Sikkerhet er foreløpig på norsk.
+Forsiden (Links, Monitor, Tools) og Admin er **bare på engelsk**. Sikkerhet er foreløpig på norsk. «Hva er nytt» (CHANGELOG.md) er også på engelsk.
 
 | Fane | Innhold |
 |---|---|
@@ -82,7 +82,7 @@ Hengelåsen øverst bestemmer om lenkene kan endres. Er den låst, vises verken 
 - **FortiGate:** legg til brannmurer med SNMPv3-bruker (authPriv: SHA256/SHA512 + AES), test tilkoblingen og velg hvilke grensesnitt som vises. Siden viser også FortiOS-kommandoene som trengs. Passordene lagres bare på serveren (`fortigate.json`, 600) og sendes aldri til nettleseren.
 - **Overvåking:** hva som overvåkes i Monitor-fanen – alle lenker (kan slås av), tjenester fra nettverksskannet og egne sjekker – og når noe regnes som nede og skal varsles. Se [Overvåking](#overvåking-monitor).
 - **Systemlogg:** endringer gjort i admin og Sikkerhet (med IP), innlogginger og feilede forsøk, og meldinger fra jobbene: nettverksskann, agentrapporter og avviste agenter, FortiGate-hendelser (SD-WAN, VPN, HA, Starlink, svarer ikke), synk/KEV/EPSS/varsler fra Sikkerhet, overvåking (nede/oppe) og installasjoner. Filtrer på kilde, nivå, periode og tekst; nye linjer dukker opp av seg selv. Lagres som én JSON-linje per hendelse i `/var/lib/linkportal/log/` (skanneren i `/var/lib/linkportal-scan/log/`) og ryddes etter 30 dager. Passord, nøkler og notater skrives aldri til loggen.
-- **Hva er nytt:** endringene i grove trekk, fra `CHANGELOG.md`. En rød prikk på Admin-knappen og i menyen viser at det har kommet en ny versjon siden du så sist.
+- **What's new (Hva er nytt):** endringene i grove trekk, fra `CHANGELOG.md`. En rød prikk på Admin-knappen og i menyen viser at det har kommet en ny versjon siden du så sist.
 - **Hjelp:** små **?**-knapper ved valg og knapper som ikke sier seg selv – klikk for forklaring.
 - **Sårbarheter** har flyttet til egen side: **Sikkerhet** i toppmenyen. Se [Sikkerhet-siden](#sikkerhet-siden).
 - **DNS** (når intern DNS er installert): legg til og slett soner, legg inn A- og CNAME-poster, og test oppslag mot DNS-serveren. Se [Intern DNS](#intern-dns).
@@ -715,6 +715,10 @@ sudo ./install.sh
 ```
 
 Data i `/var/lib/linkportal` (lenker, innstillinger, oppsett, historikk) røres ikke av `git checkout` eller `install.sh`. Det er bare koden i `/var/www/linkportal` som byttes ut. Ny data som en nyere versjon har laget (f.eks. `agents.json` eller `fgt-hist/`), blir bare liggende ubrukt i en eldre versjon.
+
+### Oppgradere til 1.14 (engelsk admin)
+
+Ingen ekstra steg: `git pull && sudo ./install.sh`. Admin blir engelsk. Linjer som allerede står i systemloggen, beholder teksten de ble skrevet med, og meldinger fra Sikkerhet, skann og agenter er fortsatt norske til Sikkerhet er oversatt.
 
 ### Oppgradere til 1.13 (engelsk forside)
 

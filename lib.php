@@ -81,7 +81,7 @@ function write_json(string $name, array $data, bool $backup = false): void {
         $tmp = $file . '.tmp.' . getmypid();
         if (@file_put_contents($tmp, $json) === false || !@rename($tmp, $file)) {
             @unlink($tmp);
-            throw new RuntimeException('Kunne ikke skrive ' . $name . ' – sjekk rettighetene til ' . data_dir());
+            throw new RuntimeException('Could not write ' . $name . ' – check the permissions on ' . data_dir());
         }
         @chmod($file, 0640);
     });
@@ -161,7 +161,7 @@ function save_settings(array $changes): void {
 /** Alle tekster på forsiden som kan endres i admin, gruppert. Nøkkel => standardtekst (forsiden er kun på engelsk). */
 function label_groups(): array {
     return [
-        'Meny og topplinje' => [
+        'Menu and top bar' => [
             'nav.links'        => 'Links',
             'nav.monitor'      => 'Monitor',
             'nav.tools'        => 'Tools',
@@ -171,7 +171,7 @@ function label_groups(): array {
             'top.theme'        => 'Toggle light/dark',
             'top.admin'        => 'Admin',
         ],
-        'Lenker' => [
+        'Links' => [
             'links.search'     => 'Search links …',
             'links.add'        => 'New link',
             'links.empty'      => 'No links yet. Unlock and press “New link”.',
@@ -190,7 +190,7 @@ function label_groups(): array {
             'btn.save'         => 'Save',
             'btn.cancel'       => 'Cancel',
         ],
-        'Forside: status og brannmurer' => [
+        'Front page: status and firewalls' => [
             'dash.edit'        => 'Customize',
             'dash.done'        => 'Done',
             'dash.reset'       => 'Reset',
@@ -228,7 +228,7 @@ function label_groups(): array {
             'mon.since'        => 'Since',
             'mon.empty'        => 'No checks yet. Links are monitored automatically – add services from the network scan under Manage.',
         ],
-        'Verktøy – meny og beskrivelser' => [
+        'Tools – menu and descriptions' => [
             'tools.find'       => 'Find tool …',
             'tools.g.net'      => 'Network',
             'tools.g.calc'     => 'Calculators',
@@ -248,14 +248,14 @@ function label_groups(): array {
             'tools.d.pw'       => 'Passwords and WPA keys',
             'tools.d.diff'     => 'Compare two configurations (FortiOS filter)',
         ],
-        'Kalkulatorer' => [
+        'Calculators' => [
             'calc.vlsm'        => 'VLSM',
             'calc.agg'         => 'IP lookup and summarisation',
             'calc.mask'        => 'Mask / wildcard / ACL',
             'calc.mac'         => 'MAC addresses',
             'calc.pw'          => 'Password / PSK',
         ],
-        'Verktøy' => [
+        'Tools' => [
             'tools.scan'       => 'Port scanner',
             'tools.ping'       => 'Ping',
             'tools.dns'        => 'DNS lookup',
@@ -316,7 +316,7 @@ function csrf_token(): string {
 }
 function csrf_field(): string { return '<input type="hidden" name="csrf" value="' . h(csrf_token()) . '">'; }
 function csrf_check(): void {
-    if (!hash_equals($_SESSION['csrf'] ?? '', (string)($_POST['csrf'] ?? ''))) { http_response_code(400); exit('Ugyldig skjema (CSRF). Last siden på nytt.'); }
+    if (!hash_equals($_SESSION['csrf'] ?? '', (string)($_POST['csrf'] ?? ''))) { http_response_code(400); exit('Invalid form (CSRF). Reload the page.'); }
 }
 function flash(?string $msg = null, string $type = 'ok') {
     if ($msg !== null) { $_SESSION['flash'][] = [$type, $msg]; $GLOBALS['LP_LAST_FLASH'] = [$type, $msg]; return null; }
@@ -328,9 +328,9 @@ function flash(?string $msg = null, string $type = 'ok') {
 //  Én JSON-linje per hendelse i <data>/log/ÅÅÅÅMMDD.jsonl. Skanneren skriver i sin egen mappe.
 // ---------------------------------------------------------------------
 const LOG_KEEP_DAYS = 30;
-const LOG_SOURCES = ['admin' => 'Admin', 'sikkerhet' => 'Sikkerhet', 'skann' => 'Nettverksskann', 'agent' => 'Agenter',
-                     'fortigate' => 'FortiGate', 'monitor' => 'Overvåking', 'dns' => 'DNS', 'system' => 'System'];
-const LOG_LEVELS = ['info' => 'Info', 'ok' => 'OK', 'warn' => 'Advarsel', 'err' => 'Feil'];
+const LOG_SOURCES = ['admin' => 'Admin', 'sikkerhet' => 'Security', 'skann' => 'Network scan', 'agent' => 'Agents',
+                     'fortigate' => 'FortiGate', 'monitor' => 'Monitoring', 'dns' => 'DNS', 'system' => 'System'];
+const LOG_LEVELS = ['info' => 'Info', 'ok' => 'OK', 'warn' => 'Warning', 'err' => 'Error'];
 
 /** Skriv en linje til systemloggen. Kaster aldri – logging skal ikke kunne stoppe noe. */
 function lplog(string $src, string $lvl, string $msg, array $ctx = [], ?string $dir = null): void {
@@ -403,30 +403,30 @@ function lplog_read(array $f = [], int $max = 500): array {
 
 /** Hva en handling i admin/sikkerhet heter i loggen */
 const LOG_ACTIONS = [
-    'labels_save' => 'Tekster lagret', 'labels_reset' => 'Tekster tilbakestilt', 'settings_save' => 'Innstillinger lagret', 'password_change' => 'Admin-passordet er byttet',
-    'export' => 'Lenker eksportert', 'import' => 'Lenker importert', 'restore' => 'Gjenopprettet fra backup', 'oui_update' => 'MAC-produsentliste oppdatert',
-    'dns_zone_add' => 'DNS-sone lagt til', 'dns_zone_delete' => 'DNS-sone slettet', 'dns_rec_add' => 'DNS-post lagt til', 'dns_rec_delete' => 'DNS-post slettet', 'dns_test' => 'DNS-oppslag testet',
-    'fgt_save' => 'FortiGate lagret', 'fgt_delete' => 'FortiGate slettet', 'fgt_test' => 'FortiGate testet', 'sl_test' => 'Starlink testet', 'fgt_settings' => 'FortiGate-innstillinger lagret',
-    'scan_target_add' => 'Skannemål lagt til', 'scan_target_toggle' => 'Skannemål slått av/på', 'scan_target_delete' => 'Skannemål fjernet', 'scan_schedule' => 'Tidsplan for skann lagret',
-    'scan_now' => 'Skanning startet manuelt', 'scan_stop' => 'Skanning stoppet', 'device_name' => 'Enhetsnavn satt',
-    'accept' => 'Funn godkjent', 'unaccept' => 'Godkjenning fjernet', 'f_bulk' => 'Funn godkjent/gjenåpnet', 'f_note' => 'Notat/ansvarlig på funn',
-    'asset_save' => 'Enhet lagret', 'asset_delete' => 'Enhet fjernet',
-    'agent_rename' => 'Agent omdøpt', 'agent_delete' => 'Agent slettet', 'agent_check' => '«Sjekk nå» på agent', 'agent_allow' => 'Tillatte nett for agenter endret', 'agent_rotate' => 'Ny registreringsnøkkel for agenter',
-    'sla_save' => 'Frister lagret', 'notify_save' => 'Varsling lagret', 'notify_test' => 'Testvarsel sendt', 'feeds_save' => 'KEV/EPSS-valg lagret', 'feeds_now' => 'KEV/EPSS hentet manuelt',
-    'sync_now' => 'Sikkerhet synket manuelt', 'customer_add' => 'Kunde lagt til', 'customer_delete' => 'Kunde fjernet', 'site_add' => 'Lokasjon lagt til', 'site_save' => 'Lokasjon lagret', 'site_delete' => 'Lokasjon fjernet',
-    'news_seen' => 'Hva er nytt lest',
-    'mon_add' => 'Sjekk lagt til', 'mon_save' => 'Sjekk endret', 'mon_toggle' => 'Sjekk slått av/på', 'mon_delete' => 'Sjekk slettet',
-    'mon_pick' => 'Tjenester fra nettverksskann lagt til overvåking', 'mon_settings' => 'Innstillinger for overvåking lagret', 'mon_run' => 'Overvåking kjørt manuelt',
+    'labels_save' => 'Texts saved', 'labels_reset' => 'Texts reset', 'settings_save' => 'Settings saved', 'password_change' => 'Admin password changed',
+    'export' => 'Links exported', 'import' => 'Links imported', 'restore' => 'Restored from backup', 'oui_update' => 'MAC vendor list updated',
+    'dns_zone_add' => 'DNS zone added', 'dns_zone_delete' => 'DNS zone deleted', 'dns_rec_add' => 'DNS record added', 'dns_rec_delete' => 'DNS record deleted', 'dns_test' => 'DNS lookup tested',
+    'fgt_save' => 'FortiGate saved', 'fgt_delete' => 'FortiGate deleted', 'fgt_test' => 'FortiGate tested', 'sl_test' => 'Starlink tested', 'fgt_settings' => 'FortiGate settings saved',
+    'scan_target_add' => 'Scan target added', 'scan_target_toggle' => 'Scan target toggled', 'scan_target_delete' => 'Scan target removed', 'scan_schedule' => 'Scan schedule saved',
+    'scan_now' => 'Scan started manually', 'scan_stop' => 'Scan stopped', 'device_name' => 'Device name set',
+    'accept' => 'Finding accepted', 'unaccept' => 'Acceptance removed', 'f_bulk' => 'Findings accepted/reopened', 'f_note' => 'Note/owner on finding',
+    'asset_save' => 'Device saved', 'asset_delete' => 'Device removed',
+    'agent_rename' => 'Agent renamed', 'agent_delete' => 'Agent deleted', 'agent_check' => '“Check now” on agent', 'agent_allow' => 'Allowed networks for agents changed', 'agent_rotate' => 'New enrolment key for agents',
+    'sla_save' => 'Deadlines saved', 'notify_save' => 'Notifications saved', 'notify_test' => 'Test notification sent', 'feeds_save' => 'KEV/EPSS options saved', 'feeds_now' => 'KEV/EPSS fetched manually',
+    'sync_now' => 'Security synced manually', 'customer_add' => 'Customer added', 'customer_delete' => 'Customer removed', 'site_add' => 'Site added', 'site_save' => 'Site saved', 'site_delete' => 'Site removed',
+    'news_seen' => "What's new read",
+    'mon_add' => 'Check added', 'mon_save' => 'Check changed', 'mon_toggle' => 'Check toggled', 'mon_delete' => 'Check deleted',
+    'mon_pick' => 'Services from the network scan added to monitoring', 'mon_settings' => 'Monitoring settings saved', 'mon_run' => 'Monitoring run manually',
 ];
 /** Logg en handling fra et skjema. Bare trygge felt tas med – aldri passord, nøkler eller notater i sin helhet. */
 function lplog_action(string $src, string $a, ?Throwable $err = null): void {
     if (in_array($a, ['news_seen', 'login', 'logout'], true)) return;
     $ctx = [];
-    foreach (['name' => 'navn', 'cidr' => 'nett', 'ip' => 'ip', 'id' => 'id', 'z' => 'sone', 'host' => 'vert', 'mode' => 'modus', 'op' => 'valg', 'reason' => 'årsak', 'until' => 'dager'] as $k => $lbl)
+    foreach (['name' => 'name', 'cidr' => 'net', 'ip' => 'ip', 'id' => 'id', 'z' => 'zone', 'host' => 'host', 'mode' => 'mode', 'op' => 'op', 'reason' => 'reason', 'until' => 'days'] as $k => $lbl)
         if (isset($_POST[$k]) && is_scalar($_POST[$k]) && $_POST[$k] !== '') $ctx[$lbl] = str_cut((string)$_POST[$k], 80);
-    if (isset($_POST['fids']) && is_array($_POST['fids'])) $ctx['antall'] = count($_POST['fids']);
+    if (isset($_POST['fids']) && is_array($_POST['fids'])) $ctx['count'] = count($_POST['fids']);
     $last = $GLOBALS['LP_LAST_FLASH'] ?? null;
-    if ($err) lplog($src, 'warn', (LOG_ACTIONS[$a] ?? $a) . ' feilet: ' . $err->getMessage(), $ctx);
+    if ($err) lplog($src, 'warn', (LOG_ACTIONS[$a] ?? $a) . ' failed: ' . $err->getMessage(), $ctx);
     else lplog($src, 'ok', (LOG_ACTIONS[$a] ?? $a) . ($last && $last[0] === 'ok' && strlen($last[1]) < 200 ? ' – ' . $last[1] : ''), $ctx);
 }
 
@@ -442,7 +442,7 @@ function log_filter_from(array $g): array {
 function log_row_json(array $r): array {
     $ctx = [];
     foreach ((array)($r['ctx'] ?? []) as $k => $v) $ctx[] = $k . '=' . (is_scalar($v) ? $v : json_encode($v, JSON_UNESCAPED_UNICODE));
-    if (!empty($r['ip']) && ($r['src'] ?? '') === 'admin') $ctx[] = 'fra ' . $r['ip'];
+    if (!empty($r['ip']) && ($r['src'] ?? '') === 'admin') $ctx[] = 'from ' . $r['ip'];
     return ['t' => (int)$r['t'], 'time' => date('d.m H:i:s', (int)$r['t']), 'lvl' => (string)$r['lvl'], 'lvl_no' => LOG_LEVELS[$r['lvl']] ?? $r['lvl'],
             'src_no' => LOG_SOURCES[$r['src']] ?? (string)$r['src'], 'msg' => (string)$r['msg'], 'ctx' => implode(' · ', $ctx)];
 }
@@ -452,7 +452,7 @@ function log_row_json(array $r): array {
 // ---------------------------------------------------------------------
 /** Liten ?-knapp med forklaring (vises ved klikk/hover – ingen inline-skript) */
 function help(string $text): string {
-    return '<button type="button" class="help-q" aria-label="Hjelp" data-help="' . h($text) . '">?</button>';
+    return '<button type="button" class="help-q" aria-label="Help" data-help="' . h($text) . '">?</button>';
 }
 function news_text(): string { return (string)@file_get_contents(__DIR__ . '/CHANGELOG.md'); }
 /** Nyeste versjon = første «## x.y.z» i CHANGELOG.md */

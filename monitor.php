@@ -11,7 +11,7 @@
 // Feltet «via» er klart for collectorer senere (i dag alltid «portal»).
 declare(strict_types=1);
 
-const MON_TYPES     = ['ping' => 'Ping', 'tcp' => 'TCP-port', 'http' => 'HTTP', 'https' => 'HTTPS'];
+const MON_TYPES     = ['ping' => 'Ping', 'tcp' => 'TCP port', 'http' => 'HTTP', 'https' => 'HTTPS'];
 const MON_INTERVALS = [30 => '30 s', 60 => '1 min', 120 => '2 min', 300 => '5 min'];
 const MON_HIST_DAYS = 14;
 const MON_CERT_WARN = 14 * 86400;
@@ -38,11 +38,11 @@ function mon_valid_host(string $h): bool {
 function mon_clean(array $in): array {
     $type = isset(MON_TYPES[$in['type'] ?? '']) ? $in['type'] : 'tcp';
     $host = strtolower(trim((string)($in['host'] ?? '')));
-    if (!mon_valid_host($host)) throw new RuntimeException('Ugyldig vert eller IP.');
+    if (!mon_valid_host($host)) throw new RuntimeException('Invalid host or IP.');
     $port = (int)($in['port'] ?? 0);
     if ($type === 'ping') $port = 0;
     elseif ($port < 1 || $port > 65535) $port = $type === 'https' ? 443 : ($type === 'http' ? 80 : 0);
-    if ($type !== 'ping' && $port < 1) throw new RuntimeException('Port mangler.');
+    if ($type !== 'ping' && $port < 1) throw new RuntimeException('Port missing.');
     $path = '/' . ltrim(trim((string)($in['path'] ?? '/')), '/');
     if (!preg_match('#^/[\x21-\x7e]{0,200}$#', $path)) $path = '/';
     $iv = (int)($in['interval'] ?? 60);
@@ -62,7 +62,7 @@ function mon_add(array $in): string {
     $m = mon_clean($in);
     $id = '';
     mon_update(function ($c) use ($m, &$id) {
-        foreach ($c['monitors'] as $x) if (mon_key($x) === mon_key($m)) throw new RuntimeException('Overvåkes allerede: ' . mon_target($m) . '.');
+        foreach ($c['monitors'] as $x) if (mon_key($x) === mon_key($m)) throw new RuntimeException('Already monitored: ' . mon_target($m) . '.');
         $id = bin2hex(random_bytes(4));
         $c['monitors'][$id] = $m + ['id' => $id, 'created' => time()];
         return $c;
@@ -72,7 +72,7 @@ function mon_add(array $in): string {
 function mon_save(string $id, array $in): void {
     $m = mon_clean($in);
     mon_update(function ($c) use ($id, $m) {
-        if (!isset($c['monitors'][$id])) throw new RuntimeException('Ukjent sjekk.');
+        if (!isset($c['monitors'][$id])) throw new RuntimeException('Unknown check.');
         $c['monitors'][$id] = array_merge($c['monitors'][$id], $m, ['src' => $c['monitors'][$id]['src'] ?? 'manual']);
         return $c;
     });
@@ -401,7 +401,7 @@ function mon_notify(array $events): void {
         $down = count(array_filter($events, fn($e) => $e['st'] === 'down'));
         sec_notify_send($down ? "Link Portal: $down service" . ($down > 1 ? 's' : '') . ' down' : 'Link Portal: monitoring change', $lines, $events);
     } catch (Throwable $e) {
-        lplog('monitor', 'warn', 'Varsel kunne ikke sendes: ' . $e->getMessage());
+        lplog('monitor', 'warn', 'Notification could not be sent: ' . $e->getMessage());
     }
 }
 

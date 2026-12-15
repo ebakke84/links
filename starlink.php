@@ -40,7 +40,7 @@ function pb_read_varint(string $b, int &$i): int {
         $shift += 7;
         if ($shift > 63) break;
     }
-    throw new RuntimeException('Ugyldig protobuf (varint)');
+    throw new RuntimeException('Invalid protobuf (varint)');
 }
 /** Tom delmelding i felt $field: f.eks. Request{get_status: {}} */
 function pb_empty_field(int $field): string { return pb_varint(($field << 3) | 2) . "\x00"; }
@@ -53,10 +53,10 @@ function pb_decode(string $b): array {
         $f = $key >> 3; $wt = $key & 7;
         switch ($wt) {
             case 0: $v = pb_read_varint($b, $i); break;
-            case 1: if ($i + 8 > $n) throw new RuntimeException('Ugyldig protobuf'); $v = substr($b, $i, 8); $i += 8; break;
-            case 2: $len = pb_read_varint($b, $i); if ($i + $len > $n) throw new RuntimeException('Ugyldig protobuf'); $v = substr($b, $i, $len); $i += $len; break;
-            case 5: if ($i + 4 > $n) throw new RuntimeException('Ugyldig protobuf'); $v = substr($b, $i, 4); $i += 4; break;
-            default: throw new RuntimeException("Ukjent wiretype $wt");
+            case 1: if ($i + 8 > $n) throw new RuntimeException('Invalid protobuf'); $v = substr($b, $i, 8); $i += 8; break;
+            case 2: $len = pb_read_varint($b, $i); if ($i + $len > $n) throw new RuntimeException('Invalid protobuf'); $v = substr($b, $i, $len); $i += $len; break;
+            case 5: if ($i + 4 > $n) throw new RuntimeException('Invalid protobuf'); $v = substr($b, $i, 4); $i += 4; break;
+            default: throw new RuntimeException("Unknown wiretype $wt");
         }
         $out[$f][] = [$wt, $v];
     }
@@ -80,7 +80,7 @@ function pb_msg(?array $m, int $f): ?array {
 
 /** Lesbar dump av en melding (til «Test Starlink» i admin) */
 function pb_dump(string $b, int $depth = 0, int $maxDepth = 3): string {
-    try { $m = pb_decode($b); } catch (Throwable $e) { return str_repeat('  ', $depth) . '(ikke protobuf)' . "\n"; }
+    try { $m = pb_decode($b); } catch (Throwable $e) { return str_repeat('  ', $depth) . '(not protobuf)' . "\n"; }
     $o = '';
     ksort($m);
     foreach ($m as $f => $vals) {

@@ -77,18 +77,18 @@ function fgt_clean(array $in, ?array $old): array {
         'interfaces' => implode(',', array_filter(array_map('trim', preg_split('/[\s,]+/', $s('interfaces', 300)) ?: []))),
         'sl'         => ['on' => !empty($in['sl_on']), 'host' => strtolower($s('sl_host', 253)), 'port' => (int)($in['sl_port'] ?? 9201) ?: 9201, 'if' => $s('sl_if', 30)],
     ];
-    if ($d['sl']['host'] !== '' && !filter_var($d['sl']['host'], FILTER_VALIDATE_IP) && !preg_match('/^[a-z0-9.-]+$/', $d['sl']['host'])) throw new RuntimeException('Ugyldig adresse til Starlink.');
-    if ($d['sl']['port'] < 1 || $d['sl']['port'] > 65535) throw new RuntimeException('Ugyldig port til Starlink.');
-    if ($d['sl']['if'] !== '' && !preg_match('/^[\w.-]+$/', $d['sl']['if'])) throw new RuntimeException('Ugyldig grensesnittnavn for Starlink.');
+    if ($d['sl']['host'] !== '' && !filter_var($d['sl']['host'], FILTER_VALIDATE_IP) && !preg_match('/^[a-z0-9.-]+$/', $d['sl']['host'])) throw new RuntimeException('Invalid Starlink address.');
+    if ($d['sl']['port'] < 1 || $d['sl']['port'] > 65535) throw new RuntimeException('Invalid Starlink port.');
+    if ($d['sl']['if'] !== '' && !preg_match('/^[\w.-]+$/', $d['sl']['if'])) throw new RuntimeException('Invalid interface name for Starlink.');
     if ($d['name'] === '') $d['name'] = $d['host'];
     if (!filter_var($d['host'], FILTER_VALIDATE_IP) && !preg_match('/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/', $d['host'])) {
-        throw new RuntimeException('Ugyldig adresse til FortiGate.');
+        throw new RuntimeException('Invalid FortiGate address.');
     }
-    if ($d['port'] < 1 || $d['port'] > 65535) throw new RuntimeException('Ugyldig port.');
-    if ($d['user'] === '' || !preg_match('/^[\w.@-]+$/', $d['user'])) throw new RuntimeException('Ugyldig SNMPv3-brukernavn.');
-    if (!in_array($d['auth_proto'], FGT_AUTH_PROTOS, true)) throw new RuntimeException('Ukjent autentiseringsprotokoll.');
-    if (!in_array($d['priv_proto'], FGT_PRIV_PROTOS, true)) throw new RuntimeException('Ukjent krypteringsprotokoll.');
-    if (strlen($d['auth_pass']) < 8 || strlen($d['priv_pass']) < 8) throw new RuntimeException('Passord for autentisering og kryptering må ha minst 8 tegn (krav i SNMPv3).');
+    if ($d['port'] < 1 || $d['port'] > 65535) throw new RuntimeException('Invalid port.');
+    if ($d['user'] === '' || !preg_match('/^[\w.@-]+$/', $d['user'])) throw new RuntimeException('Invalid SNMPv3 user name.');
+    if (!in_array($d['auth_proto'], FGT_AUTH_PROTOS, true)) throw new RuntimeException('Unknown authentication protocol.');
+    if (!in_array($d['priv_proto'], FGT_PRIV_PROTOS, true)) throw new RuntimeException('Unknown encryption protocol.');
+    if (strlen($d['auth_pass']) < 8 || strlen($d['priv_pass']) < 8) throw new RuntimeException('The authentication and encryption passwords must be at least 8 characters (SNMPv3 requirement).');
     return $d;
 }
 
@@ -100,7 +100,7 @@ function fgt_clean(array $in, ?array $old): array {
 function fgt_mock(): bool { return getenv('LINKPORTAL_FGT_MOCK') === '1'; }
 
 function fgt_session(array $d) {
-    if (!class_exists('SNMP')) throw new RuntimeException('PHP-utvidelsen snmp mangler (php-snmp). Kjør install.sh på nytt.');
+    if (!class_exists('SNMP')) throw new RuntimeException('The PHP extension snmp is missing (php-snmp). Run install.sh again.');
     $host = (strpos($d['host'], ':') !== false ? '[' . $d['host'] . ']' : $d['host']) . ':' . (int)$d['port'];
     $s = new SNMP(SNMP::VERSION_3, $host, $d['user'], 1000000, 1);   // 1 s timeout, 1 nytt forsøk
     $s->setSecurity('authPriv', $d['auth_proto'], $d['auth_pass'], $d['priv_proto'], $d['priv_pass']);
@@ -484,7 +484,7 @@ function fgt_collect(array $d): array {
     }
     if (!$old) $log('info', 'History started');
     if ($ev) file_put_contents($dir . '/events.jsonl', implode("\n", array_map('json_encode', $ev)) . "\n", FILE_APPEND | LOCK_EX);
-    foreach ($ev as $e) lplog('fortigate', ['ok' => 'ok', 'dn' => 'err', 'wn' => 'warn'][$e['l']] ?? 'info', $d['name'] . ': ' . $e['m'], ['enhet' => $d['id']]);
+    foreach ($ev as $e) lplog('fortigate', ['ok' => 'ok', 'dn' => 'err', 'wn' => 'warn'][$e['l']] ?? 'info', $d['name'] . ': ' . $e['m'], ['device' => $d['id']]);
     file_put_contents($sf, json_encode($new));
     return $ev;
 }
@@ -504,5 +504,5 @@ function fgt_prune(string $id): void {
 /** Test fra admin: sysName + versjon */
 function fgt_test(array $d): string {
     $m = fgt_poll($d);
-    return trim(($m['sysname'] ?: 'Ukjent navn') . ' · FortiOS ' . ($m['version'] ?: '?') . ' · ' . count($m['ifs']) . ' grensesnitt · ' . count($m['vpn']) . ' IPsec-tunneler');
+    return trim(($m['sysname'] ?: 'Unknown name') . ' · FortiOS ' . ($m['version'] ?: '?') . ' · ' . count($m['ifs']) . ' interfaces · ' . count($m['vpn']) . ' IPsec tunnels');
 }
