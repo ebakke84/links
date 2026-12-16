@@ -288,7 +288,7 @@ function sec_apply(string $src, array $res): array {
         }
         unset($e);
         return array_filter($store, fn($e) => !($e['status'] === 'resolved' && ($e['resolved_at'] ?? $now) < $now - SEC_KEEP_RESOLVED)
-                                            && !($e['asset'] === null && $e['status'] !== 'open'));
+                                            && !(($e['asset'] ?? null) === null && $e['status'] !== 'open'));
     });
     sec_store(true);
     return $events;
