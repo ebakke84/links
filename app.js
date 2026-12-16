@@ -1997,7 +1997,7 @@ function portal(CFG) {
       loadUfSite();
     });
     ufDlg.addEventListener('mousemove', chartHover);
-    ufDlg.addEventListener('mouseleave', () => ufDlg.querySelectorAll('.ch-tip').forEach((t) => { t.hidden = true; }));
+    ufDlg.addEventListener('mouseleave', chartLeave);
     // «Open in Monitor»: lukk og filtrer Monitor på siten
     ufDlg.addEventListener('click', (e) => {
       const a = e.target.closest('[data-ufmon]');
@@ -2086,23 +2086,47 @@ function portal(CFG) {
   }
   // Hover: finn nærmeste punkt og vis verdiene
   fwDlg?.addEventListener('mousemove', chartHover);
-  function chartHover(e) {
-    const w = e.target.closest('.ch-wrap');
-    e.currentTarget.querySelectorAll('.ch-wrap').forEach((o) => { if (o !== w) { o.querySelector('.ch-tip').hidden = true; o.querySelector('.ch-cursor').setAttribute('visibility', 'hidden'); } });
-    if (!w) return;
-    const d = JSON.parse(w.dataset.chart), r = w.getBoundingClientRect();
-    const sx = ((e.clientX - r.left) / r.width) * d.W;
-    const n = d.t.length; if (n < 2) return;
-    const i = Math.max(0, Math.min(n - 1, Math.round(((sx - d.L) / (d.W - d.L - d.R)) * (n - 1))));
-    const cx = d.L + (i / (n - 1)) * (d.W - d.L - d.R);
+  // Hover med synkronisert tidsmarkør: tidspunktet under musa vises i ALLE grafene i samme dialog,
+  // med verdiene for nærmeste punkt i hver graf. Grafen du peker i får full tidsstempel, de andre bare verdiene.
+  function chartData(w) {
+    if (!w._d) w._d = JSON.parse(w.dataset.chart);
+    return w._d;
+  }
+  function chartAt(w, i, full) {
+    const d = chartData(w), n = d.t.length;
+    const cx = d.L + (n > 1 ? (i / (n - 1)) * (d.W - d.L - d.R) : 0);
     const cur = w.querySelector('.ch-cursor'); cur.setAttribute('x1', cx); cur.setAttribute('x2', cx); cur.setAttribute('visibility', 'visible');
     const tip = w.querySelector('.ch-tip');
-    tip.innerHTML = `<b>${esc(new Date(d.t[i] * 1000).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}</b>` + d.s.map((s) => `<span class="ch-k ${s.c}">${esc(s.n)}: ${esc(fmtNum(s.v[i], d.unit))}</span>`).join('');
+    tip.classList.toggle('sync', !full);
+    tip.innerHTML = (full ? `<b>${esc(new Date(d.t[i] * 1000).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}</b>` : '')
+      + d.s.map((x) => `<span class="ch-k ${x.c}">${esc(x.n)}: ${esc(fmtNum(x.v[i], d.unit))}</span>`).join('');
     tip.hidden = false;
-    const px = (cx / d.W) * r.width;
-    tip.style.left = Math.min(r.width - tip.offsetWidth - 4, Math.max(4, px + 12)) + 'px';
+    const r = w.getBoundingClientRect(), px = (cx / d.W) * r.width;
+    // Til høyre for streken, eller til venstre når det ikke er plass
+    tip.style.left = (px + 12 + tip.offsetWidth > r.width - 4 ? Math.max(4, px - 12 - tip.offsetWidth) : px + 12) + 'px';
   }
-  fwDlg?.addEventListener('mouseleave', () => fwDlg.querySelectorAll('.ch-tip').forEach((t) => { t.hidden = true; }));
+  function chartHide(w) { w.querySelector('.ch-tip').hidden = true; w.querySelector('.ch-cursor').setAttribute('visibility', 'hidden'); }
+  function chartHover(e) {
+    const all = e.currentTarget.querySelectorAll('.ch-wrap');
+    const w = e.target.closest('.ch-wrap');
+    if (!w) { all.forEach(chartHide); return; }
+    const d = chartData(w), r = w.getBoundingClientRect(), n = d.t.length;
+    if (n < 2) return;
+    const sx = ((e.clientX - r.left) / r.width) * d.W;
+    const i = Math.max(0, Math.min(n - 1, Math.round(((sx - d.L) / (d.W - d.L - d.R)) * (n - 1))));
+    const t = d.t[i];
+    all.forEach((o) => {
+      if (o === w) { chartAt(o, i, true); return; }
+      const od = chartData(o), on = od.t.length;
+      if (on < 2 || t < od.t[0] - (od.t[1] - od.t[0]) || t > od.t[on - 1] + (od.t[1] - od.t[0])) { chartHide(o); return; }
+      // Nærmeste tidspunkt (tidene er sortert): binærsøk
+      let lo = 0, hi = on - 1;
+      while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (od.t[mid] <= t) lo = mid; else hi = mid; }
+      chartAt(o, Math.abs(od.t[hi] - t) < Math.abs(od.t[lo] - t) ? hi : lo, false);
+    });
+  }
+  function chartLeave(e) { e.currentTarget.querySelectorAll('.ch-wrap').forEach(chartHide); }
+  fwDlg?.addEventListener('mouseleave', chartLeave);
 
   async function loadFwDetail() {
     if (!fdId) return;
@@ -2318,7 +2342,7 @@ function portal(CFG) {
       loadMonDetail();
     });
     monDlg.addEventListener('mousemove', chartHover);
-    monDlg.addEventListener('mouseleave', () => monDlg.querySelectorAll('.ch-tip').forEach((t) => { t.hidden = true; }));
+    monDlg.addEventListener('mouseleave', chartLeave);
   }
 
   // -------------------------------------------------------------

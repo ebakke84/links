@@ -1330,3 +1330,5 @@ table.src-list .dot { margin-right:6px; }
 .fd-kpis b.dn { color:var(--dn); } .fd-kpis b.ok { color:var(--up); }
 .fd-sec .uf-mon { margin-left:8px; vertical-align:middle; text-transform:none; letter-spacing:0; }
 @media (max-width: 760px) { .fd-kpis.uf-kpis5 { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
+/* Synkronisert tidsmarkør: de andre grafene viser bare verdiene, litt dempet */
+.ch-tip.sync { opacity:.88; padding:5px 8px; font-size:11.5px; }
