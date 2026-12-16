@@ -144,7 +144,8 @@ if ($api === 'mon' || $api === 'mon_hist') {
     if ($api === 'mon') {
         $st = mon_state();
         $last = max([0, ...array_map(fn($s) => (int)($s['last'] ?? 0), $st)]);
-        out(['checks' => mon_public(), 'last_run' => $last, 'now' => time(), 'running' => $last > time() - 600]);
+        $br = ($_GET['bars'] ?? '24h') === '14d' ? '14d' : '24h';
+        out(['checks' => mon_public(), 'last_run' => $last, 'now' => time(), 'running' => $last > time() - 600, 'bars' => mon_bars($br) + ['range' => $br]]);
     }
     $id = (string)($_GET['id'] ?? '');
     $mons = mon_all();

@@ -151,8 +151,8 @@ page_head(t('nav.links'), $nav, $right);
   </div>
   <p class="flash warn small" id="mon-stale" hidden>Monitoring has not run in the last 10 minutes. Check that <code>linkportal-mon.timer</code> is running (<code>sudo ./install.sh</code> sets it up).</p>
   <div class="card"><table class="list mon-tbl" id="mon">
-    <thead><tr><th><?= h(t('mon.status')) ?></th><th><?= h(t('mon.name')) ?></th><th><?= h(t('mon.target')) ?></th><th><?= h(t('mon.latency')) ?></th><th class="r"><?= h(t('mon.up24')) ?></th><th class="r"><?= h(t('mon.up7')) ?></th><th><?= h(t('mon.since')) ?></th></tr></thead>
-    <tbody><tr><td colspan="7" class="empty">…</td></tr></tbody>
+    <thead><tr><th><?= h(t('mon.status')) ?></th><th><?= h(t('mon.name')) ?></th><th><?= h(t('mon.target')) ?></th><th><?= h(t('mon.latency')) ?></th><th class="mon-up-h"><?= h(t('mon.uptime')) ?> <span class="seg mini" id="mon-bars-range"><button type="button" data-r="24h" class="on">24 h</button><button type="button" data-r="14d">14 d</button></span></th><th><?= h(t('mon.since')) ?></th></tr></thead>
+    <tbody><tr><td colspan="6" class="empty">…</td></tr></tbody>
   </table></div>
 </section>
 <dialog id="mon-dlg" class="fw-dlg" aria-label="Monitoring">

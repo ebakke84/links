@@ -14,7 +14,7 @@
 declare(strict_types=1);
 
 const STORE_FILE    = 'linkportal.db';
-const STORE_VERSION = 2;
+const STORE_VERSION = 3;
 
 function db(): PDO {
     static $pdo = null;
@@ -50,6 +50,12 @@ function store_migrate(PDO $db, int $from): void {
         if ($from < 2) {
             // Til opprydding (DELETE … WHERE t < ?) – med bare (id, t) måtte hele tabellen leses
             $db->exec('CREATE INDEX IF NOT EXISTS mon_hist_t ON mon_hist (t)');
+        }
+        if ($from < 3) {
+            // Statuskode per måling (til oppetidsstolpene): 1 oppe, 2 advarsel/feilet, 3 vedlikehold, 4 unreachable, 5 nede.
+            // Rekkefølgen er alvorlighet, så MAX() i en tidsbøtte gir det verste som skjedde. Gamle rader: NULL.
+            $cols = array_column($db->query('PRAGMA table_info(mon_hist)')->fetchAll(), 'name');
+            if (!in_array('s', $cols, true)) $db->exec('ALTER TABLE mon_hist ADD COLUMN s INTEGER');
         }
         $db->exec('PRAGMA user_version = ' . STORE_VERSION);
         $db->exec('COMMIT');
@@ -189,14 +195,14 @@ function ev_prune(string $stream, int $keep): void {
 // ---------------------------------------------------------------------
 //  Overvåkingshistorikk
 // ---------------------------------------------------------------------
-function mh_add(array $rows): void {   // [[id, t, ms|null], …]
+function mh_add(array $rows): void {   // [[id, t, ms|null, statuskode|null], …]
     if (!$rows) return;
     $db = db();
     $outer = !$db->inTransaction();
     if ($outer) $db->exec('BEGIN IMMEDIATE');
     try {
-        $st = $db->prepare('INSERT INTO mon_hist (id, t, ms) VALUES (?, ?, ?)');
-        foreach ($rows as [$id, $t, $ms]) $st->execute([(string)$id, (int)$t, $ms === null ? null : (float)$ms]);
+        $st = $db->prepare('INSERT INTO mon_hist (id, t, ms, s) VALUES (?, ?, ?, ?)');
+        foreach ($rows as $r) $st->execute([(string)$r[0], (int)$r[1], $r[2] === null ? null : (float)$r[2], isset($r[3]) ? (int)$r[3] : null]);
         if ($outer) $db->exec('COMMIT');
     } catch (Throwable $e) {
         if ($outer && $db->inTransaction()) $db->exec('ROLLBACK');
@@ -208,6 +214,29 @@ function mh_range(string $id, int $from): array {
     $st = db()->prepare('SELECT t, ms FROM mon_hist WHERE id = ? AND t >= ? ORDER BY t');
     $st->execute([$id, $from]);
     return array_map(fn($r) => [(int)$r['t'], $r['ms'] === null ? null : (float)$r['ms']], $st->fetchAll());
+}
+/**
+ * Oppetidsstolper for alle sjekker: $n bøtter à $step sekunder som slutter nå.
+ * [id => [[kode, ok, totalt, feil i vedlikehold], …]] – kode er det verste i bøtta (0 = ingen data).
+ * Feil i vedlikehold regnes ikke med i oppetiden (som på en statusside).
+ * Gamle målinger uten statuskode regnes som oppe/nede ut fra om det kom svar.
+ */
+function mh_bars(int $n, int $step): array {
+    $end = intdiv(time(), $step) * $step + $step;
+    $from = $end - $n * $step;
+    $st = db()->prepare('SELECT id, (t - ?) / ? AS b, MAX(COALESCE(s, CASE WHEN ms IS NULL THEN 5 ELSE 1 END)) AS c,
+                                SUM(CASE WHEN ms IS NOT NULL THEN 1 ELSE 0 END) AS ok, COUNT(*) AS n,
+                                SUM(CASE WHEN s = 3 AND ms IS NULL THEN 1 ELSE 0 END) AS m
+                         FROM mon_hist WHERE t >= ? GROUP BY id, b');
+    $st->execute([$from, $step, $from]);
+    $out = [];
+    foreach ($st->fetchAll() as $r) {
+        $b = (int)$r['b'];
+        if ($b < 0 || $b >= $n) continue;
+        $out[$r['id']] ??= array_fill(0, $n, [0, 0, 0, 0]);
+        $out[$r['id']][$b] = [(int)$r['c'], (int)$r['ok'], (int)$r['n'], (int)$r['m']];
+    }
+    return ['from' => $from, 'step' => $step, 'n' => $n, 'bars' => $out];
 }
 function mh_delete(string $id): void { db()->prepare('DELETE FROM mon_hist WHERE id = ?')->execute([$id]); }
 function mh_prune(int $before): void { db()->prepare('DELETE FROM mon_hist WHERE t < ?')->execute([$before]); }

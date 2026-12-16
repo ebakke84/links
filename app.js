@@ -1037,12 +1037,43 @@ function portal(CFG) {
     const d = Math.max(0, Date.now() / 1000 - ts);
     return d < 90 ? Math.round(d) + ' s' : d < 5400 ? Math.round(d / 60) + ' min' : d < 172800 ? Math.round(d / 3600) + ' h' : Math.round(d / 86400) + ' d';
   };
+  // Oppetidsstolper: 1 oppe, 2 advarsel/feilet, 3 vedlikehold, 4 unreachable, 5 nede (0 = ingen data)
+  const BAR_CLS = ['none', 'up', 'warn', 'maint', 'unreach', 'down'];
+  const BAR_TXT = ['no data', 'up', 'failed checks / warning', 'maintenance', 'unreachable', 'down'];
+  let monBars = { range: '24h', bars: {} };
+  try { monBars.range = localStorage.getItem('lp.monBars') === '14d' ? '14d' : '24h'; } catch (e) { /* privat modus */ }
+  function barsHtml(id) {
+    const b = monBars.bars[id];
+    if (!b) return '<span class="muted small">–</span>';
+    let ok = 0, tot = 0;
+    const fmt = (t) => new Date(t * 1000).toLocaleString('en-GB', monBars.step >= 21600 ? { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' } : { hour: '2-digit', minute: '2-digit' });
+    // Feil under vedlikehold teller ikke som nedetid
+    const spans = b.map(([c, o, n, mt = 0], i) => {
+      ok += o; tot += n - mt;
+      const t0 = monBars.from + i * monBars.step;
+      const tip = `${fmt(t0)}–${fmt(t0 + monBars.step)} · ${n - mt > 0 ? Math.round((o / (n - mt)) * 1000) / 10 + ' % · ' : ''}${BAR_TXT[c]}`;
+      return `<i class="b-${BAR_CLS[c] || 'none'}" title="${esc(tip)}"></i>`;
+    }).join('');
+    const pct = tot ? Math.round((ok / tot) * 1000) / 10 : null;
+    return `<span class="ubars${b.length > 50 ? ' dense' : ''}">${spans}</span><span class="ubars-pct mono small ${pct != null && pct < 99 ? (pct < 95 ? 'bad' : 'warn-t') : 'muted'}">${pct == null ? '–' : (pct === 100 ? '100' : pct.toFixed(1)) + ' %'}</span>`;
+  }
+  $('mon-bars-range')?.addEventListener('click', (e) => {
+    const r = e.target.closest('[data-r]')?.dataset.r;
+    if (!r || r === monBars.range) return;
+    monBars.range = r;
+    try { localStorage.setItem('lp.monBars', r); } catch (err) { /* ignore */ }
+    $('mon-bars-range').querySelectorAll('[data-r]').forEach((x) => x.classList.toggle('on', x.dataset.r === r));
+    loadMonitor();
+  });
+  $('mon-bars-range')?.querySelectorAll('[data-r]').forEach((x) => x.classList.toggle('on', x.dataset.r === monBars.range));
+
   async function loadMonitor() {
     if (monBusy) return;
     monBusy = true;
     try {
-      const d = await api({ a: 'mon' });
+      const d = await api({ a: 'mon', bars: monBars.range });
       monData = d.checks || [];
+      if (d.bars) monBars = { ...d.bars, bars: d.bars.bars || {} };
       $('mon-stale').hidden = !!d.running || !monData.length;
       paintMonitor();
     } catch (e) { $('mon-sum').textContent = 'Could not fetch status: ' + e.message; }
@@ -1061,7 +1092,7 @@ function portal(CFG) {
       && (!q || `${m.name} ${m.target} ${m.group} ${m.host}`.toLowerCase().includes(q)));
     const tb = $('mon').tBodies[0];
     if (!rows.length) {
-      tb.innerHTML = `<tr><td colspan="7" class="empty">${monData.length ? 'No checks match this filter.' : esc(L('mon.empty'))}</td></tr>`;
+      tb.innerHTML = `<tr><td colspan="6" class="empty">${monData.length ? 'No checks match this filter.' : esc(L('mon.empty'))}</td></tr>`;
       return;
     }
     let html = '', grp = null;
@@ -1073,7 +1104,7 @@ function portal(CFG) {
         const g = rows.filter((x) => gk(x) === grp);
         const bad = g.filter((x) => x.st === 'down').length;
         const uni = m.src === 'unifi';
-        html += `<tr class="mon-grp"><td colspan="7"><span class="dot ${bad ? 'down' : g.some((x) => x.st === 'warn') ? 'warn' : g.every((x) => x.st === 'up') ? 'up' : ''}"></span><b>${esc(m.group)}</b>${uni ? ' <span class="tag">UniFi</span>' : m.group !== m.host ? ` <span class="mono muted small">${esc(m.host)}</span>` : ''}<span class="muted small"> · ${g.length} ${uni ? 'device' : 'check'}${g.length > 1 ? 's' : ''}${bad ? ` · <span class="bad">${bad} down</span>` : ''}</span></td></tr>`;
+        html += `<tr class="mon-grp"><td colspan="6"><span class="dot ${bad ? 'down' : g.some((x) => x.st === 'warn') ? 'warn' : g.every((x) => x.st === 'up') ? 'up' : ''}"></span><b>${esc(m.group)}</b>${uni ? ' <span class="tag">UniFi</span>' : m.group !== m.host ? ` <span class="mono muted small">${esc(m.host)}</span>` : ''}<span class="muted small"> · ${g.length} ${uni ? 'device' : 'check'}${g.length > 1 ? 's' : ''}${bad ? ` · <span class="bad">${bad} down</span>` : ''}</span></td></tr>`;
       }
       const cert = m.cert_end ? Math.floor((m.cert_end - Date.now() / 1000) / 86400) : null;
       html += `<tr class="mon-row" data-mon="${esc(m.id)}" tabindex="0">
@@ -1081,7 +1112,7 @@ function portal(CFG) {
         <td><span class="mon-name">${esc(m.name)}</span> <span class="tag mon-type">${esc(m.type === 'unifi' ? (m.model || 'UniFi') : m.type.toUpperCase())}</span>${cert !== null && cert < 30 ? ` <span class="tag ${cert < 14 ? 'gone' : 'warn'}" title="Certificate expires">${cert < 0 ? 'cert. expired' : 'cert. ' + cert + ' d'}</span>` : ''}${m.st === 'down' && m.err ? `<div class="small bad">${esc(m.err)}</div>` : ''}${m.st === 'unreach' && m.parent ? `<div class="small muted">Depends on ${esc(m.parent)}, which is down</div>` : ''}</td>
         <td class="mono small">${m.url ? `<a href="${esc(safeHref(m.url))}" target="_blank" rel="noopener noreferrer">${esc(m.target)}</a>` : esc(m.target)}</td>
         <td class="nowrap"><canvas class="spark" id="msp-${esc(m.id)}"></canvas> <span class="small muted mono">${m.type === 'unifi' ? 'controller' : m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</span></td>
-        <td class="r small mono">${fmtUp(m.up24)}</td><td class="r small mono">${fmtUp(m.up7)}</td>
+        <td class="mon-up">${barsHtml(m.id)}</td>
         <td class="small muted nowrap" title="${m.since ? esc(new Date(m.since * 1000).toLocaleString('en-GB')) : ''}">${m.st === 'off' ? '' : fmtAgo(m.since)}</td></tr>`;
     });
     tb.innerHTML = html;
