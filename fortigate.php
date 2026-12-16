@@ -277,7 +277,10 @@ function fgt_status(array $d): array {
                 'ifs' => $ifs, 'hist' => $hist, 'sla' => $m['sla'] ?? [],
             ]);
             if ($slc = fgt_starlink($d)) {
-                try { $view['starlink'] = sl_status($slc) + ['if' => $slc['if']]; }
+                try {
+                    $view['starlink'] = sl_status($slc) + ['if' => $slc['if']];
+                    if ($mini = sl_obstruction_mini($slc, (string)$d['id'])) $view['starlink'] += ['map' => $mini['m'], 'map_n' => $mini['n'], 'clear' => $mini['clear']];
+                }
                 catch (Throwable $e) { $view['starlink'] = ['ok' => false, 'error' => $e->getMessage(), 'if' => $slc['if'], 'state' => 'No contact', 'level' => 'dn']; }
             }
             $c = ['ts' => $now, 'raw_ts' => $now, 'raw' => ['ifs' => array_map(fn($i) => ['in' => $i['in'], 'out' => $i['out']], $m['ifs'])], 'hist' => $hist, 'view' => $view,

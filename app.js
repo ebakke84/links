@@ -1932,21 +1932,57 @@ function portal(CFG) {
         </div>
         ${ifs ? `<div class="fw-ifs">${ifs}</div>` : ''}
       </div>
-      ${d.starlink ? slStrip(d.starlink) : ''}`;
+      ${d.starlink ? slStrip(d.starlink, d) : ''}`;
   }
   const fmtPct = (v, dec = 1) => (v == null ? '–' : (Math.round(v * 10 ** dec) / 10 ** dec).toString() + ' %');
   const slaLvl = (q) => (!q.up ? 'dn' : (q.loss ?? 0) >= 2 || (q.lat ?? 0) > 150 ? 'wn' : 'ok');
-  // Starlink-stripe nederst på brannmurkortet
-  function slStrip(sl) {
-    if (!sl.ok) return `<div class="fw-sl lvl-dn"><span class="sl-logo">✦ Starlink</span><span class="sl-state">No contact</span><span class="muted sl-err">${esc(sl.error || '')}</span></div>`;
-    return `<div class="fw-sl lvl-${esc(sl.level)}" title="${esc(`Starlink ${sl.sw || ''}${sl.gps_sats != null ? ' · GPS ' + sl.gps_sats + ' satellites' : ''}`)}">
-        <span class="sl-logo">✦ Starlink</span><span class="sl-state">${esc(sl.state)}</span>
-        <span><small>ping</small> ${sl.lat != null ? Math.round(sl.lat) + ' ms' : '–'}</span>
-        <span><small>loss</small> ${fmtPct(sl.drop != null ? sl.drop * 100 : null, 2)}</span>
-        <span><small>obstructed</small> ${fmtPct(sl.obs != null ? sl.obs * 100 : null, 2)}</span>
-        <span class="sl-rate"><small>↓</small> ${fmtBps(sl.down)} <small>↑</small> ${fmtBps(sl.up)}</span>
-        ${(sl.alerts || []).map((a) => `<span class="tag warn">${esc(a)}</span>`).join('')}
+  // Starlink-panel nederst på brannmurkortet: status, nøkkeltall, failover og et lite himmelkart
+  function slStrip(sl, d) {
+    if (!sl.ok) return `<div class="fw-sl lvl-dn"><div class="sl-main"><div class="sl-head"><span class="sl-logo">✦ Starlink</span><span class="sl-pill">No contact</span></div><span class="muted small sl-err">${esc(sl.error || '')}</span></div></div>`;
+    const pill = sl.outage ? 'Outage' : sl.cob ? 'Obstructed' : 'Connected';
+    // Failover: de andre SD-WAN-medlemmene (f.eks. fiber eller 4G) og om de er oppe
+    const other = (d?.sla || []).filter((q) => q.if !== sl.if);
+    const fo = other.length ? other.slice(0, 2).map((q) => `<span class="sl-fo ${q.up ? 'ok' : 'dn'}">${esc(q.if)} ${q.up ? (q.lat != null ? Math.round(q.lat) + ' ms' : 'up') : 'down'}</span>`).join('') : '<span class="muted">–</span>';
+    const stat = (k, v, cls = '') => `<div class="${cls}"><small>${k}</small><b>${v}</b></div>`;
+    const obsPct = sl.obs != null ? sl.obs * 100 : null;
+    return `<div class="fw-sl lvl-${esc(sl.level)}" title="${esc(`Starlink ${sl.sw || ''}${sl.hw ? ' · ' + sl.hw : ''}`)}">
+        <div class="sl-main">
+          <div class="sl-head"><span class="sl-logo">✦ Starlink</span><span class="sl-pill">${esc(pill)}</span><span class="muted small">${esc(sl.if || '')}${sl.outage ? ' · ' + esc(sl.outage.cause) : ''}</span></div>
+          <div class="sl-stats">
+            ${stat('Ping', sl.lat != null ? Math.round(sl.lat) + '<i> ms</i>' : '–')}
+            ${stat('Obstructed', fmtPct(obsPct, obsPct != null && obsPct < 1 ? 2 : 1), obsPct != null && obsPct >= 1 ? 'wn' : '')}
+            ${stat('Down / up', `${fmtBps(sl.down)}<i> / </i>${fmtBps(sl.up)}`, 'sl-rate')}
+            ${stat('GPS', sl.gps_sats != null ? sl.gps_sats + '<i> sats</i>' : '–', sl.gps_ok === false ? 'wn' : '')}
+            <div class="sl-fov"><small>Failover</small><b>${fo}</b></div>
+          </div>
+          ${(sl.alerts || []).length ? `<div class="sl-alerts">${sl.alerts.map((x) => `<span class="tag warn">${esc(x)}</span>`).join('')}</div>` : ''}
+        </div>
+        ${sl.map ? `<canvas class="sl-sky" width="152" height="152" data-sky="${esc(sl.map)}" data-n="${sl.map_n || 32}" title="${esc(`Sky map – clear sky ${sl.clear != null ? sl.clear + ' %' : '?'}. Red = obstructed.`)}"></canvas>` : ''}
       </div>`;
+  }
+  // Lite himmelkart: sirkel med himmel-gradient, blokkerte felt i rødt, ringer og nordmarkør
+  function drawMiniSky(cv) {
+    const n = +cv.dataset.n || 32, s = cv.dataset.sky || '', W = cv.width, ctx = cv.getContext('2d'), cs = W / n, R = W / 2 - 2;
+    const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    ctx.clearRect(0, 0, W, W);
+    ctx.save(); ctx.beginPath(); ctx.arc(W / 2, W / 2, R, 0, Math.PI * 2); ctx.clip();
+    const g = ctx.createRadialGradient(W / 2, W / 2, 0, W / 2, W / 2, R);
+    g.addColorStop(0, dark ? 'rgba(34,211,238,.30)' : 'rgba(8,145,178,.20)'); g.addColorStop(1, dark ? 'rgba(15,118,110,.10)' : 'rgba(13,148,136,.06)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, W);
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i]; if (ch === '.') continue;
+      const k = i % n, r = Math.floor(i / n);
+      const x0 = Math.round(k * cs), x1 = Math.round((k + 1) * cs), y0 = Math.round(r * cs), y1 = Math.round((r + 1) * cs);
+      ctx.fillStyle = ch === '0' ? 'rgba(244,63,94,.92)' : dark ? 'rgba(34,211,238,.14)' : 'rgba(8,145,178,.12)';
+      ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+    }
+    ctx.restore();
+    ctx.strokeStyle = dark ? 'rgba(34,211,238,.55)' : 'rgba(8,145,178,.55)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(W / 2, W / 2, R, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = dark ? 'rgba(148,163,184,.25)' : 'rgba(71,85,105,.22)'; ctx.lineWidth = 1;
+    [0.33, 0.66].forEach((f) => { ctx.beginPath(); ctx.arc(W / 2, W / 2, R * f, 0, Math.PI * 2); ctx.stroke(); });
+    ctx.fillStyle = dark ? 'rgba(226,232,240,.85)' : 'rgba(30,41,59,.8)'; ctx.font = `600 ${Math.round(W / 9)}px system-ui`; ctx.textAlign = 'center';
+    ctx.fillText('N', W / 2, Math.round(W / 9) + 2);
   }
   // ---- UniFi: ett kort per kontroller, én rad per site ----
   const UF_KIND = { gateway: 'Gateway', switch: 'Switch', ap: 'AP', other: 'Device' };
@@ -2093,6 +2129,7 @@ function portal(CFG) {
         } else el.classList.add('st-down');
         el.querySelector('.fw-body').innerHTML = fwCard(dev);
         placeY(el);
+        el.querySelectorAll('canvas.sl-sky').forEach(drawMiniSky);
       }
       fwState = 'ok';
     } catch (e) {
@@ -2276,8 +2313,8 @@ function portal(CFG) {
         ${hs ? lineChart('Starlink: ping (ms)', s.t, [{ name: 'Ping', cls: 'c-in', v: hs.lat }], 'ms', { ok: hs.ok, ...hw }) : ''}
         ${hs ? lineChart('Starlink: packet loss and obstruction (%)', s.t, [{ name: 'Loss', cls: 'c-out', v: hs.drop }, { name: 'Obstructed', cls: 'c-mem', v: hs.obs }], 'pct', { ok: hs.ok, ...hw }) : ''}
         ${hs ? `<div class="fd-wide">${lineChart('Starlink: traffic measured by the dish', s.t, [{ name: 'Down', cls: 'c-in', v: hs.down }, { name: 'Up', cls: 'c-out', v: hs.up }], 'bps', { area: true, ok: hs.ok, ...cw })}</div>` : ''}
-        <div class="chart sky"><div class="ch-head"><b>Sky map (obstructions)</b><span class="ch-legend"><span class="ch-k c-cpu">clear view</span><span class="ch-k c-dn">obstructed</span></span></div>
-          <canvas id="fd-sky" width="240" height="240"></canvas><p class="muted small" id="fd-sky-note">${d.skymap ? 'Seen from above: the centre is straight up, the edge is the horizon. Red areas are where the satellites are blocked.' : 'Fetching sky map …'}</p></div>
+        <div class="chart sky"><div class="ch-head"><b>Sky map (obstructions)</b><span class="ch-legend"><span class="ch-k c-in">clear view</span><span class="ch-k c-dn">obstructed</span></span></div>
+          <canvas id="fd-sky" width="300" height="300"></canvas><p class="muted small" id="fd-sky-note">${d.skymap ? 'Seen from above: the centre is straight up, the edge is the horizon. Red areas are where the satellites are blocked.' : 'Fetching sky map …'}</p></div>
       </div>`;
     }
 
@@ -2325,30 +2362,50 @@ function portal(CFG) {
     drawSky();
   }
   // Himmelkart: SNR per celle sett ovenfra. -1 = ingen data, 0 = hindret, > 0 = fri sikt
+  // Himmelkart: sett ovenfra (midten = rett opp, kanten = horisonten), polare ringer, kompass og blokkerte felt i rødt
   function drawSky() {
     const cv = $('fd-sky');
     if (!cv) return;
     const note = $('fd-sky-note');
     if (!fdSky) { if (note) note.textContent = 'The dish returned no sky map (may need newer/older firmware).'; cv.hidden = true; return; }
-    note.textContent = 'Seen from above: the centre is straight up, the edge is the horizon. Red areas are where the satellites are blocked.';
-    const { rows, cols, snr } = fdSky, ctx = cv.getContext('2d'), W = cv.width, cs = W / Math.max(rows, cols);
-    const css = getComputedStyle(document.body);
+    const { rows, cols, snr } = fdSky, ctx = cv.getContext('2d'), W = cv.width, M = 22, R = W / 2 - M, c0 = W / 2;
+    const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    const mut = css('--mut') || '#888';
     ctx.clearRect(0, 0, W, W);
-    ctx.fillStyle = css.getPropertyValue('--grb').trim() || 'rgba(127,127,127,.15)';
-    ctx.beginPath(); ctx.arc(W / 2, W / 2, W / 2 - 1, 0, Math.PI * 2); ctx.fill();
-    const ok = css.getPropertyValue('--up').trim() || '#22c55e', bad = css.getPropertyValue('--dn').trim() || '#f43f5e';
-    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-      const v = snr[r * cols + c];
+    // Himmel: radial cyan–teal gradient
+    ctx.save(); ctx.beginPath(); ctx.arc(c0, c0, R, 0, Math.PI * 2); ctx.clip();
+    const g = ctx.createRadialGradient(c0, c0 - R * 0.2, R * 0.05, c0, c0, R);
+    g.addColorStop(0, dark ? 'rgba(45,212,191,.30)' : 'rgba(45,212,191,.22)'); g.addColorStop(0.65, dark ? 'rgba(14,116,144,.22)' : 'rgba(14,165,233,.12)'); g.addColorStop(1, dark ? 'rgba(8,47,73,.35)' : 'rgba(14,116,144,.10)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, W);
+    // Kartet: rutene skaleres inn i sirkelen. Blokkert = rødt med glød, sett = svak cyan etter kvalitet
+    const n = Math.max(rows, cols), cs = (2 * R) / n, ox = c0 - R, oy = c0 - R;
+    let okN = 0, obsN = 0;
+    ctx.shadowColor = 'rgba(244,63,94,.7)';
+    for (let r = 0; r < rows; r++) for (let k = 0; k < cols; k++) {
+      const v = snr[r * cols + k];
       if (v < 0) continue;
-      ctx.fillStyle = v === 0 ? bad : ok;
-      ctx.globalAlpha = v === 0 ? 0.95 : 0.35 + 0.5 * Math.min(1, v);
-      ctx.fillRect(c * cs, r * cs, Math.ceil(cs), Math.ceil(cs));
+      if (v === 0) { obsN++; ctx.shadowBlur = 6; ctx.fillStyle = 'rgba(244,63,94,.9)'; }
+      else { okN++; ctx.shadowBlur = 0; ctx.fillStyle = dark ? 'rgba(34,211,238,.13)' : 'rgba(8,145,178,.12)'; }
+      // Hele piksler kant i kant: ingen overlapp (som ellers gir rutemønster i halvgjennomsiktige felt)
+      const x0 = Math.round(ox + k * cs), x1 = Math.round(ox + (k + 1) * cs), y0 = Math.round(oy + r * cs), y1 = Math.round(oy + (r + 1) * cs);
+      ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
     }
-    ctx.globalAlpha = 1;
-    ctx.strokeStyle = css.getPropertyValue('--line-hi').trim() || '#888';
-    ctx.beginPath(); ctx.arc(W / 2, W / 2, W / 2 - 1, 0, Math.PI * 2); ctx.stroke();
-    ctx.fillStyle = css.getPropertyValue('--mut').trim() || '#888'; ctx.font = '11px system-ui'; ctx.textAlign = 'center';
-    ctx.fillText('N', W / 2, 12); ctx.fillText('S', W / 2, W - 4); ctx.fillText('E', W - 8, W / 2 + 4); ctx.fillText('W', 8, W / 2 + 4);
+    ctx.shadowBlur = 0;
+    ctx.restore();
+    // Polare ringer for høyde over horisonten: 75°, 45°, 30°, 15° (midten = 90°)
+    ctx.strokeStyle = dark ? 'rgba(148,163,184,.28)' : 'rgba(71,85,105,.25)'; ctx.lineWidth = 1; ctx.setLineDash([3, 4]);
+    ctx.font = '10px system-ui'; ctx.fillStyle = mut; ctx.textAlign = 'left';
+    [75, 45, 30, 15].forEach((el) => { const rr = R * (90 - el) / 90; ctx.beginPath(); ctx.arc(c0, c0, rr, 0, Math.PI * 2); ctx.stroke(); ctx.fillText(el + '°', c0 + 4, c0 - rr + 11); });
+    ctx.beginPath(); ctx.moveTo(c0 - R, c0); ctx.lineTo(c0 + R, c0); ctx.moveTo(c0, c0 - R); ctx.lineTo(c0, c0 + R); ctx.stroke();
+    ctx.setLineDash([]);
+    // Kant og kompass
+    ctx.strokeStyle = dark ? 'rgba(34,211,238,.6)' : 'rgba(8,145,178,.6)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(c0, c0, R, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = dark ? '#e2e8f0' : '#1e293b'; ctx.font = '600 12px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('N', c0, M / 2); ctx.fillText('S', c0, W - M / 2); ctx.fillText('E', W - M / 2, c0); ctx.fillText('W', M / 2, c0);
+    ctx.textBaseline = 'alphabetic';
+    const clear = okN + obsN ? Math.round((1000 * okN) / (okN + obsN)) / 10 : null;
+    if (note) note.innerHTML = `<b class="sky-clear ${clear != null && clear < 95 ? 'wn' : ''}">Clear sky: ${clear == null ? '–' : clear + ' %'}</b> · seen from above – the centre is straight up, the edge is the horizon. Red areas are where the satellites are blocked.`;
   }
   function openFw(id) {
     fdId = id; fdIf = ''; fdSky = undefined;

@@ -204,6 +204,41 @@ function sl_obstruction_map(array $cfg): ?array {
     }
 }
 
+/**
+ * Lite himmelkart til forsiden: nedskalert til $n×$n og kodet som tekst, ett tegn per rute
+ * ('.' = ingen data, '0' = blokkert, '1'–'9' = signalkvalitet). Bufres i 10 min per FortiGate,
+ * så forsidens polling hvert 10. sekund ikke spør parabolen hver gang. Feil bufres også (kortere).
+ */
+function sl_obstruction_mini(array $cfg, string $devId, int $n = 32): ?array {
+    $f = data_file('sl-map-' . preg_replace('/[^a-z0-9]/', '', $devId) . '.json');
+    $c = is_file($f) ? json_decode((string)file_get_contents($f), true) : null;
+    if (is_array($c) && ($c['t'] ?? 0) > time() - (($c['m'] ?? null) ? 600 : 120)) return $c['m'] ? $c : null;
+    $map = sl_obstruction_map($cfg);
+    $out = ['t' => time(), 'm' => null];
+    if ($map) {
+        [$rows, $cols, $snr] = [$map['rows'], $map['cols'], $map['snr']];
+        $s = ''; $okN = 0; $obsN = 0;
+        for ($r = 0; $r < $n; $r++) for ($k = 0; $k < $n; $k++) {
+            $r0 = intdiv($r * $rows, $n); $r1 = max($r0 + 1, intdiv(($r + 1) * $rows, $n));
+            $c0 = intdiv($k * $cols, $n); $c1 = max($c0 + 1, intdiv(($k + 1) * $cols, $n));
+            $obs = 0; $ok = 0; $sum = 0.0;
+            for ($y = $r0; $y < $r1; $y++) for ($x = $c0; $x < $c1; $x++) {
+                $v = $snr[$y * $cols + $x] ?? -1;
+                if ($v < 0) continue;
+                if ($v == 0) $obs++; else { $ok++; $sum += $v; }
+            }
+            if (!$obs && !$ok) { $s .= '.'; continue; }
+            // Blokkert når minst en tredjedel av de målte rutene er blokkert – ellers snittkvalitet
+            if ($obs * 3 >= $obs + $ok) { $s .= '0'; $obsN++; }
+            else { $s .= (string)max(1, min(9, (int)round($sum / $ok * 9))); $okN++; }
+        }
+        $out['m'] = $s; $out['n'] = $n; $out['clear'] = $okN + $obsN ? round(100 * $okN / ($okN + $obsN), 1) : null;
+    }
+    $tmp = $f . '.tmp.' . getmypid();
+    if (@file_put_contents($tmp, json_encode($out)) !== false) { @chmod($tmp, 0640); @rename($tmp, $f); }
+    return $out['m'] ? $out : null;
+}
+
 /** Test fra admin: tolket status + rå dump av svaret */
 function sl_test(array $cfg): array {
     $raw = sl_call($cfg['host'], (int)$cfg['port'], SL_REQ_STATUS);

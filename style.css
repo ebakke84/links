@@ -1460,3 +1460,34 @@ svg.trend .ta-high { fill:color-mix(in srgb, #ea580c 40%, var(--card-solid)); }
 svg.trend .ta-medium { fill:color-mix(in srgb, #d97706 38%, var(--card-solid)); }
 svg.trend .ta-low { fill:color-mix(in srgb, #2563eb 36%, var(--card-solid)); }
 svg.trend path[class^="tr-"] { fill:none; stroke-width:1.6; stroke-linejoin:round; }
+
+/* Starlink-panel nederst på FortiGate-kortet (skjules i kompakt modus) */
+.fw-sl { display:flex; flex-wrap:nowrap; align-items:center; gap:14px; margin-top:12px; padding:12px 14px; border-radius:14px;
+  background:linear-gradient(135deg, color-mix(in srgb, var(--cyan) 9%, transparent), color-mix(in srgb, var(--indigo) 5%, transparent) 70%);
+  border:1px solid color-mix(in srgb, var(--cyan) 22%, var(--line)); }
+.fw-sl.lvl-wn { background:linear-gradient(135deg, var(--wnb), transparent 75%); border-color:color-mix(in srgb, var(--wn) 35%, transparent); }
+.fw-sl.lvl-dn { background:linear-gradient(135deg, var(--dnb), transparent 75%); border-color:color-mix(in srgb, var(--dn) 35%, transparent); }
+.sl-main { flex:1; min-width:0; display:flex; flex-direction:column; gap:9px; }
+.sl-head { display:flex; align-items:center; gap:8px; min-width:0; }
+.sl-head .sl-logo { font-weight:750; letter-spacing:.02em; font-size:13px; }
+.sl-head .muted { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.sl-pill { padding:2px 8px; border-radius:999px; font-size:10px; font-weight:750; letter-spacing:.08em; text-transform:uppercase;
+  color:var(--up); background:var(--upb); border:1px solid color-mix(in srgb, var(--up) 35%, transparent); }
+.fw-sl.lvl-wn .sl-pill { color:var(--wn); background:var(--wnb); border-color:color-mix(in srgb, var(--wn) 35%, transparent); }
+.fw-sl.lvl-dn .sl-pill { color:var(--dn); background:var(--dnb); border-color:color-mix(in srgb, var(--dn) 35%, transparent); }
+.sl-stats { display:grid; grid-template-columns:repeat(auto-fit, minmax(88px, 1fr)); gap:6px; }
+.sl-stats > div { display:flex; flex-direction:column; gap:1px; padding:6px 9px; border-radius:10px; background:color-mix(in srgb, var(--card-solid) 55%, transparent); border:1px solid var(--line); min-width:0; }
+.sl-stats small { font-size:10px; text-transform:uppercase; letter-spacing:.07em; color:var(--mut); margin:0; }
+.sl-stats b { font-size:13.5px; font-weight:700; font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.sl-stats b i { font-style:normal; font-weight:600; font-size:11px; color:var(--mut); }
+.sl-stats .wn b { color:var(--wn); }
+.sl-stats .sl-rate { grid-column:span 2; }
+.sl-stats .sl-fov b { display:flex; gap:4px; flex-wrap:wrap; }
+.sl-fo { font-size:11px; font-weight:650; padding:0 6px; border-radius:6px; }
+.sl-fo.ok { color:var(--up); background:var(--upb); } .sl-fo.dn { color:var(--dn); background:var(--dnb); }
+.sl-alerts { display:flex; flex-wrap:wrap; gap:4px; }
+.sl-sky { width:76px; height:76px; flex:none; border-radius:50%; filter:drop-shadow(0 0 8px color-mix(in srgb, var(--cyan) 30%, transparent)); }
+.w-compact .fw-sl { display:none; }
+@media (max-width: 560px) { .sl-sky { display:none; } .sl-stats .sl-rate { grid-column:auto; } }
+#fd-sky { width:300px; max-width:100%; height:auto; display:block; margin:0 auto; filter:drop-shadow(0 0 18px color-mix(in srgb, var(--cyan) 22%, transparent)); }
+.sky-clear { color:var(--up); } .sky-clear.wn { color:var(--wn); }
