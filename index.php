@@ -381,6 +381,16 @@ page_head(t('nav.links'), $nav, $right);
   <div class="fd-body" id="fd-body"><div class="fw-skel"></div></div>
 </dialog>
 
+<dialog id="uf-dlg" class="fw-dlg" aria-label="UniFi site">
+  <div class="fd-head">
+    <div class="fd-title"><span class="dot" id="uf-dot"></span><div><h2 id="uf-name">…</h2><span class="muted small" id="uf-sub"></span></div></div>
+    <div class="seg fd-range" id="uf-range">
+      <button type="button" data-r="24h" class="on">24 h</button><button type="button" data-r="7d">7 d</button><button type="button" data-r="30d">30 d</button>
+    </div>
+    <button type="button" class="ghost fd-close" id="uf-close" aria-label="Close"><?= icon('x') ?></button>
+  </div>
+  <div class="fd-body" id="uf-body"><div class="fw-skel"></div></div>
+</dialog>
 <dialog id="cmd-dlg" class="cmd-dlg">
   <div class="cmd-head">
     <?= icon('search') ?>

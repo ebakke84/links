@@ -1326,3 +1326,7 @@ table.src-list .dot { margin-right:6px; }
 @media (max-width: 760px) { .mon-up .ubars { display:none; } }
 .ubars.dense i { width:3px; }
 @media (max-width: 1100px) { .ubars.dense i { width:2px; } }
+.fd-kpis.uf-kpis5 { grid-template-columns:repeat(5, minmax(0, 1fr)); }
+.fd-kpis b.dn { color:var(--dn); } .fd-kpis b.ok { color:var(--up); }
+.fd-sec .uf-mon { margin-left:8px; vertical-align:middle; text-transform:none; letter-spacing:0; }
+@media (max-width: 760px) { .fd-kpis.uf-kpis5 { grid-template-columns:repeat(2, minmax(0, 1fr)); } }

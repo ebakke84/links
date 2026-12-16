@@ -159,7 +159,7 @@ function unifi_public(): array {
             $down = array_values(array_filter($devs, fn($d) => unifi_up($d['state']) === false));
             $cnt = ['gateway' => 0, 'switch' => 0, 'ap' => 0, 'other' => 0];
             foreach ($devs as $d) $cnt[$d['kind'] ?? 'other']++;
-            $sites[] = ['name' => $s['name'], 'devices' => count($devs), 'online' => count(array_filter($devs, fn($d) => unifi_up($d['state']) === true)),
+            $sites[] = ['id' => $s['id'], 'name' => $s['name'], 'devices' => count($devs), 'online' => count(array_filter($devs, fn($d) => unifi_up($d['state']) === true)),
                         'down' => array_map(fn($d) => ['name' => $d['name'] !== '' ? $d['name'] : $d['model'], 'model' => $d['model'], 'ip' => $d['ip'], 'state' => UNIFI_STATE_EN[$d['state']] ?? ucfirst(strtolower($d['state'])), 'kind' => $d['kind'] ?? 'other'], array_slice($down, 0, 20)),
                         'down_n' => count($down), 'clients' => $s['clients'] ?? null, 'updates' => count(array_filter($devs, fn($d) => !empty($d['upd']))), 'kinds' => $cnt];
         }
@@ -167,6 +167,26 @@ function unifi_public(): array {
         $out[] = ['id' => $id, 'name' => $c['name'], 'fetched' => (int)($x['fetched'] ?? 0), 'error' => (string)($x['error'] ?? ''), 'stale' => !unifi_fresh($x), 'sites' => $sites];
     }
     return $out;
+}
+
+/** Detaljer for én site til forsiden: enhetene og historikk for 24h / 7d / 30d */
+const UNIFI_HIST_RANGES = ['24h' => [86400, 300], '7d' => [604800, 1800], '30d' => [2592000, 7200]];
+function unifi_site_detail(string $ctrl, string $siteName, string $range): ?array {
+    $c = unifi_controllers()[$ctrl] ?? null;
+    if (!$c) return null;
+    $x = unifi_cache()[$ctrl] ?? [];
+    $site = null;
+    foreach ((array)($x['sites'] ?? []) as $s) if ($s['name'] === $siteName || $s['id'] === $siteName) { $site = $s; break; }
+    if (!$site) return null;
+    [$span, $step] = UNIFI_HIST_RANGES[$range] ?? UNIFI_HIST_RANGES['24h'];
+    require_once __DIR__ . '/store.php';
+    $order = ['gateway' => 0, 'switch' => 1, 'ap' => 2, 'other' => 3];
+    $devs = array_map(fn($d) => ['name' => $d['name'] !== '' ? $d['name'] : $d['model'], 'model' => $d['model'], 'ip' => $d['ip'], 'mac' => $d['mac'],
+                                 'kind' => $d['kind'] ?? 'other', 'state' => UNIFI_STATE_EN[$d['state']] ?? ucfirst(strtolower($d['state'])),
+                                 'up' => unifi_up($d['state']), 'fw' => $d['fw'], 'upd' => !empty($d['upd'])], (array)$site['devices']);
+    usort($devs, fn($a, $b) => [$a['up'] !== false, $order[$a['kind']] ?? 3, strtolower($a['name'])] <=> [$b['up'] !== false, $order[$b['kind']] ?? 3, strtolower($b['name'])]);
+    return ['ctrl' => $c['name'], 'site' => $site['name'], 'clients' => $site['clients'] ?? null, 'fetched' => (int)($x['fetched'] ?? 0),
+            'error' => (string)($x['error'] ?? ''), 'devices' => $devs, 'range' => $range, 'hist' => uh_range($ctrl, (string)$site['id'], $span, $step)];
 }
 
 /** Les sites og enheter fra én kontroller */
@@ -205,6 +225,10 @@ function unifi_refresh(bool $force = false, ?string $only = null): string {
             $sites = unifi_fetch($c);
             $hadErr = !empty(unifi_cache()[$id]['error']);
             update_json(UNIFI_CACHE, function ($d) use ($id, $sites) { $d[$id] = ['fetched' => time(), 'sites' => $sites]; return $d; });
+            try {   // historikk per site (høyst hvert 5. minutt) – feil her skal ikke stoppe innsamlingen
+                require_once __DIR__ . '/store.php';
+                uh_add($id, array_map(fn($s) => [$s['id'], $s['clients'] ?? null, count(array_filter($s['devices'], fn($d) => unifi_up($d['state']) === true)), count($s['devices'])], $sites));
+            } catch (Throwable $e) { lplog('unifi', 'warn', 'Could not save history: ' . $e->getMessage()); }
             if ($hadErr) lplog('unifi', 'ok', "{$c['name']}: answering again");
             $n = array_sum(array_map(fn($s) => count($s['devices']), $sites));
             $u = array_sum(array_map(fn($s) => count(array_filter($s['devices'], fn($x) => $x['upd'])), $sites));

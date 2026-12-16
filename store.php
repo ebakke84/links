@@ -14,7 +14,7 @@
 declare(strict_types=1);
 
 const STORE_FILE    = 'linkportal.db';
-const STORE_VERSION = 3;
+const STORE_VERSION = 4;
 
 function db(): PDO {
     static $pdo = null;
@@ -56,6 +56,12 @@ function store_migrate(PDO $db, int $from): void {
             // Rekkefølgen er alvorlighet, så MAX() i en tidsbøtte gir det verste som skjedde. Gamle rader: NULL.
             $cols = array_column($db->query('PRAGMA table_info(mon_hist)')->fetchAll(), 'name');
             if (!in_array('s', $cols, true)) $db->exec('ALTER TABLE mon_hist ADD COLUMN s INTEGER');
+        }
+        if ($from < 4) {
+            // UniFi: ett punkt per site hvert 5. minutt – klienter, enheter oppe og totalt
+            $db->exec('CREATE TABLE IF NOT EXISTS unifi_hist (ctrl TEXT NOT NULL, site TEXT NOT NULL, t INTEGER NOT NULL, cl INTEGER, up INTEGER NOT NULL, tot INTEGER NOT NULL)');
+            $db->exec('CREATE INDEX IF NOT EXISTS unifi_hist_cst ON unifi_hist (ctrl, site, t)');
+            $db->exec('CREATE INDEX IF NOT EXISTS unifi_hist_t ON unifi_hist (t)');
         }
         $db->exec('PRAGMA user_version = ' . STORE_VERSION);
         $db->exec('COMMIT');
@@ -238,6 +244,49 @@ function mh_bars(int $n, int $step): array {
     }
     return ['from' => $from, 'step' => $step, 'n' => $n, 'bars' => $out];
 }
+// ---------------------------------------------------------------------
+//  UniFi-historikk per site
+// ---------------------------------------------------------------------
+const UH_EVERY = 300;      // ett punkt per 5 min
+const UH_KEEP  = 30 * 86400;
+
+/** Lagre et punkt per site for en kontroller, høyst hvert 5. minutt. $rows: [[site_id, klienter|null, oppe, totalt], …] */
+function uh_add(string $ctrl, array $rows, ?int $t = null): bool {
+    $t ??= time();
+    $db = db();
+    $last = $db->prepare('SELECT MAX(t) FROM unifi_hist WHERE ctrl = ?');
+    $last->execute([$ctrl]);
+    if ((int)$last->fetchColumn() > $t - UH_EVERY + 20) return false;
+    $db->exec('BEGIN IMMEDIATE');
+    try {
+        $st = $db->prepare('INSERT INTO unifi_hist (ctrl, site, t, cl, up, tot) VALUES (?, ?, ?, ?, ?, ?)');
+        foreach ($rows as [$site, $cl, $up, $tot]) $st->execute([$ctrl, (string)$site, $t, $cl === null ? null : (int)$cl, (int)$up, (int)$tot]);
+        $db->exec('COMMIT');
+    } catch (Throwable $e) { if ($db->inTransaction()) $db->exec('ROLLBACK'); throw $e; }
+    if (random_int(1, 100) === 1) $db->prepare('DELETE FROM unifi_hist WHERE t < ?')->execute([time() - UH_KEEP]);
+    return true;
+}
+
+/** Historikk for én site i bøtter: ['t' => [], 'cl' => [], 'up' => [], 'tot' => [], 'down' => []] */
+function uh_range(string $ctrl, string $site, int $span, int $step): array {
+    $from = intdiv(time() - $span, $step) * $step;
+    $st = db()->prepare('SELECT (t / ?) * ? AS b, AVG(cl) AS cl, MAX(cl) AS clmax, MIN(up) AS up, MAX(tot) AS tot FROM unifi_hist
+                         WHERE ctrl = ? AND site = ? AND t >= ? GROUP BY b ORDER BY b');
+    $st->execute([$step, $step, $ctrl, $site, $from]);
+    $rows = array_column($st->fetchAll(), null, 'b');
+    $out = ['t' => [], 'cl' => [], 'clmax' => [], 'up' => [], 'tot' => [], 'down' => []];
+    for ($b = $from; $b <= time(); $b += $step) {       // tomme bøtter blir null, så grafen får brudd
+        $r = $rows[$b] ?? null;
+        $out['t'][] = $b;
+        $out['cl'][] = $r && $r['cl'] !== null ? round((float)$r['cl'], 1) : null;
+        $out['clmax'][] = $r && $r['clmax'] !== null ? (int)$r['clmax'] : null;
+        $out['up'][] = $r ? (int)$r['up'] : null;
+        $out['tot'][] = $r ? (int)$r['tot'] : null;
+        $out['down'][] = $r ? max(0, (int)$r['tot'] - (int)$r['up']) : null;
+    }
+    return $out;
+}
+
 function mh_delete(string $id): void { db()->prepare('DELETE FROM mon_hist WHERE id = ?')->execute([$id]); }
 function mh_prune(int $before): void { db()->prepare('DELETE FROM mon_hist WHERE t < ?')->execute([$before]); }
 

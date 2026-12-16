@@ -175,6 +175,15 @@ if ($api === 'unifi') {
     out(['ctrls' => unifi_settings()['front'] ? unifi_public() : [], 'interval' => unifi_settings()['interval']]);
 }
 
+if ($api === 'unifi_site') {
+    require __DIR__ . '/unifi.php';
+    if (!unifi_settings()['front']) fail(404, 'Not shown on the front page');
+    $range = in_array($_GET['range'] ?? '', array_keys(UNIFI_HIST_RANGES), true) ? $_GET['range'] : '24h';
+    $d = unifi_site_detail((string)($_GET['ctrl'] ?? ''), (string)($_GET['site'] ?? ''), $range);
+    if (!$d) fail(404, 'Unknown site');
+    out($d);
+}
+
 if ($api === 'fgt') {
     require __DIR__ . '/fortigate.php';
     $devs = fgt_devices();

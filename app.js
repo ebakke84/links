@@ -1901,7 +1901,7 @@ function portal(CFG) {
     h += '<div class="uf-sites">' + c.sites.map((s) => {
       const pct = s.devices ? Math.round((s.online / s.devices) * 100) : 0;
       const kinds = Object.entries(s.kinds).filter(([, n]) => n).map(([k, n]) => `${n} ${UF_KIND[k] || k}${n > 1 && k !== 'switch' ? 's' : n > 1 ? 'es' : ''}`).join(' · ');
-      return `<button type="button" class="uf-site${s.down_n ? ' bad' : ''}" data-ufsite="${esc(s.name)}" title="${esc(kinds)} – open in Monitor">
+      return `<button type="button" class="uf-site${s.down_n ? ' bad' : ''}" data-ufsite="${esc(s.name)}" data-ufsite-id="${esc(s.id)}" title="${esc(kinds)} – click for history and devices">
           <span class="dot ${s.down_n ? 'down' : s.devices ? 'up' : ''}"></span><span class="uf-sn">${esc(s.name)}</span>
           <span class="uf-bar"><i data-pct="${pct}"></i></span><span class="uf-num mono">${s.online}/${s.devices}</span>
           <span class="uf-cl muted">${s.clients == null ? '' : s.clients + ' clients'}</span>${s.updates ? `<span class="tag warn" title="Devices with a firmware update available">${s.updates} upd.</span>` : '<span></span>'}</button>`
@@ -1931,13 +1931,82 @@ function portal(CFG) {
     pollUnifi();
     setInterval(pollUnifi, CFG.unifi.interval * 1000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) pollUnifi(); });
-    // Klikk på en site: åpne Monitor filtrert på den
+    // Klikk på en site: detaljer med historikk
     document.addEventListener('click', (e) => {
       const b = e.target.closest('[data-ufsite]');
       if (!b || document.body.classList.contains('dash-edit')) return;
+      openUfSite(b.closest('[data-uc]').dataset.uc, b.dataset.ufsiteId, b.dataset.ufsite);
+    });
+  }
+
+  // ---- UniFi-site: historikk og enheter ----
+  const ufDlg = $('uf-dlg');
+  let ufCur = null, ufRange = '24h';
+  function openUfSite(ctrl, id, name) {
+    ufCur = { ctrl, id, name };
+    $('uf-name').textContent = name;
+    $('uf-sub').textContent = '';
+    $('uf-body').innerHTML = '<div class="fw-skel"></div>';
+    if (!ufDlg.open) ufDlg.showModal();
+    loadUfSite();
+  }
+  async function loadUfSite() {
+    if (!ufCur) return;
+    let d;
+    try { d = await api({ a: 'unifi_site', ctrl: ufCur.ctrl, site: ufCur.id, range: ufRange }); }
+    catch (e) { $('uf-body').innerHTML = errBox('Could not fetch data: ' + e.message); return; }
+    const h = d.hist, down = d.devices.filter((x) => x.up === false).length, upd = d.devices.filter((x) => x.upd).length;
+    $('uf-name').textContent = d.site;
+    $('uf-dot').className = 'dot ' + (down ? 'down' : 'up');
+    $('uf-sub').textContent = `UniFi · ${d.ctrl}${d.fetched ? ' · read ' + fmtAgo(d.fetched) + ' ago' : ''}`;
+    const bw = $('uf-body').clientWidth - 36, narrow = bw < 860;
+    const cw = { w: bw - 26, h: 200 }, hw = { w: narrow ? bw - 26 : (bw - 12) / 2 - 26, h: 170 };
+    const has = h.tot.some((v) => v != null);
+    const peak = Math.max(0, ...h.clmax.filter((v) => v != null));
+    const KIND = { gateway: 'Gateway', switch: 'Switch', ap: 'Access point', other: 'Device' };
+    $('uf-body').innerHTML = `
+      ${d.error ? `<div class="uf-err">${esc(d.error)}</div>` : ''}
+      <div class="fd-kpis uf-kpis5">
+        <div><span>Devices online</span><b class="${down ? 'dn' : 'ok'}">${d.devices.length - down} / ${d.devices.length}</b><small>${esc(Object.entries({ gateway: ['gateway', 'gateways'], switch: ['switch', 'switches'], ap: ['AP', 'APs'] }).map(([k, [one, many]]) => { const n = d.devices.filter((x) => x.kind === k).length; return n ? n + ' ' + (n === 1 ? one : many) : ''; }).filter(Boolean).join(' · ') || 'no devices')}</small></div>
+        <div><span>Offline</span><b class="${down ? 'dn' : ''}">${down}</b><small>${down ? esc(d.devices.filter((x) => x.up === false).map((x) => x.name).slice(0, 3).join(', ')) : 'all good'}</small></div>
+        <div><span>Clients now</span><b>${d.clients == null ? '–' : d.clients}</b><small>connected</small></div>
+        <div><span>Most clients</span><b>${has && peak ? peak : '–'}</b><small>in the period</small></div>
+        <div><span>Firmware updates</span><b class="${upd ? 'wn' : ''}">${upd}</b><small>${upd ? 'available' : 'up to date'}</small></div>
+      </div>
+      ${has ? `<div class="fd-charts">
+        <div class="fd-wide">${lineChart('Clients', h.t, [{ name: 'Average', cls: 'c-in', v: h.cl }, { name: 'Peak', cls: 'c-s2', v: h.clmax }], 'n', { area: true, range: ufRange, ...cw })}</div>
+        ${lineChart('Devices online', h.t, [{ name: 'Total', cls: 'c-s3', v: h.tot }, { name: 'Online', cls: 'c-s2', v: h.up }], 'n', { range: ufRange, ...hw })}
+        ${lineChart('Devices offline', h.t, [{ name: 'Offline', cls: 'c-s5', v: h.down }], 'n', { area: true, range: ufRange, ...hw })}
+      </div>` : '<p class="muted small">No history yet – a point is saved every 5 minutes.</p>'}
+      <h3 class="fd-sec">Devices <a class="btn small ghost uf-mon" href="#" data-ufmon="${esc(d.site)}">Open in Monitor</a></h3>
+      <table class="fd-table"><thead><tr><th>Name</th><th>Type</th><th>Model</th><th>IP</th><th>Status</th><th>Firmware</th></tr></thead><tbody>
+      ${d.devices.map((x) => `<tr><td><b>${esc(x.name)}</b></td><td class="muted">${esc(KIND[x.kind] || x.kind)}</td><td class="mono small">${esc(x.model)}</td><td class="mono small">${esc(x.ip || '–')}</td>
+        <td>${x.up === true ? '<span class="tag new">' + esc(x.state) + '</span>' : x.up === false ? '<span class="tag gone">' + esc(x.state) + '</span>' : '<span class="tag">' + esc(x.state) + '</span>'}</td>
+        <td class="mono small">${esc(x.fw || '–')}${x.upd ? ' <span class="tag warn">update</span>' : ''}</td></tr>`).join('')}
+      </tbody></table>`;
+  }
+  if (ufDlg) {
+    $('uf-close').addEventListener('click', () => ufDlg.close());
+    ufDlg.addEventListener('close', () => { ufCur = null; });
+    ufDlg.addEventListener('click', (e) => { if (e.target === ufDlg) ufDlg.close(); });
+    $('uf-range').addEventListener('click', (e) => {
+      const r = e.target.closest('[data-r]')?.dataset.r;
+      if (!r || r === ufRange) return;
+      ufRange = r;
+      $('uf-range').querySelectorAll('[data-r]').forEach((x) => x.classList.toggle('on', x.dataset.r === r));
+      loadUfSite();
+    });
+    ufDlg.addEventListener('mousemove', chartHover);
+    ufDlg.addEventListener('mouseleave', () => ufDlg.querySelectorAll('.ch-tip').forEach((t) => { t.hidden = true; }));
+    // «Open in Monitor»: lukk og filtrer Monitor på siten
+    ufDlg.addEventListener('click', (e) => {
+      const a = e.target.closest('[data-ufmon]');
+      if (!a) return;
+      e.preventDefault();
+      ufDlg.close();
       setView('monitor');
       const q = $('mon-q');
-      if (q) { q.value = b.dataset.ufsite; monQ = b.dataset.ufsite; }
+      if (q) { q.value = a.dataset.ufmon; monQ = a.dataset.ufmon; }
       setTimeout(() => { if (monData.length) paintMonitor(); }, 50);
     });
   }
@@ -1977,6 +2046,7 @@ function portal(CFG) {
   let fdId = null, fdRange = '24h', fdTimer = null, fdIf = '', fdSky;
   const fmtTime = (t, range) => {
     const d = new Date(t * 1000);
+    if (range === '30d') return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
     return range === '7d' ? d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric' }) + ' ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
       : d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
   };
