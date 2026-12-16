@@ -4,6 +4,10 @@
 // ---------------------------------------------------------------
 //  Felles for alle sider: lys/mørk og bekreftelse på skjema
 // ---------------------------------------------------------------
+// Skjema med felt som bare gjelder ett valg (f.eks. vedlikeholdsvindu: engang / ukentlig)
+document.getElementById('maint-kind')?.addEventListener('change', (ev) => {
+  ev.target.form.querySelectorAll('[data-kind]').forEach((el) => { el.hidden = el.dataset.kind !== ev.target.value; });
+});
 document.getElementById('theme')?.addEventListener('click', () => {
   const r = document.documentElement;
   const dark = r.dataset.theme ? r.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
@@ -504,12 +508,15 @@ function portal(CFG) {
       if (id === 'vuln') return L('vuln.title');
       if (id.startsWith('grp:')) return id.slice(4);
       const d = (CFG.fgt?.devices || []).find((x) => 'fgt:' + x.id === id);
-      return d ? d.name : id;
+      if (d) return d.name;
+      const u = (CFG.unifi?.ctrls || []).find((x) => 'unifi:' + x.id === id);
+      return u ? 'UniFi · ' + u.name : id;
     }
     // Standardoppsett: brannmurer på halv bredde, status og sårbarheter fyller resten av raden, lenkegrupper i to kolonner
     function defaults(ids) {
       const m = {}, fgt = ids.filter((i) => i.startsWith('fgt:'));
       fgt.forEach((i) => { m[i] = 6; });
+      ids.filter((i) => i.startsWith('unifi:')).forEach((i) => { m[i] = 6; });
       const rest = fgt.length % 2 ? 6 : 12;
       const st = ids.includes('status') && present(grid.querySelector('[data-w="status"]')), vu = ids.includes('vuln');
       if (st && vu) { m.status = rest === 6 ? 3 : 8; m.vuln = rest === 6 ? 3 : 4; }
@@ -525,7 +532,8 @@ function portal(CFG) {
       if (!state) return ids.map((id) => ({ id, w: def[id] || 6, c: false, h: false }));
       // Rydd bort det som ikke finnes lenger (slettet brannmur, kunde uten lenker), legg nye bakerst
       const alive = (id) => (id.startsWith('grp:') ? (knownGroups ? knownGroups.has(id) : true)
-        : id.startsWith('fgt:') ? (CFG.fgt?.devices || []).some((d) => 'fgt:' + d.id === id) : ids.includes(id));
+        : id.startsWith('fgt:') ? (CFG.fgt?.devices || []).some((d) => 'fgt:' + d.id === id)
+        : id.startsWith('unifi:') ? (CFG.unifi?.ctrls || []).some((d) => 'unifi:' + d.id === id) : ids.includes(id));
       state = state.filter((it) => alive(it.id));
       ids.forEach((id) => { if (!state.some((it) => it.id === id)) state.push({ id, w: def[id] || 6, c: false, h: false }); });
       return state;
@@ -564,7 +572,7 @@ function portal(CFG) {
       list.forEach((el, i) => { el.style.gridRowEnd = 'span ' + Math.max(1, Math.ceil((hs[i] + GAP) / ROW)); });
       const rows = new Map();
       list.forEach((el, i) => {
-        if (!el.matches('.fw-card, .w-status, .w-vuln') || el.classList.contains('w-fixh')) return;
+        if (!el.matches('.fw-card, .w-status, .w-vuln, .w-unifi') || el.classList.contains('w-fixh')) return;
         const k = el.offsetTop;
         if (!rows.has(k)) rows.set(k, []);
         rows.get(k).push(i);
@@ -1021,8 +1029,8 @@ function portal(CFG) {
   //  Monitor: overvåking kjørt av serveren (bin/mon-check.php) – lenker, tjenester fra skann og egne sjekker
   // -------------------------------------------------------------
   let monData = [], monTimer = null, monFilter = 'all', monQ = '', monBusy = false;
-  const MON_NO = { up: 'UP', down: 'DOWN', warn: 'WARNING', unknown: 'PENDING', off: 'OFF' };
-  const MON_CLS = { up: 'up', down: 'down', warn: 'warn' };
+  const MON_NO = { up: 'UP', down: 'DOWN', warn: 'WARNING', unknown: 'PENDING', off: 'OFF', unreach: 'UNREACHABLE' };
+  const MON_CLS = { up: 'up', down: 'down', warn: 'warn', unreach: 'unreach' };
   const fmtUp = (v) => (v == null ? '–' : (v >= 99.995 ? '100' : v.toFixed(v >= 99 ? 2 : 1)) + ' %');
   const fmtAgo = (ts) => {
     if (!ts) return '–';
@@ -1041,12 +1049,15 @@ function portal(CFG) {
     finally { monBusy = false; }
   }
   function paintMonitor() {
-    const c = { up: 0, down: 0, warn: 0, other: 0 };
+    const c = { up: 0, down: 0, warn: 0, unreach: 0, other: 0 };
     monData.forEach((m) => { c[m.st in c ? m.st : 'other']++; });
+    const nMaint = monData.filter((m) => m.maint).length;
     $('mon-sum').innerHTML = `<span class="ms-k up"><b>${c.up}</b> up</span><span class="ms-k down"><b>${c.down}</b> down</span><span class="ms-k warn"><b>${c.warn}</b> warning</span>`
-      + (c.other ? `<span class="ms-k"><b>${c.other}</b> pending/off</span>` : '');
+      + (c.unreach ? `<span class="ms-k unreach" title="Down because a check they depend on is down"><b>${c.unreach}</b> unreachable</span>` : '')
+      + (c.other ? `<span class="ms-k"><b>${c.other}</b> pending/off</span>` : '')
+      + (nMaint ? `<span class="ms-k maint" title="In a maintenance window – no notifications"><b>${nMaint}</b> in maintenance</span>` : '');
     const q = monQ.toLowerCase();
-    const rows = monData.filter((m) => (monFilter === 'all' || (monFilter === 'bad' ? m.st === 'down' || m.st === 'warn' : m.st === monFilter))
+    const rows = monData.filter((m) => (monFilter === 'all' || (monFilter === 'bad' ? m.st === 'down' || m.st === 'warn' || m.st === 'unreach' : m.st === monFilter))
       && (!q || `${m.name} ${m.target} ${m.group} ${m.host}`.toLowerCase().includes(q)));
     const tb = $('mon').tBodies[0];
     if (!rows.length) {
@@ -1055,18 +1066,21 @@ function portal(CFG) {
     }
     let html = '', grp = null;
     rows.forEach((m) => {
-      if (m.group + '|' + m.host !== grp) {
-        grp = m.group + '|' + m.host;
-        const g = rows.filter((x) => x.group + '|' + x.host === grp);
+      // UniFi-enheter grupperes per site, alt annet per enhet (vert)
+      const gk = (x) => (x.src === 'unifi' ? 'unifi|' + x.group : x.group + '|' + x.host);
+      if (gk(m) !== grp) {
+        grp = gk(m);
+        const g = rows.filter((x) => gk(x) === grp);
         const bad = g.filter((x) => x.st === 'down').length;
-        html += `<tr class="mon-grp"><td colspan="7"><span class="dot ${bad ? 'down' : g.some((x) => x.st === 'warn') ? 'warn' : g.every((x) => x.st === 'up') ? 'up' : ''}"></span><b>${esc(m.group)}</b>${m.group !== m.host ? ` <span class="mono muted small">${esc(m.host)}</span>` : ''}<span class="muted small"> · ${g.length} check${g.length > 1 ? 's' : ''}${bad ? ` · <span class="bad">${bad} down</span>` : ''}</span></td></tr>`;
+        const uni = m.src === 'unifi';
+        html += `<tr class="mon-grp"><td colspan="7"><span class="dot ${bad ? 'down' : g.some((x) => x.st === 'warn') ? 'warn' : g.every((x) => x.st === 'up') ? 'up' : ''}"></span><b>${esc(m.group)}</b>${uni ? ' <span class="tag">UniFi</span>' : m.group !== m.host ? ` <span class="mono muted small">${esc(m.host)}</span>` : ''}<span class="muted small"> · ${g.length} ${uni ? 'device' : 'check'}${g.length > 1 ? 's' : ''}${bad ? ` · <span class="bad">${bad} down</span>` : ''}</span></td></tr>`;
       }
       const cert = m.cert_end ? Math.floor((m.cert_end - Date.now() / 1000) / 86400) : null;
       html += `<tr class="mon-row" data-mon="${esc(m.id)}" tabindex="0">
-        <td><span class="badge ${MON_CLS[m.st] || ''}" title="${esc(m.err || '')}">${MON_NO[m.st] || esc(m.st)}</span></td>
-        <td><span class="mon-name">${esc(m.name)}</span> <span class="tag mon-type">${esc(m.type.toUpperCase())}</span>${cert !== null && cert < 30 ? ` <span class="tag ${cert < 14 ? 'gone' : 'warn'}" title="Certificate expires">${cert < 0 ? 'cert. expired' : 'cert. ' + cert + ' d'}</span>` : ''}${m.st === 'down' && m.err ? `<div class="small bad">${esc(m.err)}</div>` : ''}</td>
+        <td><span class="badge ${MON_CLS[m.st] || ''}" title="${esc(m.st === 'unreach' && m.parent ? 'Depends on ' + m.parent + ', which is down' : m.err || '')}">${MON_NO[m.st] || esc(m.st)}</span>${m.maint ? `<span class="tag maint" title="${esc('Maintenance window: ' + m.maint + ' – no notifications')}">MAINT</span>` : ''}</td>
+        <td><span class="mon-name">${esc(m.name)}</span> <span class="tag mon-type">${esc(m.type === 'unifi' ? (m.model || 'UniFi') : m.type.toUpperCase())}</span>${cert !== null && cert < 30 ? ` <span class="tag ${cert < 14 ? 'gone' : 'warn'}" title="Certificate expires">${cert < 0 ? 'cert. expired' : 'cert. ' + cert + ' d'}</span>` : ''}${m.st === 'down' && m.err ? `<div class="small bad">${esc(m.err)}</div>` : ''}${m.st === 'unreach' && m.parent ? `<div class="small muted">Depends on ${esc(m.parent)}, which is down</div>` : ''}</td>
         <td class="mono small">${m.url ? `<a href="${esc(safeHref(m.url))}" target="_blank" rel="noopener noreferrer">${esc(m.target)}</a>` : esc(m.target)}</td>
-        <td class="nowrap"><canvas class="spark" id="msp-${esc(m.id)}"></canvas> <span class="small muted mono">${m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</span></td>
+        <td class="nowrap"><canvas class="spark" id="msp-${esc(m.id)}"></canvas> <span class="small muted mono">${m.type === 'unifi' ? 'controller' : m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</span></td>
         <td class="r small mono">${fmtUp(m.up24)}</td><td class="r small mono">${fmtUp(m.up7)}</td>
         <td class="small muted nowrap" title="${m.since ? esc(new Date(m.since * 1000).toLocaleString('en-GB')) : ''}">${m.st === 'off' ? '' : fmtAgo(m.since)}</td></tr>`;
     });
@@ -1838,6 +1852,65 @@ function portal(CFG) {
         ${(sl.alerts || []).map((a) => `<span class="tag warn">${esc(a)}</span>`).join('')}
       </div>`;
   }
+  // ---- UniFi: ett kort per kontroller, én rad per site ----
+  const UF_KIND = { gateway: 'Gateway', switch: 'Switch', ap: 'AP', other: 'Device' };
+  function ufCard(c) {
+    const tot = c.sites.reduce((a, s) => a + s.devices, 0), on = c.sites.reduce((a, s) => a + s.online, 0);
+    const down = c.sites.reduce((a, s) => a + s.down_n, 0), upd = c.sites.reduce((a, s) => a + s.updates, 0);
+    const cl = c.sites.some((s) => s.clients != null) ? c.sites.reduce((a, s) => a + (s.clients || 0), 0) : null;
+    let h = '';
+    if (c.error) h += `<div class="uf-err">${c.fetched ? 'Not answering – showing data from ' + esc(fmtAgo(c.fetched)) + ' ago' : 'No contact'}: ${esc(c.error)}</div>`;
+    else if (c.stale && c.fetched) h += `<div class="uf-err">Data is ${esc(fmtAgo(c.fetched))} old – is linkportal-unifi.timer running?</div>`;
+    if (!c.fetched) return h || '<p class="muted small">Waiting for the first read …</p>';
+    h += `<div class="uf-kpis">
+        <div class="uf-k ${down ? 'bad' : 'ok'}"><b>${on}<small>/${tot}</small></b><span>devices online</span></div>
+        <div class="uf-k ${down ? 'bad' : ''}"><b>${down}</b><span>offline</span></div>
+        <div class="uf-k"><b>${cl == null ? '–' : cl}</b><span>clients</span></div>
+        <div class="uf-k ${upd ? 'warn' : ''}"><b>${upd}</b><span>firmware updates</span></div></div>`;
+    h += '<div class="uf-sites">' + c.sites.map((s) => {
+      const pct = s.devices ? Math.round((s.online / s.devices) * 100) : 0;
+      const kinds = Object.entries(s.kinds).filter(([, n]) => n).map(([k, n]) => `${n} ${UF_KIND[k] || k}${n > 1 && k !== 'switch' ? 's' : n > 1 ? 'es' : ''}`).join(' · ');
+      return `<button type="button" class="uf-site${s.down_n ? ' bad' : ''}" data-ufsite="${esc(s.name)}" title="${esc(kinds)} – open in Monitor">
+          <span class="dot ${s.down_n ? 'down' : s.devices ? 'up' : ''}"></span><span class="uf-sn">${esc(s.name)}</span>
+          <span class="uf-bar"><i data-pct="${pct}"></i></span><span class="uf-num mono">${s.online}/${s.devices}</span>
+          <span class="uf-cl muted">${s.clients == null ? '' : s.clients + ' clients'}</span>${s.updates ? `<span class="tag warn" title="Devices with a firmware update available">${s.updates} upd.</span>` : '<span></span>'}</button>`
+        + (s.down.length ? '<ul class="uf-down">' + s.down.map((d) => `<li><span class="tag gone">${esc(d.state)}</span> ${esc(d.name)} <span class="muted">${esc(d.model)}${d.ip ? ' · ' + esc(d.ip) : ''}</span></li>`).join('') + (s.down_n > s.down.length ? `<li class="muted">+ ${s.down_n - s.down.length} more</li>` : '') + '</ul>' : '');
+    }).join('') + '</div>';
+    return h;
+  }
+  let ufBusy = false;
+  async function pollUnifi() {
+    if (!CFG.unifi || ufBusy || document.hidden) return;
+    ufBusy = true;
+    try {
+      const d = await api({ a: 'unifi' });
+      for (const c of d.ctrls || []) {
+        const el = document.querySelector(`.w-unifi[data-uc="${CSS.escape(c.id)}"]`);
+        if (!el) continue;
+        const down = c.sites.reduce((a, s) => a + s.down_n, 0);
+        el.classList.remove('loading', 'st-ok', 'st-dn', 'st-wn');
+        el.classList.add(c.error || (c.stale && c.fetched) ? 'st-wn' : down ? 'st-dn' : 'st-ok');
+        el.querySelector('.uf-age').textContent = `${c.sites.length} site${c.sites.length === 1 ? '' : 's'}${c.fetched ? ' · ' + fmtAgo(c.fetched) + ' ago' : ''}`;
+        el.querySelector('.uf-body').innerHTML = ufCard(c);
+        el.querySelectorAll('.uf-bar i').forEach((i) => { i.style.width = i.dataset.pct + '%'; });
+      }
+    } catch (e) { /* prøver igjen ved neste runde */ } finally { ufBusy = false; }
+  }
+  if (CFG.unifi) {
+    pollUnifi();
+    setInterval(pollUnifi, CFG.unifi.interval * 1000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) pollUnifi(); });
+    // Klikk på en site: åpne Monitor filtrert på den
+    document.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-ufsite]');
+      if (!b || document.body.classList.contains('dash-edit')) return;
+      setView('monitor');
+      const q = $('mon-q');
+      if (q) { q.value = b.dataset.ufsite; monQ = b.dataset.ufsite; }
+      setTimeout(() => { if (monData.length) paintMonitor(); }, 50);
+    });
+  }
+
   let fwBusy = false;
   async function pollFw() {
     if (!CFG.fgt || fwBusy || document.hidden) return;

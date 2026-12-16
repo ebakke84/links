@@ -35,7 +35,7 @@ SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly SRC_DIR
 # Valgfrie filer: signerte agentoppdateringer (lages med bin/sign-agent.sh på en maskin du stoler på)
 readonly OPT_FILES=(agent/signing-pub.pem agent/signing-pub.xml agent/linkportal-agent.sh.sig agent/linkportal-agent.ps1.sig)
-readonly APP_FILES=(index.php api.php admin.php lib.php dns.php fortigate.php scanner.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE bin/set-password.php bin/scan.php bin/fgt-collect.php agent.php agents.php vuln.php starlink.php agent/linkportal-agent.sh agent/linkportal-agent.ps1 security.php sec_core.php sources/net.php sources/agents.php views/sec-net.php views/sec-agents.php bin/sec-maint.php CHANGELOG.md monitor.php bin/mon-check.php)
+readonly APP_FILES=(index.php api.php admin.php lib.php dns.php fortigate.php scanner.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE bin/set-password.php bin/scan.php bin/fgt-collect.php agent.php agents.php vuln.php starlink.php agent/linkportal-agent.sh agent/linkportal-agent.ps1 security.php sec_core.php sources/net.php sources/agents.php views/sec-net.php views/sec-agents.php bin/sec-maint.php CHANGELOG.md monitor.php bin/mon-check.php backup.php bin/backup.php store.php mail.php fgt_vulns.php sources/fortinet.php unifi.php sources/unifi.php bin/unifi-collect.php)
 # Navn vi bruker i nginx sin felles http-kontekst – må ikke finnes fra før
 readonly NGINX_NAMES='linkportal_(post_key|post|admin|api|ssl|noquery|from_proxy|https)'
 
@@ -67,6 +67,11 @@ DNS_ALLOW=""           # nett som får bruke DNS (VPN-pool, LAN)
 DNS_FORWARD=""         # videresend øvrige oppslag hit (tom = slå opp selv)
 DNS_ZONE=""            # første interne sone
 SCANNER=no             # sårbarhetsskanner (nmap + Nuclei), nett velges i admin
+BACKUP=yes             # daglig full backup av datamappa (linkportal-backup.timer)
+BACKUP_DIR=/var/backups/linkportal
+BACKUP_KEEP=14
+BACKUP_PASS_FILE=""     # passfrase for krypterte automatiske backuper (kopieres til /etc/linkportal-backup.pass)
+RESTORE=""             # --restore FIL: gjenopprett datamappa fra en full backup
 
 CHECK_ONLY=no RECONFIGURE=no RESET_PASSWORDS=no ASSUME_YES=no UNINSTALL=no PURGE=no
 INSTALLED=no
@@ -131,6 +136,15 @@ Data
                            eller når det ikke finnes lenker fra før)
   --no-oui                 Ikke last ned MAC-produsentlisten (IEEE OUI)
 
+Backup (full backup av datamappa: lenker, innstillinger, Security, overvåking, FortiGate, DNS …)
+  --backup-dir MAPPE       Mappe for daglige backuper (standard /var/backups/linkportal) – f.eks. en montert NAS
+  --backup-keep N          Antall backuper som beholdes (standard 14)
+  --backup-pass-file FIL   Krypter de automatiske backupene med passfrasen i FIL (kopieres til /etc/linkportal-backup.pass)
+  --no-backup              Slå av de automatiske backupene
+  --restore FIL            Gjenopprett datamappa fra en full backup (.tar.gz eller kryptert .tar.gz.enc).
+                           Kryptert: spør om passfrasen, eller bruk --backup-pass-file FIL.
+                           Datamappa du har, flyttes til $DATA_DIR.pre-restore-<tid> først.
+
 Intern DNS (valgfritt – PowerDNS, soner og A/CNAME styres fra admin)
   --dns / --no-dns         Installer / fjern intern DNS-server
   --dns-listen LISTE       IP-adresse(r) DNS lytter på (må finnes på serveren)
@@ -178,6 +192,11 @@ parse_args() {
             --dns-forward)      DNS_FORWARD=${2-}; SET[DNS_FORWARD]=1; shift ;;
             --dns-zone)         DNS_ZONE=${2-}; SET[DNS_ZONE]=1; shift ;;
             --scanner)          SCANNER=yes; SET[SCANNER]=1 ;;
+            --backup-dir)       BACKUP_DIR=${2:?}; SET[BACKUP_DIR]=1; BACKUP=yes; SET[BACKUP]=1; shift ;;
+            --backup-keep)      BACKUP_KEEP=${2:?}; SET[BACKUP_KEEP]=1; shift ;;
+            --backup-pass-file) BACKUP_PASS_FILE=${2:?}; shift ;;
+            --no-backup)        BACKUP=no; SET[BACKUP]=1 ;;
+            --restore)          RESTORE=${2:?}; shift ;;
             --no-scanner)       SCANNER=no; SET[SCANNER]=1 ;;
             --insecure-http)    INSECURE_HTTP=yes; SET[INSECURE_HTTP]=1 ;;
             -h|--help)          usage; exit 0 ;;
@@ -250,7 +269,7 @@ confirm() {
 }
 
 # ---------- Lagrede valg ----------
-readonly SAVED_VARS=(DOMAIN TLS TLS_SAN EMAIL CERT KEY PROXY TRUSTED_PROXIES ORIGIN_LOCK SITE_ALLOW ADMIN_ALLOW AGENT_ALLOW BASIC_AUTH BASIC_USER SITE_OPEN INSECURE_HTTP PHPV DNS DNS_LISTEN DNS_ALLOW DNS_FORWARD DNS_ZONE SCANNER)
+readonly SAVED_VARS=(DOMAIN TLS TLS_SAN EMAIL CERT KEY PROXY TRUSTED_PROXIES ORIGIN_LOCK SITE_ALLOW ADMIN_ALLOW AGENT_ALLOW BASIC_AUTH BASIC_USER SITE_OPEN INSECURE_HTTP PHPV DNS DNS_LISTEN DNS_ALLOW DNS_FORWARD DNS_ZONE SCANNER BACKUP BACKUP_DIR BACKUP_KEEP)
 load_conf() {
     [[ -f $CONF_FILE ]] || return 0
     INSTALLED=yes
@@ -400,8 +419,8 @@ check_php() {
         ok "bruker eksisterende PHP $PHPV med egen pool"
     else
         PHPV=""
-        PKGS+=(php-fpm php-curl php-snmp)
-        plan "installere php-fpm, php-curl og php-snmp (distribusjonens standardversjon)"
+        PKGS+=(php-fpm php-curl php-snmp php-sqlite3)
+        plan "installere php-fpm, php-curl, php-snmp og php-sqlite3 (distribusjonens standardversjon)"
     fi
 
     if [[ -n $PHPV ]]; then
@@ -411,6 +430,10 @@ check_php() {
             plan "installere php$PHPV-curl (blir tilgjengelig for alle PHP $PHPV-pooler, endrer ikke oppførselen deres)"
         fi
         [[ -x /usr/bin/php$PHPV ]] || { PKGS+=("php$PHPV-cli"); plan "installere php$PHPV-cli (trengs for å sette admin-passord)"; }
+        if ! pkg_installed "php$PHPV-sqlite3"; then
+            PKGS+=("php$PHPV-sqlite3")
+            plan "installere php$PHPV-sqlite3 (databasen for funn, hendelser og overvåkingshistorikk)"
+        fi
         if ! pkg_installed "php$PHPV-snmp"; then
             PKGS+=("php$PHPV-snmp")
             plan "installere php$PHPV-snmp (FortiGate-data via SNMPv3; blir tilgjengelig for alle PHP $PHPV-pooler, endrer ikke oppførselen deres)"
@@ -678,6 +701,8 @@ verify_php_modules() {
     [[ -x /usr/bin/php$PHPV ]] || die "/usr/bin/php$PHPV mangler etter installasjon (php$PHPV-cli)"
     local mods; mods=$("/usr/bin/php$PHPV" -m 2>/dev/null || true)
     grep -qix 'json' <<<"$mods" || die "json mangler for php$PHPV-cli"
+    grep -qix 'pdo_sqlite' <<<"$mods" || die "pdo_sqlite mangler for php$PHPV-cli (php$PHPV-sqlite3)"
+    compgen -G "/etc/php/$PHPV/fpm/conf.d/*pdo_sqlite*" >/dev/null || die "pdo_sqlite er ikke aktivert for PHP $PHPV-FPM (php$PHPV-sqlite3)"
     if compgen -G "/etc/php/$PHPV/fpm/conf.d/*snmp*" >/dev/null; then ok "PHP $PHPV med curl og snmp"
     else ok "PHP $PHPV med curl"; warn "snmp er ikke aktivert for PHP $PHPV-FPM – FortiGate-data på forsiden virker ikke"; fi
 }
@@ -746,6 +771,10 @@ setup_php_fpm() {
     done
     [[ -f $pool ]] && { backup=$(mktemp); cp -a "$pool" "$backup"; }
     install -o root -g root -m 644 "$SRC_DIR/deploy/php-fpm-linkportal.conf" "$pool"
+    # Admin → Data viser og laster ned de automatiske backupene, og «Back up now» bruker samme passfrase
+    if [[ $BACKUP == yes ]]; then
+        sed -i "s#^\(php_admin_value\[open_basedir\][^\n]*\)\$#\1:${BACKUP_DIR%/}/:$BK_PASS#" "$pool"
+    fi
     if ! "php-fpm$PHPV" -t >/dev/null 2>&1; then
         "php-fpm$PHPV" -t 2>&1 | sed 's/^/    /' || true
         if [[ -n $backup ]]; then mv "$backup" "$pool"; else rm -f "$pool"; fi
@@ -1231,7 +1260,7 @@ verify() {
     [[ $TLS == selfsigned ]] && k=(--cacert "$TLS_DIR/ca.crt")
     local base="$scheme://$DOMAIN"
     _get() { curl -s "${k[@]}" --resolve "$DOMAIN:$port:127.0.0.1" -o /dev/null -w '%{http_code}' --max-time 10 "$base/$1" 2>/dev/null || true; }
-    for f in lib.php config.php bin/set-password.php .git/config README.md install.sh deploy/php-fpm-linkportal.conf links.json settings.json dns.json dns.php fortigate.php fortigate.json scanner.php scan.json bin/scan.php agents.php agents.json accepted.json vuln.php bin/fgt-collect.php starlink.php sec_core.php sources/net.php views/sec-net.php bin/sec-maint.php sec-findings.json monitor.php monitors.json bin/mon-check.php; do
+    for f in lib.php config.php bin/set-password.php .git/config README.md install.sh deploy/php-fpm-linkportal.conf links.json settings.json dns.json dns.php fortigate.php fortigate.json scanner.php scan.json bin/scan.php agents.php agents.json accepted.json vuln.php bin/fgt-collect.php starlink.php sec_core.php sources/net.php views/sec-net.php bin/sec-maint.php sec-findings.json monitor.php monitors.json bin/mon-check.php backup.php bin/backup.php backup.json store.php linkportal.db mail.php mail.json fgt_vulns.php sources/fortinet.php nvd.json unifi.php sources/unifi.php unifi.json bin/unifi-collect.php; do
         code=$(_get "$f"); if [[ $code == 200 ]]; then warn "/$f svarer 200 – skal ikke være tilgjengelig!"; bad=1; fi
     done
     (( bad == 0 )) && ok "interne filer er ikke tilgjengelige"
@@ -1827,15 +1856,143 @@ remove_sec_maint() {
 }
 
 # ============================================================
+#  BACKUP: full backup av datamappa hver natt (systemd-timer), og --restore
+# ============================================================
+readonly BK_UNIT=/etc/systemd/system/linkportal-backup.service
+readonly BK_TIMER=/etc/systemd/system/linkportal-backup.timer
+readonly BK_PASS=/etc/linkportal-backup.pass   # utenfor $CONF_DIR (700, root) så tjenestebrukeren kan lese den
+
+setup_backup() {
+    step "Backup: full backup hver natt"
+    [[ $BACKUP_KEEP =~ ^[0-9]+$ ]] && (( BACKUP_KEEP >= 1 && BACKUP_KEEP <= 365 )) || die "--backup-keep må være 1–365"
+    [[ $BACKUP_DIR =~ ^/[A-Za-z0-9._/-]+$ && $BACKUP_DIR != "$DATA_DIR"* && $BACKUP_DIR != "$APP_DIR"* ]] || die "--backup-dir må være en absolutt sti (bokstaver, tall, . _ - /) utenfor $DATA_DIR og $APP_DIR"
+    local f
+    for f in "$BK_UNIT" "$BK_TIMER"; do [[ -e $f ]] && ! has_marker "$f" && die "$f finnes og er ikke laget av dette skriptet"; done
+    if [[ -d $BACKUP_DIR ]]; then
+        chown "$APP_USER:$APP_USER" "$BACKUP_DIR" 2>/dev/null || warn "kunne ikke sette eier på $BACKUP_DIR (nettverksdisk?) – $APP_USER må kunne skrive der"
+        chmod 700 "$BACKUP_DIR" 2>/dev/null || true
+    else
+        install -d -o "$APP_USER" -g "$APP_USER" -m 700 "$BACKUP_DIR"
+    fi
+    local passenv=""
+    if [[ -n $BACKUP_PASS_FILE ]]; then
+        [[ -r $BACKUP_PASS_FILE ]] || die "finner ikke --backup-pass-file $BACKUP_PASS_FILE"
+        (( $(tr -d '\n' <"$BACKUP_PASS_FILE" | wc -c) >= 12 )) || die "passfrasen i $BACKUP_PASS_FILE må ha minst 12 tegn"
+        install -o root -g "$APP_USER" -m 640 "$BACKUP_PASS_FILE" "$BK_PASS"
+        ok "automatiske backuper krypteres (passfrase i $BK_PASS) – TA VARE PÅ PASSFRASEN et annet sted"
+    fi
+    [[ -f $BK_PASS ]] && passenv="Environment=LINKPORTAL_BACKUP_PASS_FILE=$BK_PASS"
+    # Portalen leser backup.json for å vise backupene i Admin → Data
+    printf '{"enabled":true,"dir":"%s","keep":%d,"encrypted":%s,"pass_file":"%s"}\n' "$BACKUP_DIR" "$BACKUP_KEEP" "$([[ -f $BK_PASS ]] && echo true || echo false)" "$([[ -f $BK_PASS ]] && echo "$BK_PASS")" \
+        | write_file "$DATA_DIR/backup.json" "$APP_USER:$APP_USER" 640
+    write_file "$BK_UNIT" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – full backup av datamappa
+After=local-fs.target remote-fs.target
+
+[Service]
+Type=oneshot
+User=$APP_USER
+Group=$APP_USER
+Environment=LINKPORTAL_DATA=$DATA_DIR
+$passenv
+ExecStart=/usr/bin/php$PHPV $APP_DIR/bin/backup.php
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=$DATA_DIR $BACKUP_DIR
+RestrictAddressFamilies=AF_UNIX
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=1800
+UNIT
+    write_file "$BK_TIMER" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – full backup hver natt
+
+[Timer]
+OnCalendar=*-*-* 02:47:00
+RandomizedDelaySec=600
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable --quiet --now linkportal-backup.timer
+    ok "linkportal-backup.timer: hver natt til $BACKUP_DIR, beholder $BACKUP_KEEP"
+}
+
+remove_backup() {
+    has_marker "$BK_UNIT" || return 0
+    systemctl disable --now --quiet linkportal-backup.timer 2>/dev/null || true
+    local f; for f in "$BK_TIMER" "$BK_UNIT"; do has_marker "$f" && rm -f "$f"; done
+    systemctl daemon-reload
+    printf '{"enabled":false}\n' | write_file "$DATA_DIR/backup.json" "$APP_USER:$APP_USER" 640
+    ok "automatiske backuper er slått av (eksisterende filer i $BACKUP_DIR er beholdt)"
+}
+
+# Gjenopprett datamappa fra en full backup. Den gamle datamappa flyttes til side, ingenting slettes.
+restore_backup() {
+    step "Gjenopprett fra $RESTORE"
+    [[ $INSTALLED == yes ]] || die "portalen er ikke installert her ennå – kjør sudo ./install.sh først, så --restore"
+    [[ -r $RESTORE ]] || die "finner ikke $RESTORE"
+    local work; work=$(mktemp -d)
+    trap 'rm -rf "$work"' RETURN
+    local tgz="$work/backup.tar.gz"
+    if [[ $(head -c 8 "$RESTORE") == Salted__ ]]; then
+        local dec=(openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -in "$RESTORE" -out "$tgz")
+        if [[ -n $BACKUP_PASS_FILE ]]; then
+            "${dec[@]}" -pass "file:$BACKUP_PASS_FILE" 2>/dev/null || die "passfrasen i $BACKUP_PASS_FILE passer ikke, eller filen er skadet"
+        elif [[ -f $BK_PASS ]] && "${dec[@]}" -pass "file:$BK_PASS" 2>/dev/null; then
+            ok "dekryptert med passfrasen for de automatiske backupene ($BK_PASS)"
+        else
+            echo "  Backupen er kryptert. Skriv passfrasen:"
+            "${dec[@]}" || die "feil passfrase eller skadet fil"
+        fi
+    else
+        cp "$RESTORE" "$tgz"
+    fi
+    tar -tzf "$tgz" manifest.json >/dev/null 2>&1 || die "$RESTORE er ikke en full backup fra Link Portal (mangler manifest.json)"
+    # Ingen absolutte stier eller ../ i arkivet
+    tar -tzf "$tgz" | grep -qE '(^/|(^|/)\.\.(/|$))' && die "arkivet har ugyldige stier – avbryter"
+    local created; created=$(tar -xzOf "$tgz" manifest.json | sed -n 's/.*"created": *\([0-9]*\).*/\1/p')
+    echo "  Backup fra $(date -d "@${created:-0}" '+%d.%m.%Y %H:%M' 2>/dev/null || echo ukjent tid), $(tar -xzOf "$tgz" manifest.json | sed -n 's/.*"files": *\([0-9]*\).*/\1/p') filer"
+    confirm "Erstatte datamappa $DATA_DIR med innholdet i backupen?" || die "avbrutt – ingenting er endret"
+    local timers=(linkportal-mon.timer linkportal-unifi.timer linkportal-sec.timer linkportal-fgt.timer linkportal-backup.timer linkportal-scan.timer) t
+    for t in "${timers[@]}"; do systemctl stop "$t" 2>/dev/null || true; done
+    local old="$DATA_DIR.pre-restore-$(date +%Y%m%d-%H%M%S)"
+    mv "$DATA_DIR" "$old"
+    install -d -o "$APP_USER" -g "$APP_USER" -m 750 "$DATA_DIR"
+    tar -xzf "$tgz" -C "$DATA_DIR" --no-same-owner --no-same-permissions
+    rm -f "$DATA_DIR/manifest.json"
+    # Det som hører til denne serveren, beholdes fra den gamle datamappa (TLS-info, backupoppsett)
+    for t in tls.json backup.json; do [[ -f $old/$t ]] && cp -p "$old/$t" "$DATA_DIR/$t"; done
+    install -d -o "$APP_USER" -g "$APP_USER" -m 750 "$DATA_DIR/sessions" "$DATA_DIR/backups"
+    chown -R "$APP_USER:$APP_USER" "$DATA_DIR"
+    find "$DATA_DIR" -type d -exec chmod 750 {} + ; find "$DATA_DIR" -type f -exec chmod 640 {} +
+    for t in "${timers[@]}"; do systemctl start "$t" 2>/dev/null || true; done
+    ok "gjenopprettet. Den forrige datamappa ligger i $old – slett den når alt ser riktig ut"
+    echo "  Logg inn i admin og sjekk Security, Monitor og FortiGate. Agentene rapporterer som før (samme tokens)."
+}
+
+# ============================================================
 #  OVERVÅKING: sjekker hvert minutt (ping, TCP, HTTP/HTTPS) – systemd-timer, ingen cron
 # ============================================================
 readonly MON_UNIT=/etc/systemd/system/linkportal-mon.service
 readonly MON_TIMER=/etc/systemd/system/linkportal-mon.timer
+readonly UNIFI_UNIT=/etc/systemd/system/linkportal-unifi.service
+readonly UNIFI_TIMER=/etc/systemd/system/linkportal-unifi.timer
 
 setup_monitor() {
     step "Overvåking"
     local f
-    for f in "$MON_UNIT" "$MON_TIMER"; do
+    for f in "$MON_UNIT" "$MON_TIMER" "$UNIFI_UNIT" "$UNIFI_TIMER"; do
         [[ -e $f ]] && ! has_marker "$f" && die "$f finnes og er ikke laget av dette skriptet"
     done
     write_file "$MON_UNIT" root:root 644 <<UNIT
@@ -1875,15 +2032,54 @@ AccuracySec=2s
 [Install]
 WantedBy=timers.target
 UNIT
+    # UniFi: leser kontrollerne (Admin → UniFi). Gjør ingenting før en kontroller er lagt til.
+    write_file "$UNIFI_UNIT" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – leser UniFi-kontrollerne (Integration API)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=$APP_USER
+Group=$APP_USER
+Environment=LINKPORTAL_DATA=$DATA_DIR
+ExecStart=/usr/bin/php$PHPV $APP_DIR/bin/unifi-collect.php
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+ReadWritePaths=$DATA_DIR
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+Nice=5
+TimeoutStartSec=170
+UNIT
+    write_file "$UNIFI_TIMER" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – UniFi hvert minutt (henter når intervallet i Admin → UniFi er gått)
+
+[Timer]
+OnCalendar=*:*:35
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+UNIT
     systemctl daemon-reload
     systemctl enable --quiet --now linkportal-mon.timer
+    systemctl enable --quiet --now linkportal-unifi.timer
     ok "linkportal-mon.timer: sjekker hvert minutt (lenker med IP + det du velger i Admin → Monitoring)"
+    ok "linkportal-unifi.timer: leser UniFi-kontrollerne fra Admin → UniFi (hvert 2. minutt som standard)"
 }
 
 remove_monitor() {
     has_marker "$MON_UNIT" || return 0
-    systemctl disable --now --quiet linkportal-mon.timer 2>/dev/null || true
-    local f; for f in "$MON_TIMER" "$MON_UNIT"; do has_marker "$f" && rm -f "$f"; done
+    systemctl disable --now --quiet linkportal-mon.timer linkportal-unifi.timer 2>/dev/null || true
+    local f; for f in "$MON_TIMER" "$MON_UNIT" "$UNIFI_TIMER" "$UNIFI_UNIT"; do has_marker "$f" && rm -f "$f"; done
     systemctl daemon-reload
 }
 
@@ -2149,6 +2345,8 @@ uninstall() {
     remove_scanner
     remove_fgt_collector
     remove_sec_maint
+    remove_backup
+    [[ $PURGE == yes ]] && rm -f "$BK_PASS"   # backupfilene i $BACKUP_DIR slettes ikke
     remove_monitor
     remove_tls_renew
     rm -rf "$APP_DIR" "$CONF_DIR"
@@ -2169,6 +2367,7 @@ main() {
     parse_args "$@"
     [[ $EUID -eq 0 ]] || die "må kjøres som root (sudo $0)"
     if [[ $UNINSTALL == yes ]]; then uninstall; exit 0; fi
+    if [[ -n $RESTORE ]]; then load_conf; restore_backup; exit 0; fi
 
     # 1. Kontroller – endrer ingenting
     load_conf
@@ -2212,13 +2411,17 @@ main() {
     setup_fgt_collector
     setup_sec_maint
     setup_monitor
+    if [[ $BACKUP == yes ]]; then setup_backup; else remove_backup; fi
     save_conf
     verify
     verify_dns
     verify_scanner
     systemctl is-active --quiet linkportal-fgt.timer && ok "FortiGate-historikk logges hvert minutt" || warn "linkportal-fgt.timer er ikke aktiv"
-    systemctl is-active --quiet linkportal-sec.timer && ok "Sikkerhet synkes hver time"
-    systemctl is-active --quiet linkportal-mon.timer && ok "Overvåkingen kjører hvert minutt" || warn "linkportal-mon.timer er ikke aktiv" || warn "linkportal-sec.timer er ikke aktiv"
+    if systemctl is-active --quiet linkportal-sec.timer; then ok "Sikkerhet synkes hver time"; else warn "linkportal-sec.timer er ikke aktiv"; fi
+    if systemctl is-active --quiet linkportal-mon.timer; then ok "Overvåkingen kjører hvert minutt"; else warn "linkportal-mon.timer er ikke aktiv"; fi
+    if [[ $BACKUP == yes ]]; then
+        if systemctl is-active --quiet linkportal-backup.timer; then ok "Full backup hver natt til $BACKUP_DIR"; else warn "linkportal-backup.timer er ikke aktiv"; fi
+    fi
     summary
 }
 

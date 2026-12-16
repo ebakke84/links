@@ -329,7 +329,7 @@ function flash(?string $msg = null, string $type = 'ok') {
 // ---------------------------------------------------------------------
 const LOG_KEEP_DAYS = 30;
 const LOG_SOURCES = ['admin' => 'Admin', 'sikkerhet' => 'Security', 'skann' => 'Network scan', 'agent' => 'Agents',
-                     'fortigate' => 'FortiGate', 'monitor' => 'Monitoring', 'dns' => 'DNS', 'system' => 'System'];
+                     'fortigate' => 'FortiGate', 'unifi' => 'UniFi', 'monitor' => 'Monitoring', 'dns' => 'DNS', 'system' => 'System'];
 const LOG_LEVELS = ['info' => 'Info', 'ok' => 'OK', 'warn' => 'Warning', 'err' => 'Error'];
 
 /** Skriv en linje til systemloggen. Kaster aldri – logging skal ikke kunne stoppe noe. */
@@ -416,6 +416,9 @@ const LOG_ACTIONS = [
     'sync_now' => 'Security synced manually', 'customer_add' => 'Customer added', 'customer_delete' => 'Customer removed', 'site_add' => 'Site added', 'site_save' => 'Site saved', 'site_delete' => 'Site removed',
     'news_seen' => "What's new read",
     'mon_add' => 'Check added', 'mon_save' => 'Check changed', 'mon_toggle' => 'Check toggled', 'mon_delete' => 'Check deleted',
+    'unifi_save' => 'UniFi controller saved', 'unifi_delete' => 'UniFi controller removed', 'unifi_test' => 'UniFi controller tested', 'unifi_settings' => 'UniFi settings saved',
+    'vendor_save' => 'Vendor vulnerability settings saved', 'vendor_now' => 'Vendor vulnerabilities checked manually', 'mail_save' => 'E-mail settings saved', 'mail_test' => 'Test e-mail sent',
+    'mon_maint_add' => 'Maintenance window added', 'mon_maint_delete' => 'Maintenance window removed',
     'mon_pick' => 'Services from the network scan added to monitoring', 'mon_settings' => 'Monitoring settings saved', 'mon_run' => 'Monitoring run manually',
 ];
 /** Logg en handling fra et skjema. Bare trygge felt tas med – aldri passord, nøkler eller notater i sin helhet. */
@@ -520,6 +523,7 @@ function icon_sprite(): string {
         'copy'   => '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>',
         'edit'   => '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
         'trash'  => '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+        'download' => '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
         'lock'   => '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
         'unlock' => '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/>',
         'plus'   => '<path d="M12 5v14M5 12h14"/>',
@@ -541,6 +545,7 @@ function icon_sprite(): string {
         'right'  => '<path d="M9 6l6 6-6 6"/>',
         'shrink' => '<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>',
         'expand' => '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
+        'wifi'   => '<path d="M2 8.5a15 15 0 0 1 20 0"/><path d="M5 12a10 10 0 0 1 14 0"/><path d="M8.5 15.5a5 5 0 0 1 7 0"/><circle cx="12" cy="19" r="1"/>',
         'shield' => '<path d="M12 3 4 6v6c0 5 3.4 8.6 8 10 4.6-1.4 8-5 8-10V6z"/>',
     ];
     $out = '<svg class="sprite" aria-hidden="true">';

@@ -173,18 +173,18 @@ if (count($runs) >= 2):
   </table>
   <?php else: ?><p class="muted small">No targets yet.</p><?php endif; ?>
   <h3>New target</h3>
-  <form method="post" class="grid" autocomplete="off">
+  <form method="post" class="grid c4" autocomplete="off">
     <?= csrf_field() ?><input type="hidden" name="a" value="scan_target_add"><input type="hidden" name="t" value="net">
     <label>Name<input name="name" placeholder="Office LAN"></label>
     <label>Network (CIDR)<input name="cidr" required class="mono" placeholder="192.168.10.0/24"></label>
-    <label class="wide">Exclusions <span class="muted">(optional – IPs or networks that must not be touched, comma-separated)</span><input name="exclude" class="mono" placeholder="192.168.10.1, 192.168.10.200/29"></label>
+    <label class="s2">Exclusions <span class="muted">(optional – IPs or networks that must not be touched, comma-separated)</span><input name="exclude" class="mono" placeholder="192.168.10.1, 192.168.10.200/29"></label>
     <div class="wide"><button class="btn primary">Add</button></div>
   </form>
 </div>
 
 <div class="card">
   <h2>Schedule and options</h2>
-  <form method="post" class="grid">
+  <form method="post" class="grid c5">
     <?= csrf_field() ?><input type="hidden" name="a" value="scan_schedule"><input type="hidden" name="t" value="net">
     <label>Run<select name="mode">
       <option value="daily" <?= $sch['mode'] === 'daily' ? 'selected' : '' ?>>Every night</option>

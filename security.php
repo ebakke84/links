@@ -207,12 +207,45 @@ if ($a !== '') {
                 flash('Notifications saved.');
                 break;
             case 'notify_test':
-                sec_notify_send('Link Portal: test notification', ['Notifications from Security work 👍', 'Sent ' . date('d.m.Y H:i')]);
+                sec_notify_send('Link Portal: test notification', ['Notifications from Security work 👍', 'Sent ' . date('d.m.Y H:i')], [], 'webhook');
                 flash('Test notification sent.');
                 break;
+            case 'mail_save':
+                require_once __DIR__ . '/mail.php';
+                mail_save($_POST);
+                flash('E-mail settings saved.');
+                break;
+            case 'mail_test':
+                require_once __DIR__ . '/mail.php';
+                $mc = mail_conf();
+                mail_send('Link Portal: test e-mail', "E-mail notifications from Link Portal work.\n\nSent " . date('d.m.Y H:i') . ' from ' . gethostname() . '.', null, $mc + ['enabled' => true]);
+                flash('Test e-mail sent to ' . implode(', ', (array)$mc['to']) . '.');
+                break;
             case 'feeds_save':
-                sec_save_settings(['feeds' => ['kev' => isset($_POST['kev']), 'epss' => isset($_POST['epss'])]]);
+                sec_save_settings(['feeds' => ['kev' => isset($_POST['kev']), 'epss' => isset($_POST['epss'])] + sec_settings()['feeds']]);
                 flash('Saved.');
+                break;
+            case 'vendor_save':
+                require_once __DIR__ . '/fgt_vulns.php';
+                sec_save_settings(['feeds' => ['fortios' => isset($_POST['fortios']), 'unifi' => isset($_POST['unifi'])] + sec_settings()['feeds']]);
+                if (isset($_POST['nvd_clear'])) nvd_key_save('');
+                elseif (trim((string)($_POST['nvd_key'] ?? '')) !== '') nvd_key_save(trim((string)$_POST['nvd_key']));
+                lplog('sikkerhet', 'info', 'Vendor vulnerability settings saved');
+                flash('Saved.');
+                break;
+            case 'vendor_now':
+                require_once __DIR__ . '/fgt_vulns.php';
+                @set_time_limit(300);
+                $msg = [];
+                if (sec_settings()['feeds']['fortios'] && fgt_devices()) {
+                    try { $msg[] = 'FortiOS: ' . fgtv_refresh(true); } catch (Throwable $e) { $msg[] = 'FortiOS failed: ' . $e->getMessage(); }
+                }
+                require_once __DIR__ . '/unifi.php';
+                if (sec_settings()['feeds']['unifi'] && unifi_controllers()) {
+                    try { $msg[] = 'UniFi: ' . unifi_refresh(true); } catch (Throwable $e) { $msg[] = 'UniFi failed: ' . $e->getMessage(); }
+                }
+                sec_sync(null, null, true);
+                flash($msg ? implode(' · ', $msg) : 'Nothing to fetch – no FortiGates or UniFi controllers are set up, or the sources are off.');
                 break;
             case 'feeds_now':
                 @set_time_limit(120);
@@ -822,10 +855,33 @@ elseif ($t === 'innst'):
     </form>
     <p class="muted small card-foot">Risk (0–10) = severity + KEV + EPSS + overdue, adjusted for how critical the device is. Last synced <?= h($ago((int)($state['synced'] ?? 0))) ?>.</p>
   </div>
+
+  <?php require_once __DIR__ . '/fgt_vulns.php'; $fgDevs = fgtv_devices(); ?>
+  <div class="card" id="vendor">
+    <h2>Vendor vulnerabilities <?= help('Finds known vulnerabilities in the firmware of network equipment you already monitor. FortiOS: the version is read over SNMP (Admin → FortiGate) and looked up in NIST NVD once a day per version – only the version number is sent. Findings get KEV/EPSS, deadlines and notifications like everything else. Fetched by the hourly job.') ?></h2>
+    <form method="post" class="grid"><?= csrf_field() ?><input type="hidden" name="a" value="vendor_save"><input type="hidden" name="t" value="innst">
+      <label class="check wide"><input type="checkbox" name="fortios" <?= $ss['feeds']['fortios'] ? 'checked' : '' ?>> <span><strong>FortiOS (Fortinet PSIRT via NVD)</strong> – CVEs that affect the FortiOS version on each FortiGate.
+        <span class="muted small">Status: <?php
+          if (!$fgDevs) echo 'no FortiGates set up (Admin → FortiGate)';
+          else foreach ($fgDevs as $d) {
+              $vd = $d['version'] !== '' ? fgtv_for($d['version']) : null;
+              echo '<br>' . h($d['name']) . ': ' . ($d['version'] === '' ? 'version not known yet' : 'FortiOS ' . h($d['version']) . ' · ' . ($vd && !empty($vd['fetched']) ? count((array)$vd['cves']) . ' CVEs, checked ' . h($ago((int)$vd['fetched'])) : 'not checked yet'))
+                 . (!empty($vd['error']) ? ' · <span class="txt-err">last lookup failed: ' . h(str_cut((string)$vd['error'], 120)) . '</span>' : '');
+          } ?></span></span></label>
+      <?php require_once __DIR__ . '/unifi.php'; ?>
+      <label class="check wide"><input type="checkbox" name="unifi" <?= $ss['feeds']['unifi'] ? 'checked' : '' ?>> <span><strong>UniFi</strong> – devices with a firmware update available, from the controllers under <a href="admin.php?p=unifi">Admin → UniFi</a>.
+        <span class="muted small">Status: <?= unifi_vendor_status() ?></span></span></label>
+      <label class="wide">NVD API key (optional)<input name="nvd_key" class="mono" autocomplete="off" placeholder="<?= nvd_key() !== '' ? 'Saved – leave blank to keep it' : 'Not set – works without, just slower' ?>"></label>
+      <?php if (nvd_key() !== ''): ?><label class="check wide"><input type="checkbox" name="nvd_clear"> Remove the saved API key</label><?php endif; ?>
+      <div class="wide form-actions"><button class="btn primary">Save</button> <button class="btn small" form="f-vendor-now">Check now</button>
+        <?= help('Without a key NVD allows 5 requests per 30 seconds, which is plenty for a few FortiOS versions. A free key is available from nvd.nist.gov/developers/request-an-api-key. The key is stored only on the server.') ?></div>
+    </form>
+  </div>
+<form method="post" id="f-vendor-now" hidden><?= csrf_field() ?><input type="hidden" name="a" value="vendor_now"><input type="hidden" name="t" value="innst"></form>
 </div>
 <div class="sec-col">
   <div class="card">
-    <h2>Notifications <?= help('Teams: create a Workflow “Post to a channel when a webhook request is received” and paste the address. Slack: Incoming Webhook. Notifications are sent batched once an hour from linkportal-sec.timer. The webhook address is stored only on the server.') ?></h2>
+    <h2>Notifications <?= help('Teams: create a Workflow “Post to a channel when a webhook request is received” and paste the address. Slack: Incoming Webhook. Notifications are sent batched once an hour from linkportal-sec.timer. The webhook address is stored only on the server. You can also send by e-mail (below).') ?></h2>
     <form method="post" class="grid"><?= csrf_field() ?><input type="hidden" name="a" value="notify_save"><input type="hidden" name="t" value="innst">
       <label class="wide">Webhook address<input name="url" class="mono" value="<?= h($ss['notify']['url']) ?>" placeholder="https://… (Teams Workflows, Slack or custom)"></label>
       <label>Type<select name="type"><?php foreach (['teams' => 'Microsoft Teams (Workflows)', 'slack' => 'Slack', 'json' => 'Generic JSON'] as $k => $v): ?><option value="<?= $k ?>" <?= $ss['notify']['type'] === $k ? 'selected' : '' ?>><?= $v ?></option><?php endforeach; ?></select></label>
@@ -837,9 +893,28 @@ elseif ($t === 'innst'):
     </form>
   </div>
 
+  <?php require_once __DIR__ . '/mail.php'; $ml = mail_conf(); ?>
+  <div class="card" id="mail">
+    <h2>E-mail (SMTP) <?= help("Notifications are also sent by e-mail when this is on: new findings and the daily summary from Security, and down/up from monitoring. The same rules as above decide what is sent.\nMicrosoft 365: smtp.office365.com, STARTTLS 587, a mailbox with SMTP AUTH allowed. Google: smtp.gmail.com with an app password. Internal relay: port 25 without sign-in.\nThe password is stored only on the server (mail.json, 0600) and is never shown again.") ?></h2>
+    <form method="post" class="grid"><?= csrf_field() ?><input type="hidden" name="a" value="mail_save"><input type="hidden" name="t" value="innst">
+      <label class="check wide"><input type="checkbox" name="enabled" <?= !empty($ml['enabled']) ? 'checked' : '' ?>> Send notifications by e-mail</label>
+      <label>SMTP server<input name="host" class="mono" value="<?= h($ml['host']) ?>" placeholder="smtp.office365.com"></label>
+      <label>Encryption<select name="security"><?php foreach (MAIL_SECURITY as $k => $v): ?><option value="<?= $k ?>" <?= $ml['security'] === $k ? 'selected' : '' ?>><?= h($v) ?></option><?php endforeach; ?></select></label>
+      <label>Port<input type="number" name="port" min="1" max="65535" value="<?= (int)$ml['port'] ?>"></label>
+      <label class="check"><input type="checkbox" name="verify" <?= !empty($ml['verify']) ? 'checked' : '' ?>> Verify the server certificate</label>
+      <label>User name <span class="muted">(empty = no sign-in)</span><input name="user" autocomplete="off" value="<?= h($ml['user']) ?>"></label>
+      <label>Password<input type="password" name="pass" autocomplete="new-password" placeholder="<?= $ml['pass'] !== '' ? 'unchanged' : '' ?>"></label>
+      <label>From<input name="from" value="<?= h($ml['from']) ?>" placeholder="portal@example.com"></label>
+      <label>To <span class="muted">(comma-separated)</span><input name="to" value="<?= h(implode(', ', (array)$ml['to'])) ?>" placeholder="noc@example.com"></label>
+      <?php if ($ml['pass'] !== ''): ?><label class="check wide"><input type="checkbox" name="clear_pass"> Remove the stored password</label><?php endif; ?>
+      <div class="wide form-actions"><button class="btn primary">Save</button><?php if ($ml['host'] !== '' && $ml['to']): ?> <button class="btn small" form="f-mail-test">Send test e-mail</button><?php endif; ?></div>
+    </form>
+    <form method="post" id="f-mail-test" hidden><?= csrf_field() ?><input type="hidden" name="a" value="mail_test"><input type="hidden" name="t" value="innst"></form>
+  </div>
+
   <div class="card">
     <h2>Sources <?= help('Everything that finds vulnerabilities is plugged in as a source in sources/ and ends up in the same findings database, with the same deadlines, acceptance, notifications and report. See sources/README.md for how to add a new source (e.g. UniFi).') ?></h2>
-    <table class="list admin kv"><tbody>
+    <table class="list admin src-list"><tbody>
       <?php foreach (sec_sources(true) as $sid => $sx): $on = ($sx['enabled'])(); $stt = $on ? ($sx['status'])() : []; ?>
       <tr><td class="nowrap"><span class="dot <?= $on ? 'up' : '' ?>"></span> <strong><?= h($sx['label']) ?></strong></td>
         <td class="small muted"><?= $on ? h($stt['text'] ?? 'in use') : 'not set up' ?></td>

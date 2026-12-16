@@ -1,0 +1,136 @@
+<?php
+// Link Portal – full backup av datamappa
+//
+// Lager en tar.gz med alt som trengs for å gjenopprette portalen: lenker, innstillinger, Security
+// (funn, enheter, agenter), overvåking, FortiGate, DNS-oppsett og historikk. Cache, sesjoner og låser tas ikke med.
+// Valgfritt kryptert med passfrase, i samme format som
+//   openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -in FIL -out backup.tar.gz
+// så den kan åpnes uten portalen. Gjenopprett med: sudo ./install.sh --restore FIL
+//
+// Ukryptert backup inneholder hemmeligheter (SNMP-passord, agent-tokens, webhook-adresser, passordhash).
+declare(strict_types=1);
+
+const FULLBK_ITER   = 200000;
+const FULLBK_PREFIX = 'linkportal-backup-';
+// Hoppes over (relativ sti i datamappa): cache, sesjoner, låser, triggere og midlertidige filer
+const FULLBK_SKIP = '#(^|/)(sessions|osv|tmp)(/|$)|\.(lock|trigger|tmp|new)$|^login_attempts\.json$|^fgt-cache-|\.(db|sqlite)-(wal|shm|journal)$#';
+
+/** Innstillinger for automatisk backup, skrevet av install.sh (backup.json i datamappa) */
+function fullbk_conf(): array {
+    $c = read_json('backup.json', []);
+    return ['dir' => (string)($c['dir'] ?? ''), 'keep' => max(1, (int)($c['keep'] ?? 14)), 'enabled' => !empty($c['enabled']),
+            'encrypted' => !empty($c['encrypted']), 'pass_file' => (string)($c['pass_file'] ?? '')];
+}
+
+/** Passfrasen for de automatiske backupene (fil fra install.sh --backup-pass-file), eller null */
+function fullbk_auto_pass(): ?string {
+    $f = getenv('LINKPORTAL_BACKUP_PASS_FILE') ?: fullbk_conf()['pass_file'];
+    if ($f === '' || !is_readable($f)) return null;
+    $p = trim((string)file_get_contents($f));
+    return $p !== '' ? $p : null;
+}
+
+/**
+ * Bygg backupen i en midlertidig fil og returner stien. Kalleren sletter filen.
+ * Med passfrase: kryptert (.tar.gz.enc), ellers .tar.gz.
+ */
+function fullbk_build(?string $pass = null, string $tmpDir = ''): string {
+    if (!class_exists('PharData')) throw new RuntimeException('The PHP extension phar is missing.');
+    @set_time_limit(600);
+    $dir = rtrim(data_dir(), '/');
+    $tmpDir = $tmpDir !== '' ? rtrim($tmpDir, '/') : sys_get_temp_dir();
+    $base = $tmpDir . '/' . FULLBK_PREFIX . date('Ymd-His') . '-' . bin2hex(random_bytes(3));
+    $tar = $base . '.tar';
+    $cleanup = [];
+    try {
+        $ph = new PharData($tar);
+        $n = 0; $bytes = 0;
+        $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS));
+        foreach ($it as $f) {
+            if (!$f->isFile()) continue;
+            $rel = substr($f->getPathname(), strlen($dir) + 1);
+            if (preg_match(FULLBK_SKIP, $rel)) continue;
+            $src = $f->getPathname();
+            // SQLite-databaser kopieres konsistent (VACUUM INTO), ikke filen rett fra disk mens den kan skrives
+            if (preg_match('/\.(db|sqlite)$/', $rel) && class_exists('PDO')) {
+                $copy = $base . '-' . md5($rel) . '.db';
+                $db = new PDO('sqlite:' . $src, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+                $db->exec('VACUUM INTO ' . $db->quote($copy));
+                $db = null;
+                $cleanup[] = $copy;
+                $src = $copy;
+            }
+            $ph->addFile($src, $rel);
+            $n++; $bytes += (int)filesize($src);
+        }
+        $ph->addFromString('manifest.json', json_encode([
+            'app' => 'linkportal', 'created' => time(), 'version' => function_exists('news_latest') ? news_latest() : '',
+            'host' => gethostname(), 'files' => $n, 'bytes' => $bytes, 'data_dir' => $dir,
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+        $ph->compress(Phar::GZ);
+        unset($ph);
+        @unlink($tar);
+        $gz = $tar . '.gz';
+        if (!is_file($gz)) throw new RuntimeException('Could not compress the backup.');
+        if ($pass === null || $pass === '') return $gz;
+        $enc = $gz . '.enc';
+        fullbk_encrypt($gz, $enc, $pass);
+        @unlink($gz);
+        return $enc;
+    } finally {
+        foreach ($cleanup as $c) @unlink($c);
+        if (is_file($tar)) @unlink($tar);
+    }
+}
+
+/** Krypter som «openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -md sha256» (Salted__ + salt + AES-256-CBC) */
+function fullbk_encrypt(string $in, string $out, string $pass): void {
+    $salt = random_bytes(8);
+    $km = hash_pbkdf2('sha256', $pass, $salt, FULLBK_ITER, 48, true);
+    $data = file_get_contents($in);
+    if ($data === false) throw new RuntimeException('Could not read the backup.');
+    $ct = openssl_encrypt($data, 'aes-256-cbc', substr($km, 0, 32), OPENSSL_RAW_DATA, substr($km, 32, 16));
+    if ($ct === false) throw new RuntimeException('Encryption failed.');
+    if (file_put_contents($out, 'Salted__' . $salt . $ct) === false) throw new RuntimeException('Could not write the encrypted backup.');
+}
+
+/** Dekrypter (til tester og CLI) – samme format som over */
+function fullbk_decrypt(string $in, string $pass): string {
+    $raw = (string)file_get_contents($in);
+    if (!str_starts_with($raw, 'Salted__')) throw new RuntimeException('Not an encrypted backup.');
+    $km = hash_pbkdf2('sha256', $pass, substr($raw, 8, 8), FULLBK_ITER, 48, true);
+    $pt = openssl_decrypt(substr($raw, 16), 'aes-256-cbc', substr($km, 0, 32), OPENSSL_RAW_DATA, substr($km, 32, 16));
+    if ($pt === false) throw new RuntimeException('Wrong passphrase or damaged file.');
+    return $pt;
+}
+
+/** Automatiske backuper i backupmappa, nyeste først: [['file','size','mtime','enc']] */
+function fullbk_list(): array {
+    $c = fullbk_conf();
+    if ($c['dir'] === '' || !is_dir($c['dir'])) return [];
+    $out = [];
+    foreach ((array)glob($c['dir'] . '/' . FULLBK_PREFIX . '*.tar.gz*') as $f) {
+        if (!preg_match('/^' . FULLBK_PREFIX . '\d{8}-\d{6}-[a-f0-9]{6}\.tar\.gz(\.enc)?$/', basename($f))) continue;
+        $out[] = ['file' => basename($f), 'size' => (int)filesize($f), 'mtime' => (int)filemtime($f), 'enc' => str_ends_with($f, '.enc')];
+    }
+    usort($out, fn($a, $b) => $b['mtime'] <=> $a['mtime']);
+    return $out;
+}
+
+/** Sti til en automatisk backup ut fra filnavnet, eller null (beskytter mot ../) */
+function fullbk_path(string $file): ?string {
+    foreach (fullbk_list() as $b) if ($b['file'] === $file) return fullbk_conf()['dir'] . '/' . $b['file'];
+    return null;
+}
+
+/** Send filen til nettleseren og slett den etterpå hvis $delete */
+function fullbk_send(string $path, bool $delete): void {
+    while (ob_get_level()) ob_end_clean();
+    header('Content-Type: application/octet-stream');
+    header('Content-Disposition: attachment; filename="' . basename($path) . '"');
+    header('Content-Length: ' . filesize($path));
+    header('Cache-Control: no-store');
+    readfile($path);
+    if ($delete) @unlink($path);
+    exit;
+}

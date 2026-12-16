@@ -6,6 +6,7 @@ require __DIR__ . '/fortigate.php';
 require_once __DIR__ . '/scanner.php';
 require_once __DIR__ . '/vuln.php';
 require_once __DIR__ . '/monitor.php';
+require_once __DIR__ . '/unifi.php';
 admin_session_start();
 $GLOBALS['LP_LANG'] = 'en';   // admin er kun på engelsk
 
@@ -147,6 +148,31 @@ if ($a !== '') {
                 flash('Links restored from ' . $file . '. The version you had is in the backups.');
                 break;
 
+            case 'fullbk_download':
+                require_once __DIR__ . '/backup.php';
+                $pass = (string)($_POST['pass'] ?? '');
+                if ($pass !== '' && (strlen($pass) < 12 || $pass !== (string)($_POST['pass2'] ?? ''))) throw new RuntimeException('The passphrase must be at least 12 characters and match in both fields.');
+                $f = fullbk_build($pass !== '' ? $pass : null);
+                lplog('admin', 'info', 'Full backup downloaded' . ($pass !== '' ? ' (encrypted)' : ' (unencrypted)'), ['ip' => client_ip()]);
+                fullbk_send($f, true);
+
+            case 'fullbk_get':
+                require_once __DIR__ . '/backup.php';
+                $path = fullbk_path((string)($_POST['file'] ?? ''));
+                if ($path === null) throw new RuntimeException('Backup not found.');
+                lplog('admin', 'info', 'Automatic backup downloaded: ' . basename($path), ['ip' => client_ip()]);
+                fullbk_send($path, false);
+
+            case 'fullbk_now':
+                require_once __DIR__ . '/backup.php';
+                $c = fullbk_conf();
+                if ($c['dir'] === '' || !is_dir($c['dir']) || !is_writable($c['dir'])) throw new RuntimeException('Automatic backups are not set up – run sudo ./install.sh.');
+                $tmp = fullbk_build(fullbk_auto_pass(), $c['dir']);
+                chmod($tmp, 0600);
+                foreach (array_slice(fullbk_list(), $c['keep']) as $old) @unlink($c['dir'] . '/' . $old['file']);
+                flash('Backup created: ' . basename($tmp) . ($c['encrypted'] ? ' (encrypted).' : '.'));
+                break;
+
             case 'oui_update':
                 if (!function_exists('curl_init')) throw new RuntimeException('The PHP extension curl is missing.');
                 @set_time_limit(120);
@@ -246,6 +272,29 @@ if ($a !== '') {
                 flash('Saved.');
                 break;
 
+            // ---------- UniFi ----------
+            case 'unifi_save':
+                @set_time_limit(120);
+                $uid = unifi_save($_POST);
+                try { $r = unifi_refresh(true, $uid); flash('Saved and read: ' . $r); }
+                catch (Throwable $e) { flash('Saved, but reading the controller failed: ' . $e->getMessage(), 'err'); }
+                break;
+            case 'unifi_delete':
+                $c = unifi_controllers()[(string)($_POST['id'] ?? '')] ?? null;
+                if ($c) { unifi_delete($c['id']); flash('Removed ' . $c['name'] . '.'); }
+                break;
+            case 'unifi_test':
+                @set_time_limit(120);
+                $uid = (string)($_POST['id'] ?? '');
+                if (isset(unifi_controllers()[$uid])) flash(unifi_refresh(true, $uid));
+                break;
+            case 'unifi_settings':
+                $mode = in_array($_POST['monitor'] ?? '', ['all', 'infra', 'off'], true) ? $_POST['monitor'] : 'all';
+                $iv = in_array((int)($_POST['interval'] ?? 120), [60, 120, 300, 600], true) ? (int)$_POST['interval'] : 120;
+                save_settings(['unifi' => ['front' => isset($_POST['front']), 'monitor' => $mode, 'interval' => $iv]]);
+                flash('Saved.');
+                break;
+
             // ---------- Overvåking ----------
             case 'mon_add':
                 mon_add($_POST + ['src' => 'manual']);
@@ -275,11 +324,19 @@ if ($a !== '') {
                 break;
             case 'mon_settings':
                 mon_update(function ($c) {
-                    $c['settings'] = ['links' => isset($_POST['links']), 'notify' => isset($_POST['notify']),
+                    $c['settings'] = ['links' => isset($_POST['links']), 'notify' => isset($_POST['notify']), 'deps' => isset($_POST['deps']),
                                       'fails' => max(1, min(5, (int)($_POST['fails'] ?? 2))), 'timeout' => max(2, min(15, (int)($_POST['timeout'] ?? 5)))];
                     return $c;
                 });
                 flash('Saved.');
+                break;
+            case 'mon_maint_add':
+                mon_maint_save($_POST);
+                flash('Maintenance window saved.');
+                break;
+            case 'mon_maint_delete':
+                mon_maint_delete((string)($_POST['id'] ?? ''));
+                flash('Maintenance window removed.');
                 break;
             case 'mon_run':
                 @set_time_limit(60);
@@ -309,6 +366,7 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     <a href="?p=data" class="<?= $p === 'data' ? 'on' : '' ?>">Data</a>
     <?php if (dns_enabled()): ?><a href="?p=dns" class="<?= $p === 'dns' ? 'on' : '' ?>">DNS</a><?php endif; ?>
     <a href="?p=fgt" class="<?= $p === 'fgt' ? 'on' : '' ?>">FortiGate</a>
+    <a href="?p=unifi" class="<?= $p === 'unifi' ? 'on' : '' ?>">UniFi</a>
     <a href="?p=mon" class="<?= $p === 'mon' ? 'on' : '' ?>">Monitoring</a>
     <a href="?p=log" class="<?= $p === 'log' ? 'on' : '' ?>">System log</a>
     <a href="?p=news" class="<?= $p === 'news' ? 'on' : '' ?>">What's new<?= news_unseen() ? ' <span class="nb-dot" title="New since last visit"></span>' : '' ?></a>
@@ -341,20 +399,20 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
 <?php elseif ($p === 'settings'): ?>
 <div class="card">
   <h2>General</h2>
-  <form method="post" class="grid">
+  <form method="post" class="grid c4">
     <?= csrf_field() ?><input type="hidden" name="a" value="settings_save"><input type="hidden" name="p" value="settings">
-    <label>Site title<input name="site_title" value="<?= h(site_title()) ?>"></label>
-    <label class="wide">Subtitle <span class="muted">(optional)</span><input name="subtitle" value="<?= h((string)setting('subtitle', '')) ?>"></label>
+    <label class="s2">Site title<input name="site_title" value="<?= h(site_title()) ?>"></label>
+    <label class="s2">Subtitle <span class="muted">(optional)</span><input name="subtitle" value="<?= h((string)setting('subtitle', '')) ?>"></label>
     <label>Link status, every (sec)<input type="number" name="grid_interval" min="10" max="3600" value="<?= (int)setting('grid_interval', 30) ?>"></label>
     <label>Monitor, every (sec)<input type="number" name="monitor_interval" min="3" max="600" value="<?= (int)setting('monitor_interval', 5) ?>"></label>
-    <label class="check"><input type="checkbox" name="lock_default" <?= setting('lock_default', true) ? 'checked' : '' ?>> Links are locked when the page opens</label>
-    <label class="check"><input type="checkbox" name="live_default" <?= setting('live_default', true) ? 'checked' : '' ?>> Live status on by default</label>
+    <div class="s2 checks"><label class="check"><input type="checkbox" name="lock_default" <?= setting('lock_default', true) ? 'checked' : '' ?>> Links are locked when the page opens</label>
+    <label class="check"><input type="checkbox" name="live_default" <?= setting('live_default', true) ? 'checked' : '' ?>> Live status on by default</label></div>
     <div class="wide"><button class="btn primary">Save</button></div>
   </form>
 </div>
 <div class="card">
   <h2>Change admin password</h2>
-  <form method="post" class="grid">
+  <form method="post" class="grid c3 narrow">
     <?= csrf_field() ?><input type="hidden" name="a" value="password_change"><input type="hidden" name="p" value="settings">
     <label>Current<input type="password" name="old" required autocomplete="current-password"></label>
     <label>New<input type="password" name="pw" minlength="12" required autocomplete="new-password"></label>
@@ -371,6 +429,8 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
   <div class="tile"><b><?= count($links) ?></b><span>Links</span></div>
   <div class="tile"><b><?= count(array_unique(array_map(fn($l) => $l['client'] ?: '-', $links))) ?></b><span>Customers / sites</span></div>
   <div class="tile"><b><?= count($backups) ?></b><span>Backups (max <?= BACKUP_KEEP ?>)</span></div>
+  <?php try { require_once __DIR__ . '/store.php'; $ss = store_stats(); } catch (Throwable $e) { $ss = null; } ?>
+  <?php if ($ss): ?><div class="tile" title="<?= h(number_format($ss['findings']) . ' findings, ' . number_format($ss['assets']) . ' devices, ' . number_format($ss['events']) . ' events, ' . number_format($ss['mon_points']) . ' monitoring points') ?>"><b><?= h(number_format($ss['bytes'] / 1048576, 1)) ?> MB</b><span>Database (SQLite)</span></div><?php endif; ?>
 </div>
 
 <div class="card">
@@ -394,7 +454,7 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
 </div>
 
 <div class="card">
-  <h2>Backup <span class="muted">– taken automatically on every change</span> <?= help('A copy is saved before every change to the links. The last 10 are kept. Include /var/lib/linkportal in your regular backup for a copy off the server.') ?></h2>
+  <h2>Backup <span class="muted">– taken automatically on every change</span> <?= help('A copy of the links is saved before every change to them. The last 10 are kept. For everything else, use Full backup below.') ?></h2>
   <?php if (!$backups): ?><p class="muted small">No backups yet.</p><?php else: ?>
   <table class="list admin">
     <thead><tr><th>Time</th><th class="r">Links</th><th></th></tr></thead>
@@ -410,6 +470,36 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     <?php endforeach; ?>
     </tbody>
   </table>
+  <?php endif; ?>
+</div>
+
+<?php require_once __DIR__ . '/backup.php'; $fb = fullbk_conf(); $fbl = fullbk_list(); ?>
+<div class="card" id="fullbk">
+  <h2>Full backup <?= help("Everything needed to restore the portal on this or a new server: links, settings, Security (findings, devices, agents), monitoring, FortiGate, DNS and history. Caches, sessions and locks are left out.\nRestore with: sudo ./install.sh --restore FILE\nAn unencrypted backup contains secrets (SNMP passwords, agent tokens, webhook addresses, the admin password hash). Use a passphrase when the file leaves the server.") ?></h2>
+  <form method="post" class="grid c2 narrow">
+    <?= csrf_field() ?><input type="hidden" name="a" value="fullbk_download"><input type="hidden" name="p" value="data">
+    <label>Passphrase <span class="muted">(recommended, min. 12)</span><input type="password" name="pass" autocomplete="new-password" minlength="12"></label>
+    <label>Repeat passphrase<input type="password" name="pass2" autocomplete="new-password"></label>
+    <div class="wide form-actions"><button class="btn primary"><?= icon('download') ?> Download full backup</button></div>
+    <p class="wide muted small note">Encrypted with AES-256 – open it without the portal with <code>openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -in FILE -out backup.tar.gz</code>. Without a passphrase the file is not encrypted.</p>
+  </form>
+  <h3>Automatic backups</h3>
+  <?php if (!$fb['enabled'] || $fb['dir'] === ''): ?>
+  <p class="muted small">Not set up. <code>sudo ./install.sh</code> sets up <code>linkportal-backup.timer</code> (daily, kept <?= (int)$fb['keep'] ?> days in <code>/var/backups/linkportal</code>). Choose another directory – e.g. a mounted NAS – with <code>--backup-dir</code>.</p>
+  <?php else: ?>
+  <p class="muted small">Daily from <code>linkportal-backup.timer</code> to <code><?= h($fb['dir']) ?></code>, the <?= (int)$fb['keep'] ?> newest are kept. Mount a NAS there, or fetch the files from another machine, to have a copy off the server.</p>
+  <?php if (!$fbl): ?><p class="muted small">No automatic backups yet.</p><?php else: ?>
+  <table class="list admin">
+    <thead><tr><th>Time</th><th class="r">Size</th><th>Encrypted</th><th></th></tr></thead>
+    <tbody>
+    <?php foreach (array_slice($fbl, 0, 10) as $b): ?>
+      <tr><td><?= h(date('d.m.Y H:i', $b['mtime'])) ?></td><td class="r"><?= h(number_format($b['size'] / 1048576, 1)) ?> MB</td><td><?= $b['enc'] ? 'yes' : 'no' ?></td>
+        <td class="r"><form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="fullbk_get"><input type="hidden" name="p" value="data"><input type="hidden" name="file" value="<?= h($b['file']) ?>"><button class="btn small">Download</button></form></td></tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+  <?php endif; ?>
+  <form method="post" class="row after-table"><?= csrf_field() ?><input type="hidden" name="a" value="fullbk_now"><input type="hidden" name="p" value="data"><button class="btn small">Back up now</button><span class="muted small"><?= $fb['encrypted'] ? 'Encrypted with the passphrase from install.sh.' : 'Not encrypted – add --backup-pass-file to install.sh to encrypt the automatic backups.' ?></span></form>
   <?php endif; ?>
 </div>
 
@@ -544,7 +634,7 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
 <div class="flash warn">No checks have run yet. Monitoring is run by <code>linkportal-mon.timer</code> – run <code>sudo ./install.sh</code> to set it up, or press “Run all now” to test.</div>
 <?php endif; ?>
 
-<div class="sec-cols">
+<div class="sec-cols stretch">
 <div class="sec-col">
   <div class="card">
     <div class="card-head"><h2>Monitoring <?= help("The checks run from the server every minute (linkportal-mon.timer), even when nobody has the page open. The result is shown in the Monitor tab on the front page, with response time, uptime and 14 days of history.\nPing: does the host answer? TCP: is the port open? HTTP/HTTPS: does the web server answer (and when does the certificate expire?).") ?></h2>
@@ -552,7 +642,8 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     <p class="muted small"><?= count($mons) ?> checks · <?= count(array_filter($mons, fn($m) => !empty($m['enabled']))) ?> active · last run <?= $lastRun ? h(date('d.m H:i:s', $lastRun)) : 'never' ?> · <a href="index.php#monitor">Open Monitor</a></p>
     <form method="post" class="grid"><?= csrf_field() ?><input type="hidden" name="a" value="mon_settings"><input type="hidden" name="p" value="mon">
       <label class="check wide"><input type="checkbox" name="links" <?= $mc['settings']['links'] ? 'checked' : '' ?>> Monitor all links automatically <?= help('Links are checked on the service in the address (https://, ssh://, rdp:// …) or with ping if the address is just a name/IP. Applies to both IP addresses and hostnames, including external ones like www.google.com. A new link shows up immediately and gets its first result within a minute. Single links can be turned off in the list below.') ?></label>
-      <label class="check wide"><input type="checkbox" name="notify" <?= $mc['settings']['notify'] ? 'checked' : '' ?>> Notify when something goes down or comes back up <?= help('Uses the webhook under Security → Settings → Notifications (Teams/Slack). The notification is sent immediately, not batched hourly.') ?></label>
+      <label class="check wide"><input type="checkbox" name="notify" <?= $mc['settings']['notify'] ? 'checked' : '' ?>> Notify when something goes down or comes back up <?= help('Uses the notification channels under Security → Settings → Notifications: webhook (Teams/Slack) and/or e-mail. Sent immediately, not batched hourly. Nothing is sent during a maintenance window – if something is still down when the window ends, you are notified then.') ?></label>
+      <label class="check wide"><input type="checkbox" name="deps" <?= !empty($mc['settings']['deps']) ? 'checked' : '' ?>> Use dependencies <?= help("When a check depends on another check that is down, it is shown as Unreachable and no separate notification is sent – one alert for the firewall instead of one per service behind it.\nAutomatic: TCP/HTTP checks depend on the ping check for the same host. Choose another parent (e.g. the firewall or the VPN) per check under Depends on.") ?></label>
       <label>Down after<select name="fails"><?php for ($i = 1; $i <= 5; $i++): ?><option value="<?= $i ?>" <?= (int)$mc['settings']['fails'] === $i ? 'selected' : '' ?>><?= $i ?> failed check<?= $i > 1 ? 's' : '' ?> in a row</option><?php endfor; ?></select></label>
       <label>Timeout<select name="timeout"><?php foreach ([2, 3, 5, 10, 15] as $i): ?><option value="<?= $i ?>" <?= (int)$mc['settings']['timeout'] === $i ? 'selected' : '' ?>><?= $i ?> s</option><?php endforeach; ?></select></label>
       <div class="wide form-actions"><button class="btn primary">Save</button></div>
@@ -570,10 +661,42 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
       <label>Path (HTTP)<input name="path" class="mono" value="<?= h($edit['path'] ?? '/') ?>"></label>
       <label>Up when<select name="expect"><option value="any">The web server answers (any code)</option><option value="ok" <?= ($edit['expect'] ?? '') === 'ok' ? 'selected' : '' ?>>Response below 400 (not 4xx/5xx)</option></select></label>
       <label>Interval<select name="interval"><?php foreach (MON_INTERVALS as $k => $v): ?><option value="<?= $k ?>" <?= (int)($edit['interval'] ?? 60) === $k ? 'selected' : '' ?>><?= $v ?></option><?php endforeach; ?></select></label>
+      <label>Depends on <?= help('If the check you choose here is down, this check is shown as Unreachable and no separate notification is sent. Automatic = the ping check for the same host, if there is one.') ?><select name="parent">
+        <option value="">Automatic (ping for the same host)</option><option value="none" <?= ($edit['parent'] ?? '') === 'none' ? 'selected' : '' ?>>Nothing</option>
+        <?php foreach ($mons as $pid => $pm): if (($edit && (string)$pid === $edit['id']) || ($pm['src'] === 'unifi' && !in_array($pm['kind'] ?? '', ['gateway', 'switch'], true))) continue; ?><option value="<?= h((string)$pid) ?>" <?= ($edit['parent'] ?? '') === (string)$pid ? 'selected' : '' ?>><?= h(($pm['name'] !== '' ? $pm['name'] . ' – ' : '') . mon_target($pm)) ?></option><?php endforeach; ?>
+      </select></label>
       <div class="wide form-actions"><button class="btn primary"><?= $edit ? 'Save' : 'Add' ?></button><?php if ($edit): ?> <a class="btn ghost" href="?p=mon">Cancel</a><?php endif; ?></div>
     </form>
   </div>
 </div>
+</div>
+
+<?php $mw = (array)($mc['maint'] ?? []); $now = time(); ?>
+<div class="card" id="maint">
+  <h2>Maintenance windows <?= help("During a maintenance window the checks keep running and the history is kept, but no notifications are sent. If something is still down when the window ends, you are notified then.\nApplies to: empty or * = all checks. Otherwise hosts, IPs, networks (10.1.0.0/24) or device names, comma-separated.") ?></h2>
+  <?php if ($mw): ?>
+  <table class="list admin maint-list">
+    <thead><tr><th>Name</th><th>When</th><th>Applies to</th><th></th><th></th></tr></thead>
+    <tbody>
+    <?php foreach ($mw as $w): $act = mon_maint_active($w, $now); $past = ($w['kind'] ?? '') === 'once' && (int)$w['to'] <= $now; ?>
+      <tr class="<?= $past ? 'off' : '' ?>"><td><?= h((string)$w['name']) ?></td><td class="small"><?= h(mon_maint_when($w)) ?></td><td class="small mono"><?= h(($w['scope'] ?? '') !== '' ? (string)$w['scope'] : 'all checks') ?></td>
+        <td><?= $act ? '<span class="tag maint">ACTIVE</span>' : ($past ? '<span class="tag">ended</span>' : '') ?></td>
+        <td class="r"><form method="post" class="inline" data-confirm="Remove this maintenance window?"><?= csrf_field() ?><input type="hidden" name="a" value="mon_maint_delete"><input type="hidden" name="p" value="mon"><input type="hidden" name="id" value="<?= h((string)$w['id']) ?>"><button class="btn small ghost danger-t">Remove</button></form></td></tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+  <?php else: ?><p class="muted small">No maintenance windows.</p><?php endif; ?>
+  <form method="post" class="grid c4 maint-form"><?= csrf_field() ?><input type="hidden" name="a" value="mon_maint_add"><input type="hidden" name="p" value="mon">
+    <label>Name<input name="name" maxlength="80" placeholder="E.g. Patching night"></label>
+    <label class="s2">Applies to<input name="scope" class="mono" maxlength="500" placeholder="* or 10.1.0.0/24, fw01 …"></label>
+    <label>Kind<select name="kind" id="maint-kind"><option value="once">One-off</option><option value="weekly">Every week</option></select></label>
+    <label data-kind="once">From<input type="datetime-local" name="from" value="<?= h(date('Y-m-d\TH:00', $now + 3600)) ?>"></label>
+    <label data-kind="once">To<input type="datetime-local" name="to" value="<?= h(date('Y-m-d\TH:00', $now + 3 * 3600)) ?>"></label>
+    <div class="wide days-pick" data-kind="weekly" hidden><?php foreach (MON_DAYS as $k => $v): ?><label class="check"><input type="checkbox" name="days[]" value="<?= $k ?>"> <?= $v ?></label><?php endforeach; ?></div>
+    <label data-kind="weekly" hidden>Start<input type="time" name="start" value="23:00"></label>
+    <label data-kind="weekly" hidden>End<input type="time" name="end" value="02:00"></label>
+    <div class="wide form-actions"><button class="btn primary">Add window</button> <span class="muted small">Times are the server's local time (<?= h(date_default_timezone_get()) ?>).</span></div>
+  </form>
 </div>
 
 <div class="card" id="pick">
@@ -610,16 +733,16 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     <thead><tr><th>Status</th><th>Name</th><th>Target</th><th>Source</th><th>Interval</th><th class="nosort"></th></tr></thead>
     <tbody>
     <?php foreach ($mons as $id => $m): $s = $mst[$id] ?? []; $st = empty($m['enabled']) ? 'off' : (string)($s['st'] ?? 'unknown'); ?>
-      <tr class="<?= empty($m['enabled']) ? 'off' : '' ?>"><td><span class="badge <?= ['up' => 'up', 'down' => 'down', 'warn' => 'warn'][$st] ?? '' ?>" title="<?= h((string)($s['err'] ?? '')) ?>"><?= h(MON_STATE_EN[$st] ?? $st) ?></span></td>
+      <tr class="<?= empty($m['enabled']) ? 'off' : '' ?>"><td><span class="badge <?= ['up' => 'up', 'down' => 'down', 'warn' => 'warn', 'unreach' => 'unreach'][$st] ?? '' ?>" title="<?= h((string)($s['err'] ?? '')) ?>"><?= h(MON_STATE_EN[$st] ?? $st) ?></span><?= mon_in_maint($m, $mc, time()) ? ' <span class="tag maint">MAINT</span>' : '' ?></td>
         <td><?= h($m['name'] !== '' ? $m['name'] : mon_group($m)) ?><?php if (($s['st'] ?? '') === 'down' && !empty($s['err'])): ?><div class="small bad"><?= h((string)$s['err']) ?></div><?php endif; ?></td>
         <td class="mono small"><?= h(mon_target($m)) ?></td>
-        <td class="small"><?= ['link' => 'Link', 'scan' => 'Scan', 'manual' => 'Manual'][$m['src']] ?? h($m['src']) ?></td>
+        <td class="small"><?= ['link' => 'Link', 'scan' => 'Scan', 'manual' => 'Manual', 'unifi' => 'UniFi'][$m['src']] ?? h($m['src']) ?></td>
         <td class="small" data-v="<?= (int)$m['interval'] ?>"><?= h(MON_INTERVALS[(int)$m['interval']] ?? '') ?></td>
-        <td class="r nowrap">
-          <?php if ($m['src'] !== 'link'): ?><a class="btn small ghost" href="?p=mon&amp;edit=<?= h((string)$id) ?>#ny">Edit</a><?php endif; ?>
+        <td class="acts"><span class="acts-in">
           <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="mon_toggle"><input type="hidden" name="p" value="mon"><input type="hidden" name="id" value="<?= h((string)$id) ?>"><button class="btn small ghost"><?= empty($m['enabled']) ? 'Turn on' : 'Turn off' ?></button></form>
-          <?php if ($m['src'] !== 'link'): ?><form method="post" class="inline" data-confirm="Delete the check and its history?"><?= csrf_field() ?><input type="hidden" name="a" value="mon_delete"><input type="hidden" name="p" value="mon"><input type="hidden" name="id" value="<?= h((string)$id) ?>"><button class="btn small ghost danger-t">Delete</button></form><?php endif; ?>
-        </td></tr>
+          <?php if (!in_array($m['src'], ['link', 'unifi'], true)): ?><a class="btn small ghost" href="?p=mon&amp;edit=<?= h((string)$id) ?>#ny">Edit</a><?php endif; ?>
+          <?php if (!in_array($m['src'], ['link', 'unifi'], true)): ?><form method="post" class="inline" data-confirm="Delete the check and its history?"><?= csrf_field() ?><input type="hidden" name="a" value="mon_delete"><input type="hidden" name="p" value="mon"><input type="hidden" name="id" value="<?= h((string)$id) ?>"><button class="btn small ghost danger-t">Delete</button></form><?php endif; ?>
+        </span></td></tr>
     <?php endforeach; ?>
     </tbody>
   </table>
@@ -695,11 +818,11 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
 
 <div class="card">
   <h2><?= $edit ? 'Edit ' . h($edit['name']) : 'Add FortiGate' ?></h2>
-  <form method="post" class="grid" autocomplete="off">
+  <form method="post" class="grid c4" autocomplete="off">
     <?= csrf_field() ?><input type="hidden" name="a" value="fgt_save"><input type="hidden" name="p" value="fgt"><input type="hidden" name="id" value="<?= h($edit['id'] ?? '') ?>">
     <label>Name<input name="name" value="<?= h($edit['name'] ?? '') ?>" placeholder="FGT-HQ"></label>
     <label>Address (IP or FQDN)<input name="host" required class="mono" value="<?= h($edit['host'] ?? '') ?>" placeholder="192.168.10.1"></label>
-    <label>UDP-port<input type="number" name="port" min="1" max="65535" value="<?= (int)($edit['port'] ?? 161) ?>"></label>
+    <label>UDP port<input type="number" name="port" min="1" max="65535" value="<?= (int)($edit['port'] ?? 161) ?>"></label>
     <label>SNMPv3 user<input name="user" required class="mono" value="<?= h($edit['user'] ?? '') ?>" placeholder="linkportal"></label>
     <label>Authentication<select name="auth_proto"><?php foreach (FGT_AUTH_PROTOS as $x): ?><option <?= ($edit['auth_proto'] ?? 'SHA256') === $x ? 'selected' : '' ?>><?= $x ?></option><?php endforeach; ?></select></label>
     <label>Authentication password<input type="password" name="auth_pass" minlength="8" <?= $edit ? '' : 'required' ?> placeholder="<?= $edit ? 'unchanged' : 'at least 8 characters' ?>" autocomplete="new-password"></label>
@@ -709,7 +832,7 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     <?php $sl = $edit['sl'] ?? []; ?>
     <fieldset class="wide sl-fields">
       <legend><label class="check"><input type="checkbox" name="sl_on" <?= !empty($sl['on']) ? 'checked' : '' ?>> Starlink behind this firewall</label></legend>
-      <div class="grid">
+      <div class="grid c3">
         <label>Starlink address <span class="muted">(empty = same as the firewall, via VIP)</span><input name="sl_host" class="mono" value="<?= h($sl['host'] ?? '') ?>" placeholder="<?= h($edit['host'] ?? '192.168.10.1') ?>"></label>
         <label>Port <span class="muted">(9201 = gRPC-web, 9200 = gRPC)</span><input type="number" name="sl_port" min="1" max="65535" value="<?= (int)($sl['port'] ?? 9201) ?>"></label>
         <label>WAN interface <span class="muted">(for linking to traffic and SD-WAN)</span><input name="sl_if" class="mono" value="<?= h($sl['if'] ?? 'wan2') ?>" placeholder="wan2"></label>
@@ -803,12 +926,90 @@ end</pre>
 
 <div class="card">
   <h2>Display</h2>
-  <form method="post" class="grid">
+  <form method="post" class="grid c4">
     <?= csrf_field() ?><input type="hidden" name="a" value="fgt_settings"><input type="hidden" name="p" value="fgt">
     <label>Update every (sec)<input type="number" name="fgt_interval" min="5" max="300" value="<?= (int)setting('fgt_interval', 10) ?>"></label>
-    <label class="check"><input type="checkbox" name="fgt_front" <?= setting('fgt_front', true) ? 'checked' : '' ?>> Show the firewalls on the front page</label>
+    <label class="check s3"><input type="checkbox" name="fgt_front" <?= setting('fgt_front', true) ? 'checked' : '' ?>> Show the firewalls on the front page</label>
     <div class="wide"><button class="btn primary">Save</button></div>
   </form>
+</div>
+
+<?php elseif ($p === 'unifi'):
+    $ucs = unifi_controllers();
+    $uedit = $ucs[(string)($_GET['id'] ?? '')] ?? null;
+    $us = unifi_settings();
+    $upub = array_column(unifi_public(), null, 'id'); ?>
+<div class="card">
+  <h2>UniFi controllers <span class="muted">– status on the front page, devices in monitoring</span> <?= help("The portal reads the controllers every " . ($us['interval'] / 60) . " min (linkportal-unifi.timer) through the official UniFi Network Integration API. It only reads: sites, devices (name, model, IP, state, firmware) and the number of clients.\nThe devices are added to Monitoring, so you get notifications when something goes offline – with dependencies (an AP behind a gateway that is down is “unreachable”) and maintenance windows.\nDevices with a firmware update also show up as findings in Security.") ?></h2>
+  <?php if (!$ucs): ?><p class="muted small">No controllers yet. Add one below.</p><?php else: ?>
+  <table class="list admin">
+    <thead><tr><th>Name</th><th>Address</th><th class="r">Sites</th><th class="r">Online</th><th class="r">Clients</th><th>Status</th><th></th></tr></thead>
+    <tbody>
+    <?php foreach ($ucs as $id => $c): $x = $upub[$id] ?? ['sites' => [], 'fetched' => 0, 'error' => '', 'stale' => true];
+        $tot = array_sum(array_column($x['sites'], 'devices')); $on = array_sum(array_column($x['sites'], 'online'));
+        $cl = array_filter(array_column($x['sites'], 'clients'), fn($v) => $v !== null); ?>
+      <tr><td><strong><?= h($c['name']) ?></strong></td>
+        <td class="mono small"><?= h($c['url']) ?><?= empty($c['verify']) ? ' <span class="tag" title="The certificate is not verified">no TLS check</span>' : '' ?></td>
+        <td class="r small"><?= $x['fetched'] ? count($x['sites']) : '–' ?></td>
+        <td class="r small"><?= $x['fetched'] ? "$on / $tot" : '–' ?></td>
+        <td class="r small"><?= $cl ? array_sum($cl) : '–' ?></td>
+        <td class="small"><?php if ($x['error'] !== ''): ?><span class="dot down"></span> <span class="txt-err" title="<?= h($x['error']) ?>"><?= h(str_cut($x['error'], 70)) ?></span>
+          <?php elseif ($x['fetched']): ?><span class="dot <?= $x['stale'] ? 'warn' : 'up' ?>"></span> read <?= h(date('d.m H:i', $x['fetched'])) ?>
+          <?php else: ?><span class="muted">not read yet</span><?php endif; ?></td>
+        <td class="acts"><span class="acts-in">
+          <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="unifi_test"><input type="hidden" name="p" value="unifi"><input type="hidden" name="id" value="<?= h($id) ?>"><button class="btn small">Test</button></form>
+          <a class="btn small" href="?p=unifi&amp;id=<?= h($id) ?>#uc-form">Edit</a>
+          <form method="post" class="inline" data-confirm="Remove <?= h($c['name']) ?>? Its devices leave Monitoring and its findings are marked resolved."><?= csrf_field() ?><input type="hidden" name="a" value="unifi_delete"><input type="hidden" name="p" value="unifi"><input type="hidden" name="id" value="<?= h($id) ?>"><button class="btn small danger">Remove</button></form>
+        </span></td></tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+  <?php endif; ?>
+</div>
+
+<div class="card" id="uc-form">
+  <h2><?= $uedit ? 'Edit ' . h($uedit['name']) : 'Add controller' ?></h2>
+  <form method="post" class="grid c4" autocomplete="off">
+    <?= csrf_field() ?><input type="hidden" name="a" value="unifi_save"><input type="hidden" name="p" value="unifi">
+    <?php if ($uedit): ?><input type="hidden" name="id" value="<?= h($uedit['id']) ?>"><?php endif; ?>
+    <label>Name<input name="name" required maxlength="60" value="<?= h($uedit['name'] ?? '') ?>" placeholder="E.g. HostiFi or Office UDM"></label>
+    <label>Address<input name="url" required class="mono" value="<?= h($uedit['url'] ?? '') ?>" placeholder="https://unifi.example.com"></label>
+    <label class="s2">API key<input name="key" class="mono" autocomplete="off" <?= $uedit ? '' : 'required' ?> placeholder="<?= $uedit ? 'Saved – leave blank to keep it' : 'X-API-KEY from UniFi Network' ?>"></label>
+    <label class="check wide"><input type="checkbox" name="verify" <?= !$uedit || !empty($uedit['verify']) ? 'checked' : '' ?>> Verify the certificate <span class="muted">(untick for a console with a self-signed certificate on the local network)</span></label>
+    <div class="wide form-actions"><button class="btn primary"><?= $uedit ? 'Save' : 'Add and read' ?></button><?php if ($uedit): ?> <a class="btn ghost" href="?p=unifi">Cancel</a><?php endif; ?></div>
+  </form>
+  <p class="muted small">The API key is stored only on the server (in <code>unifi.json</code> in the data directory) and is never sent to the browser.</p>
+</div>
+
+<div class="sec-cols stretch">
+<div class="sec-col">
+  <div class="card">
+    <h2>Display and monitoring</h2>
+    <form method="post" class="grid c2">
+      <?= csrf_field() ?><input type="hidden" name="a" value="unifi_settings"><input type="hidden" name="p" value="unifi">
+      <label>Read the controllers every<select name="interval"><?php foreach ([60 => '1 min', 120 => '2 min', 300 => '5 min', 600 => '10 min'] as $k => $v): ?><option value="<?= $k ?>" <?= $us['interval'] === $k ? 'selected' : '' ?>><?= $v ?></option><?php endforeach; ?></select></label>
+      <label>Add to Monitoring<select name="monitor">
+        <option value="all" <?= $us['monitor'] === 'all' ? 'selected' : '' ?>>All devices</option>
+        <option value="infra" <?= $us['monitor'] === 'infra' ? 'selected' : '' ?>>Gateways and switches only</option>
+        <option value="off" <?= $us['monitor'] === 'off' ? 'selected' : '' ?>>Nothing</option></select></label>
+      <label class="check wide"><input type="checkbox" name="front" <?= $us['front'] ? 'checked' : '' ?>> Show the controllers on the front page</label>
+      <div class="wide form-actions"><button class="btn primary">Save</button></div>
+    </form>
+    <p class="muted small">Each device becomes a check under Monitoring, grouped by site. Turn single devices off there. Notifications, dependencies and maintenance windows work as for other checks – in a maintenance window, <code>unifi</code> or a site name in “Applies to” covers the devices.</p>
+  </div>
+</div>
+<div class="sec-col">
+  <div class="card">
+    <h2>Create an API key</h2>
+    <ol class="small steps">
+      <li>UniFi OS console (UDM, UCG, Cloud Key, UniFi OS Server): <strong>UniFi Network → Settings → Control Plane → Integrations</strong>.</li>
+      <li>Self-hosted Network Application / HostiFi: <strong>Settings → Integrations</strong>.</li>
+      <li><strong>Create API Key</strong>, give it a name (e.g. <em>Link Portal</em>) and copy it – it is shown only once.</li>
+      <li>Paste it above. The address is the one you open UniFi with, without a path – the portal finds the API itself.</li>
+    </ol>
+    <p class="muted small">Needs UniFi Network 9.0 or newer. The key has the rights of the admin who created it; the portal only reads.</p>
+  </div>
+</div>
 </div>
 
 <?php endif;

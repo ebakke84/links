@@ -11,6 +11,7 @@
 // Ny kilde: legg en fil i sources/ som kaller sec_register_source() – se sources/README.md.
 declare(strict_types=1);
 require_once __DIR__ . '/vuln.php';
+require_once __DIR__ . '/store.php';
 
 const SEC_SLA_DEFAULT  = ['critical' => 7, 'high' => 30, 'medium' => 90, 'low' => 180];
 const SEC_BASE_RISK    = ['critical' => 9.0, 'high' => 7.0, 'medium' => 4.5, 'low' => 2.0];
@@ -51,7 +52,7 @@ function sec_settings(): array {
         'sla'    => array_merge(SEC_SLA_DEFAULT, array_map('intval', (array)($s['sla'] ?? []))),
         'notify' => array_merge(['url' => '', 'type' => 'teams', 'min_sev' => 'high', 'kev' => true, 'digest_hour' => 8, 'offline_hours' => 24, 'new_asset' => false],
                                 (array)($s['notify'] ?? [])),
-        'feeds'  => array_merge(['kev' => true, 'epss' => true], (array)($s['feeds'] ?? [])),
+        'feeds'  => array_merge(['kev' => true, 'epss' => true, 'fortios' => true, 'unifi' => true], (array)($s['feeds'] ?? [])),
     ];
 }
 function sec_save_settings(array $patch): void {
@@ -85,8 +86,15 @@ function sec_site_for_ips(array $ips): ?string {
 // =====================================================================
 function sec_assets(bool $reload = false): array {
     static $c = null;
-    if ($c === null || $reload) $c = (array)(read_json('sec-assets.json', [])['assets'] ?? []);
+    if ($c === null || $reload) $c = kv_all('assets');
     return $c;
+}
+/** Oppdater enhetene. $fn får og returnerer ['assets' => [...]] (samme form som den gamle sec-assets.json) */
+function sec_assets_update(callable $fn): void {
+    kv_update('assets', function ($assets) use ($fn) {
+        $d = $fn(['assets' => $assets]);
+        return (array)($d['assets'] ?? []);
+    });
 }
 function sec_asset_site(array $a): ?string { return ($a['site'] ?? '') !== '' ? $a['site'] : sec_site_for_ips(array_keys((array)($a['ips'] ?? []))); }
 function sec_asset_customer(array $a): ?string {
@@ -110,9 +118,11 @@ function sec_match_asset(array &$assets, string $src, array $obs, int $now): str
     foreach ($assets as $id => $a) if (($a['links'][$src] ?? null) === $ref) { $aid = $id; break; }                       // 1. samme kilde og referanse
     if (!$aid && !empty($obs['agent_id'])) foreach ($assets as $id => $a) if (($a['agent_id'] ?? '') === $obs['agent_id']) { $aid = $id; break; }
     if (!$aid && $macs) foreach ($assets as $id => $a) if (array_intersect($macs, array_keys((array)($a['macs'] ?? [])))) { $aid = $id; break; }   // 2. MAC
-    if (!$aid && $ips) {                                                                                                  // 3. IP (helst en med agent)
+    // 3. IP (helst en med agent). Kilder med enheter hos flere kunder (overlappende private nett) slår det av med 'ip_match' => false.
+    $ipMatch = ($obs['ip_match'] ?? true) !== false;
+    if (!$aid && $ips && $ipMatch) {
         $cands = [];
-        foreach ($assets as $id => $a) if (array_intersect($ips, array_keys((array)($a['ips'] ?? [])))) $cands[] = $id;
+        foreach ($assets as $id => $a) if (empty($a['no_ip_merge']) && array_intersect($ips, array_keys((array)($a['ips'] ?? [])))) $cands[] = $id;
         // En enhet som allerede er knyttet til en annen referanse i samme kilde er en annen maskin (f.eks. to agenter)
         $cands = array_values(array_filter($cands, fn($id) => !isset($assets[$id]['links'][$src]) || $assets[$id]['links'][$src] === $ref));
         usort($cands, fn($x, $y) => (int)!empty($assets[$y]['agent_id']) <=> (int)!empty($assets[$x]['agent_id']));
@@ -134,6 +144,7 @@ function sec_match_asset(array &$assets, string $src, array $obs, int $now): str
     $a['ips'] = array_filter((array)$a['ips'], fn($ts) => $ts > $now - 30 * 86400);   // glem IP-er som ikke er sett på 30 dager
     $a['links'][$src] = $ref;
     if (!empty($obs['agent_id'])) $a['agent_id'] = $obs['agent_id'];
+    if (!$ipMatch) $a['no_ip_merge'] = true;
     if (!empty($obs['name'])) $a['auto_name'] = $obs['name'];
     elseif (empty($a['auto_name'])) $a['auto_name'] = $hosts[0] ?? ($ips[0] ?? $ref);
     if (!empty($obs['os']) && (empty($a['os']) || !empty($obs['agent_id']))) $a['os'] = $obs['os'];
@@ -164,7 +175,7 @@ function sec_merge_assets(array &$assets, string $keep, string $drop): void {
 function sec_fid(string $src, string $key): string { return substr(sha1($src . '|' . $key), 0, 16); }
 function sec_store(bool $reload = false): array {
     static $c = null;
-    if ($c === null || $reload) $c = (array)read_json('sec-findings.json', []);
+    if ($c === null || $reload) $c = kv_all('findings');
     return $c;
 }
 
@@ -201,12 +212,12 @@ function sec_apply(string $src, array $res): array {
     $now = time();
     $refToAsset = [];
     $GLOBALS['SEC_MERGED'] = [];
-    update_json('sec-assets.json', function ($d) use ($src, $res, $now, &$refToAsset) {
+    sec_assets_update(function ($d) use ($src, $res, $now, &$refToAsset) {
         $assets = (array)($d['assets'] ?? []);
         foreach ((array)$res['assets'] as $obs) $refToAsset[(string)$obs['ref']] = sec_match_asset($assets, $src, $obs, $now);
         // To enheter med samme IP der den ene har agent og den andre bare er sett i skann: slå sammen
         $byIp = [];
-        foreach ($assets as $id => $a) foreach (array_keys((array)$a['ips']) as $ip) $byIp[$ip][] = $id;
+        foreach ($assets as $id => $a) if (empty($a['no_ip_merge'])) foreach (array_keys((array)$a['ips']) as $ip) $byIp[$ip][] = $id;
         foreach ($byIp as $ids) {
             if (count($ids) < 2) continue;
             $withAgent = array_values(array_filter($ids, fn($i) => isset($assets[$i]) && !empty($assets[$i]['agent_id'])));
@@ -222,7 +233,7 @@ function sec_apply(string $src, array $res): array {
     $covers = $res['covers'] ?? fn($ref) => false;
     $events = [];
     $assetsNow = sec_assets();
-    update_json('sec-findings.json', function ($store) use ($src, $res, $now, $refToAsset, $covers, $merged, &$events, $assetsNow) {
+    kv_update('findings', function ($store) use ($src, $res, $now, $refToAsset, $covers, $merged, &$events, $assetsNow) {
         $cur = [];
         foreach ((array)$res['findings'] as $f) {
             $fid = sec_fid($src, (string)$f['key']);
@@ -285,8 +296,8 @@ function sec_apply(string $src, array $res): array {
 
 /** Glem alt fra én referanse i en kilde (f.eks. en agent som slettes) */
 function sec_forget(string $src, string $ref): void {
-    update_json('sec-findings.json', fn($st) => array_filter($st, fn($e) => !($e['src'] === $src && (string)$e['ref'] === $ref)));
-    update_json('sec-assets.json', function ($d) use ($src, $ref) {
+    kv_update('findings', fn($st) => array_filter($st, fn($e) => !($e['src'] === $src && (string)$e['ref'] === $ref)));
+    sec_assets_update(function ($d) use ($src, $ref) {
         foreach ((array)($d['assets'] ?? []) as $id => $a) {
             if (($a['links'][$src] ?? null) !== $ref) continue;
             unset($a['links'][$src], $a['data'][$src], $a['seen'][$src]);
@@ -300,12 +311,12 @@ function sec_forget(string $src, string $ref): void {
 }
 /** Slett en enhet manuelt (funnene den har, forsvinner også) */
 function sec_asset_delete(string $aid): void {
-    update_json('sec-assets.json', function ($d) use ($aid) { unset($d['assets'][$aid]); return $d; });
-    update_json('sec-findings.json', fn($st) => array_filter($st, fn($e) => ($e['asset'] ?? '') !== $aid));
+    sec_assets_update(function ($d) use ($aid) { unset($d['assets'][$aid]); return $d; });
+    kv_update('findings', fn($st) => array_filter($st, fn($e) => ($e['asset'] ?? '') !== $aid));
     sec_store(true); sec_assets(true);
 }
 function sec_asset_save(string $aid, array $in): void {
-    update_json('sec-assets.json', function ($d) use ($aid, $in) {
+    sec_assets_update(function ($d) use ($aid, $in) {
         if (!isset($d['assets'][$aid])) throw new RuntimeException('Unknown device.');
         $a = &$d['assets'][$aid];
         $a['name'] = str_cut(trim(preg_replace('/[\x00-\x1f]/', '', (string)($in['name'] ?? '')) ?? ''), 80);
@@ -321,7 +332,7 @@ function sec_asset_save(string $aid, array $in): void {
 
 // ---------- Handlinger på funn ----------
 function sec_update_findings(array $fids, callable $fn): void {
-    update_json('sec-findings.json', function ($store) use ($fids, $fn) {
+    kv_update('findings', function ($store) use ($fids, $fn) {
         foreach ($fids as $fid) if (isset($store[$fid])) $store[$fid] = $fn($store[$fid]);
         return $store;
     });
@@ -426,28 +437,14 @@ function sec_score(array $open, int $nAssets): array {
 // =====================================================================
 //  Hendelser og trend
 // =====================================================================
+const SEC_EVENTS_KEEP = 50000;
 function sec_events_append(array $events): void {
-    $f = data_file('sec-events.jsonl');
-    $lines = implode("\n", array_map(fn($e) => json_encode($e, JSON_UNESCAPED_UNICODE), $events)) . "\n";
-    file_put_contents($f, $lines, FILE_APPEND | LOCK_EX);
-    if (filesize($f) > 2_000_000) {   // behold de siste ~10 000
-        $all = file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
-        file_put_contents($f, implode("\n", array_slice($all, -10000)) . "\n", LOCK_EX);
-    }
+    ev_add('sec', $events);
+    if (random_int(1, 50) === 1) ev_prune('sec', SEC_EVENTS_KEEP);
 }
+/** Nyeste først */
 function sec_events(int $since = 0, int $max = 200, ?callable $filter = null): array {
-    $f = data_file('sec-events.jsonl');
-    if (!is_file($f)) return [];
-    $out = [];
-    foreach (array_reverse(file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: []) as $l) {
-        $e = json_decode($l, true);
-        if (!is_array($e)) continue;
-        if ($e['t'] < $since) break;
-        if ($filter && !$filter($e)) continue;
-        $out[] = $e;
-        if (count($out) >= $max) break;
-    }
-    return $out;
+    return ev_get('sec', $since, $max, $filter);
 }
 
 /** Dagens tall (åpne per alvorlighet, godkjente, forfalte, KEV) – ett punkt per dag i et år */
@@ -567,7 +564,32 @@ function sec_offline_events(): array {
 
 // ---------- Varsler (webhook: Teams Workflows, Slack eller generisk JSON) ----------
 function sec_portal_url(): string { return rtrim((string)setting('base_url', ''), '/'); }
-function sec_notify_send(string $title, array $lines, array $raw = []): void {
+/** Er minst én varslingskanal satt opp (webhook eller e-post)? */
+function sec_notify_configured(): bool {
+    require_once __DIR__ . '/mail.php';
+    return (sec_settings()['notify']['url'] ?? '') !== '' || mail_ready();
+}
+
+/** Send til alle kanaler som er satt opp. Feiler bare hvis ingen kanal fikk sendt. */
+function sec_notify_send(string $title, array $lines, array $raw = [], ?string $only = null): void {
+    require_once __DIR__ . '/mail.php';
+    $n = sec_settings()['notify'];
+    $errors = []; $sent = 0;
+    if ($only !== 'mail' && ($n['url'] ?? '') !== '') {
+        try { sec_webhook_send($title, $lines, $raw); $sent++; } catch (Throwable $e) { $errors[] = 'Webhook: ' . $e->getMessage(); }
+    }
+    if ($only !== 'webhook' && mail_ready()) {
+        try {
+            $link = sec_portal_url() !== '' ? sec_portal_url() . '/security.php' : '';
+            mail_send($title, implode("\n", $lines) . ($link ? "\n\n$link\n" : "\n") . "\n– Link Portal");
+            $sent++;
+        } catch (Throwable $e) { $errors[] = 'E-mail: ' . $e->getMessage(); }
+    }
+    if (!$sent) throw new RuntimeException($errors ? implode(' · ', $errors) : 'No notification channel is set up (webhook or e-mail).');
+    if ($errors) lplog('sikkerhet', 'warn', 'Notification partly failed: ' . implode(' · ', $errors));
+}
+
+function sec_webhook_send(string $title, array $lines, array $raw = []): void {
     $n = sec_settings()['notify'];
     if (($n['url'] ?? '') === '' || !preg_match('#^https://#', $n['url'])) throw new RuntimeException('Missing webhook address (https://…)');
     $link = sec_portal_url() !== '' ? sec_portal_url() . '/security.php' : '';
@@ -587,13 +609,13 @@ function sec_notify_send(string $title, array $lines, array $raw = []): void {
         CURLOPT_HTTPHEADER => ['Content-Type: application/json'], CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 20]);
     $r = curl_exec($ch);
     $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-    if ($r === false || $code < 200 || $code >= 300) throw new RuntimeException('Webhook svarte ' . ($r === false ? curl_error($ch) : "HTTP $code: " . str_cut((string)$r, 200)));
+    if ($r === false || $code < 200 || $code >= 300) throw new RuntimeException('Webhook responded ' . ($r === false ? curl_error($ch) : "HTTP $code: " . str_cut((string)$r, 200)));
 }
 
 /** Send varsel for nye hendelser siden sist, og daglig oppsummering */
 function sec_notify_run(): string {
     $n = sec_settings()['notify'];
-    if (($n['url'] ?? '') === '') return 'not set up';
+    if (!sec_notify_configured()) return 'not set up';
     $st = read_json('sec-state.json', []);
     if (empty($st['notified'])) {   // første gang: ikke send alt som ble funnet ved oppstart
         $st['notified'] = time(); write_json('sec-state.json', $st);

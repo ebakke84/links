@@ -11,7 +11,7 @@ function sev_max(string $a, string $b): string { return sev_rank($a) >= sev_rank
 
 // ---------- Godkjente funn ----------
 /**
- * Godkjente funn. Fra og med Sikkerhet-siden ligger godkjenningene i funndatabasen (sec-findings.json);
+ * Godkjente funn. Fra og med Sikkerhet-siden ligger godkjenningene i funndatabasen (SQLite, samlingen «findings»);
  * accepted.json er den gamle ordningen og leses bare til funnene er synket inn.
  * Nøkler: «net:<nøkkel>» og «agt:<agent-id>:<nøkkel>».
  */
@@ -19,7 +19,8 @@ function accepted_all(bool $reload = false): array {
     static $cache = null;
     if ($cache !== null && !$reload) return $cache;
     $cache = (array)read_json('accepted.json', []);
-    foreach ((array)read_json('sec-findings.json', []) as $e) {
+    require_once __DIR__ . '/store.php';
+    foreach (kv_all('findings') as $e) {
         $k = vuln_legacy_key($e);
         unset($cache[$k]);
         if (($e['status'] ?? '') === 'accepted' && $k !== '')
