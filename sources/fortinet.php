@@ -1,12 +1,14 @@
 <?php
 // Kilde: kjente sårbarheter i FortiOS på FortiGates lagt inn under Admin → FortiGate (versjon fra SNMP, CVE-er fra NVD)
+// og livssyklus for FortiOS-grenen (endoflife.date, se eol.php)
 declare(strict_types=1);
 require_once __DIR__ . '/../fgt_vulns.php';
+require_once __DIR__ . '/../eol.php';
 
 sec_register_source([
-    'id' => 'fortinet', 'label' => 'FortiOS (NVD)', 'icon' => 'shield',
-    'enabled' => fn() => (bool)fgt_devices() && !empty(sec_settings()['feeds']['fortios']),
-    'version' => fn() => (int)@filemtime(data_file(FGTV_FILE)) + array_sum(array_map(fn($d) => crc32($d['version']), fgtv_devices())),
+    'id' => 'fortinet', 'label' => 'FortiOS', 'icon' => 'shield',
+    'enabled' => fn() => (bool)fgt_devices() && (!empty(sec_settings()['feeds']['fortios']) || eol_enabled()),
+    'version' => fn() => (int)@filemtime(data_file(FGTV_FILE)) + (int)@filemtime(data_file(EOL_FILE)) + (int)date('z') + array_sum(array_map(fn($d) => crc32($d['version']), fgtv_devices())),
     'status' => function () {
         $devs = fgtv_devices();
         $known = array_filter($devs, fn($d) => $d['version'] !== '');
@@ -25,10 +27,21 @@ sec_register_source([
             $assets[] = ['ref' => $id, 'name' => $d['name'], 'ips' => $ip !== '' ? [$ip] : [], 'macs' => [],
                          'hostnames' => $ip === '' ? [$d['host']] : [], 'os' => $d['version'] !== '' ? 'FortiOS ' . $d['version'] : 'FortiOS',
                          'data' => ['version' => $d['version'], 'serial' => $d['serial'], 'sysname' => $d['sysname']], 'seen' => time()];
-            $vd = $d['version'] !== '' ? fgtv_for($d['version']) : null;
-            // Bare enheter der vi har et svar fra NVD «dekkes» – ellers ville funnene blitt løst når oppslaget feiler
-            if (!$vd || empty($vd['fetched'])) continue;
+            $nvdOn = !empty(sec_settings()['feeds']['fortios']);
+            $vd = $nvdOn && $d['version'] !== '' ? fgtv_for($d['version']) : null;
+            // Livssyklus for grenen (f.eks. 7.2): utløpt = høy, innen 90 d = middels, innen 180 d = lav
+            $eolOk = !eol_enabled() || !empty(eol_data()['fetched']);
+            if ($d['version'] !== '' && eol_enabled() && preg_match('/^(\d+\.\d+)/', $d['version'], $br)
+                && ($e = eol_lookup('fortios', $br[1])) && ($sv = eol_severity($e['ts']))) {
+                [$title, $detail, $fix] = eol_finding_text("FortiOS {$br[1]}", $e, $sv[1]);
+                $findings[] = ['key' => "$id:eol", 'ref' => $id, 'kind' => 'eol', 'severity' => $sv[0], 'cves' => [], 'title' => $title,
+                               'detail' => $detail . " The firewall runs FortiOS {$d['version']}.", 'fix' => $fix . ' See Fortinet\'s product life cycle page.',
+                               'where' => $d['name'] . ' (FortiOS ' . $d['version'] . ')', 'refs' => ['https://endoflife.date/fortios', 'https://support.fortinet.com/Information/ProductLifeCycle.aspx']];
+            }
+            // Bare enheter der vi har svar fra kildene som er på, «dekkes» – ellers ville funnene blitt løst når et oppslag feiler
+            if (($nvdOn && (!$vd || empty($vd['fetched']))) || !$eolOk) continue;
             $covered[$id] = true;
+            if (!$vd) continue;
             foreach ((array)$vd['cves'] as $c) {
                 $findings[] = [
                     'key' => "$id:{$c['id']}", 'ref' => $id, 'kind' => 'firmware',

@@ -39,6 +39,21 @@ if ($feeds['fortios'] && is_file(dirname(__DIR__) . '/fgt_vulns.php')) {
     require_once dirname(__DIR__) . '/fgt_vulns.php';
     if (fgt_devices()) $step('FortiOS CVEs', fn() => fgtv_refresh($force));
 }
+if ($feeds['eol'] ?? true) {   // livssyklus fra endoflife.date, ukentlig
+    require_once dirname(__DIR__) . '/eol.php';
+    $step('End of life', fn() => eol_refresh($force));
+    // Nye datoer: regn ut agentfunnene på nytt fra lagrede rapporter (ellers skjer det først ved neste rapport)
+    $eolAt = (int)(eol_data()['fetched'] ?? 0);
+    if ($eolAt > (int)setting('eol_applied', 0)) {
+        require_once dirname(__DIR__) . '/agents.php';
+        $step('Agents (end of life)', function () use ($eolAt) {
+            $n = 0;
+            foreach (array_keys(agents_conf()['agents']) as $id) { @set_time_limit(120); try { agent_process((string)$id); $n++; } catch (Throwable) {} }
+            save_settings(['eol_applied' => $eolAt]);
+            return "$n agents";
+        });
+    }
+}
 $step('Sync', fn() => sec_sync(null, null, $force));
 if ($feeds['epss']) $step('EPSS', fn() => sec_epss_refresh());
 $step('Expired acceptances', fn() => sec_expire());

@@ -475,6 +475,9 @@ function osv_slim(array $j): array {
 }
 
 function agent_eol(array $m): ?array {
+    // Først endoflife.date (oppdateres ukentlig), ellers den innebygde tabellen under
+    require_once __DIR__ . '/eol.php';
+    if (($pc = eol_os_cycle($m)) && ($e = eol_lookup($pc[0], $pc[1]))) return $e;
     $fam = $m['os_family'] ?? ''; $id = strtolower($m['os_id'] ?? '');
     $date = null; $label = $m['os_name'] ?? '';
     if ($fam === 'windows') {
@@ -486,7 +489,7 @@ function agent_eol(array $m): ?array {
         $v = $id === 'debian' ? (string)(int)($m['os_version'] ?? '') : (string)($m['os_version'] ?? '');
         $date = AGENT_EOL[$id][$v] ?? null;
     }
-    return $date ? ['date' => $date, 'ts' => strtotime($date . ' 23:59:59')] : null;
+    return $date ? ['date' => $date, 'ts' => strtotime($date . ' 23:59:59'), 'eoes' => null, 'src' => 'built-in table', 'product' => $id] : null;
 }
 
 /** Regn ut funn for agenten (kjøres etter at agenten har fått svar) */
@@ -597,10 +600,11 @@ function agent_process(string $id): void {
     }
 
     // --- OS uten støtte ---
-    if ($eol = agent_eol($m)) {
-        $left = (int)floor(($eol['ts'] - time()) / 86400);
-        if ($left < 0) $add('eol', 'high', 'The operating system no longer gets security updates', ($m['os_name'] ?? '') . ' – support ended ' . date('d.m.Y', $eol['ts']) . '.', 'Upgrade to a supported version (or buy extended support, e.g. Ubuntu Pro/ESU).', [], 'eol');
-        elseif ($left < 120) $add('eol-soon', 'low', 'Support for the operating system ends in ' . $left . ' days', ($m['os_name'] ?? '') . ' – ' . date('d.m.Y', $eol['ts']) . '.', 'Plan an upgrade.', [], 'eol');
+    // Utløpt = høy, innen 90 dager = middels, innen 180 dager = lav (eol.php)
+    if (($eol = agent_eol($m)) && ($sv = eol_severity($eol['ts']))) {
+        [$sev, $left] = $sv;
+        [$title, $detail, $fix] = eol_finding_text($m['os_name'] ?? 'The operating system', $eol, $left);
+        $add($left < 0 ? 'eol' : 'eol-soon', $sev, $title, $detail, $fix, [], 'eol');
     }
 
     // --- Herding ---

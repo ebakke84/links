@@ -228,7 +228,7 @@ if ($a !== '') {
             case 'vendor_save':
                 require_once __DIR__ . '/fgt_vulns.php';
                 $nh = (int)($_POST['nvd_hours'] ?? 24);
-                sec_save_settings(['feeds' => ['fortios' => isset($_POST['fortios']), 'unifi' => isset($_POST['unifi']), 'nvd_hours' => in_array($nh, FGTV_TTLS, true) ? $nh : 24] + sec_settings()['feeds']]);
+                sec_save_settings(['feeds' => ['fortios' => isset($_POST['fortios']), 'unifi' => isset($_POST['unifi']), 'eol' => isset($_POST['eol']), 'nvd_hours' => in_array($nh, FGTV_TTLS, true) ? $nh : 24] + sec_settings()['feeds']]);
                 if (isset($_POST['nvd_clear'])) nvd_key_save('');
                 elseif (trim((string)($_POST['nvd_key'] ?? '')) !== '') nvd_key_save(trim((string)$_POST['nvd_key']));
                 lplog('sikkerhet', 'info', 'Vendor vulnerability settings saved');
@@ -240,6 +240,10 @@ if ($a !== '') {
                 $msg = [];
                 if (sec_settings()['feeds']['fortios'] && fgt_devices()) {
                     try { $msg[] = 'FortiOS: ' . fgtv_refresh(true); } catch (Throwable $e) { $msg[] = 'FortiOS failed: ' . $e->getMessage(); }
+                }
+                if (sec_settings()['feeds']['eol'] ?? true) {
+                    require_once __DIR__ . '/eol.php';
+                    try { $msg[] = 'End of life: ' . eol_refresh(true); } catch (Throwable $e) { $msg[] = 'End of life failed: ' . $e->getMessage(); }
                 }
                 require_once __DIR__ . '/unifi.php';
                 if (sec_settings()['feeds']['unifi'] && unifi_controllers()) {
@@ -893,6 +897,9 @@ elseif ($t === 'innst'):
                  . (!empty($vd['error']) ? ' · <span class="txt-err">last lookup failed: ' . h(str_cut((string)$vd['error'], 120)) . '</span>' : '');
           } ?></span></span></label>
       <?php require_once __DIR__ . '/unifi.php'; ?>
+      <?php require_once __DIR__ . '/eol.php'; $eolD = eol_data(); $eolN = count((array)($eolD['products'] ?? [])); ?>
+      <label class="check wide"><input type="checkbox" name="eol" <?= ($ss['feeds']['eol'] ?? true) ? 'checked' : '' ?>> <span><strong>End of life (endoflife.date)</strong> – support dates for the operating systems the agents report (Ubuntu, Debian, RHEL, Rocky, Alma, Windows, Windows Server) and the FortiOS branch on each FortiGate. A finding when support has ended (high), ends within 90 days (medium) or within 180 days (low). Fetched weekly – only product names are sent.
+        <span class="muted small">Status: <?= !empty($eolD['fetched']) ? $eolN . ' products, fetched ' . h($ago((int)$eolD['fetched'])) : 'not fetched yet – the built-in table for Ubuntu, Debian and Windows is used meanwhile' ?><?= !empty($eolD['error']) ? ' · <span class="txt-err">' . h(str_cut((string)$eolD['error'], 120)) . '</span>' : '' ?></span></span></label>
       <label class="check wide"><input type="checkbox" name="unifi" <?= $ss['feeds']['unifi'] ? 'checked' : '' ?>> <span><strong>UniFi</strong> – devices with a firmware update available, from the controllers under <a href="admin.php?p=unifi">Admin → UniFi</a>.
         <span class="muted small">Status: <?= unifi_vendor_status() ?></span></span></label>
       <label>Check FortiOS against NVD every<select name="nvd_hours"><?php foreach (FGTV_TTLS as $hh): ?><option value="<?= $hh ?>" <?= (int)($ss['feeds']['nvd_hours'] ?? 24) === $hh ? 'selected' : '' ?>><?= $hh ?> hours</option><?php endforeach; ?></select></label>
