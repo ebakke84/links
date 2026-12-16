@@ -35,6 +35,10 @@ if ((int)setting('sec_text_ver', 0) < SEC_TEXT_VER) {
 
 $feeds = sec_settings()['feeds'];
 if ($feeds['kev'])  $step('KEV', fn() => sec_kev_refresh($force));
+if ($feeds['fortios'] && is_file(dirname(__DIR__) . '/fgt_vulns.php')) {
+    require_once dirname(__DIR__) . '/fgt_vulns.php';
+    if (fgt_devices()) $step('FortiOS CVEs', fn() => fgtv_refresh($force));
+}
 $step('Sync', fn() => sec_sync(null, null, $force));
 if ($feeds['epss']) $step('EPSS', fn() => sec_epss_refresh());
 $step('Expired acceptances', fn() => sec_expire());

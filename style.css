@@ -1231,3 +1231,4 @@ th.sort-th:focus-visible { outline:2px solid var(--blue); outline-offset:-2px; }
 .maint-list td { vertical-align:middle; }
 .days-pick { display:flex; flex-wrap:wrap; gap:6px; }
 .days-pick label { display:inline-flex; gap:4px; align-items:center; }
+.txt-err { color:var(--dn); }

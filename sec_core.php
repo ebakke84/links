@@ -52,7 +52,7 @@ function sec_settings(): array {
         'sla'    => array_merge(SEC_SLA_DEFAULT, array_map('intval', (array)($s['sla'] ?? []))),
         'notify' => array_merge(['url' => '', 'type' => 'teams', 'min_sev' => 'high', 'kev' => true, 'digest_hour' => 8, 'offline_hours' => 24, 'new_asset' => false],
                                 (array)($s['notify'] ?? [])),
-        'feeds'  => array_merge(['kev' => true, 'epss' => true], (array)($s['feeds'] ?? [])),
+        'feeds'  => array_merge(['kev' => true, 'epss' => true, 'fortios' => true, 'unifi' => true], (array)($s['feeds'] ?? [])),
     ];
 }
 function sec_save_settings(array $patch): void {

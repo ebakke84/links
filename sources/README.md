@@ -11,6 +11,7 @@ I dag finnes:
 |---|---|---|
 | `net.php` | `net` | Nettverksskann (nmap + Nuclei) |
 | `agents.php` | `agent` | Agenter på Linux og Windows |
+| `fortinet.php` | `fortinet` | Kjente CVE-er i FortiOS-versjonen på hver FortiGate (versjon fra SNMP, CVE-er fra NVD) |
 
 ## En kilde
 
