@@ -22,7 +22,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `CHANGELOG.md` | Hva er nytt – oppdateres for hver versjon og vises i Admin → What's new (på engelsk) |
 | `index.php` | Portalen (lenker, monitor, kalkulatorer, verktøy, diff) |
 | `api.php` | JSON-API for lenker, statussjekk og nettverksverktøy |
-| `admin.php` | Admin-panel: tekster, innstillinger, data, DNS, FortiGate, overvåking, systemlogg og Hva er nytt |
+| `admin.php` | Admin-panel: tekster, innstillinger, data, DNS, FortiGate, UniFi, overvåking, systemlogg og Hva er nytt |
 | `security.php` | Sikkerhet: samlet sårbarhetsoversikt – funn, enheter, nettverksskann, agenter, rapport og innstillinger |
 | `sec_core.php`, `sources/`, `views/` | Rammeverket bak Sikkerhet (funndatabase, enheter, frister, KEV/EPSS, varsler) og kildene som fyller det |
 | `bin/sec-maint.php` | Vedlikehold av Sikkerhet hver time (systemd: `linkportal-sec.timer`) |
@@ -30,7 +30,8 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `store.php` | SQLite-databasen `linkportal.db`: funn, enheter, hendelser og overvåkingshistorikk |
 | `backup.php`, `bin/backup.php` | Full backup av datamappen – nedlasting i Admin → Data og daglig kopi (systemd: `linkportal-backup.timer`) |
 | `mail.php` | E-postvarsling via SMTP (STARTTLS/TLS) |
-| `fgt_vulns.php`, `unifi.php` | Kjente CVE-er i FortiOS (NVD) og UniFi-kontrollere (Integration API) som kilder i Sikkerhet |
+| `fgt_vulns.php` | Kjente CVE-er i FortiOS (NVD) som kilde i Sikkerhet |
+| `unifi.php`, `bin/unifi-collect.php` | UniFi-kontrollere: forsidekort, enheter i overvåkingen og fastvarefunn (systemd: `linkportal-unifi.timer`) |
 | `agent.php`, `agents.php`, `vuln.php` | Mottak fra agentene, behandling av rapporter (OSV.dev, EOL) og felles funksjoner for funn |
 | `agent/` | Agentene: `linkportal-agent.sh` (Linux) og `linkportal-agent.ps1` (Windows) |
 | `starlink.php`, `bin/fgt-collect.php` | Starlink-telemetri og FortiGate-historikk hvert minutt (systemd: `linkportal-fgt.timer`) |
@@ -682,14 +683,22 @@ For hver FortiGate under **Admin → FortiGate** leses FortiOS-versjonen over SN
 
 ### UniFi
 
-Legg til kontrollerne under **Security → Settings → UniFi controllers**: navn, adresse og en API-nøkkel.
+UniFi er en egen integrasjon på linje med FortiGate, satt opp under **Admin → UniFi**. Den gir tre ting:
 
-- Nøkkelen lages i UniFi Network under **Settings → Control Plane → Integrations** (på HostiFi/frittstående kontroller: **Settings → Integrations**). Krever UniFi Network 9.0 eller nyere.
-- Portalen bruker den offisielle **Integration API** og bare leser: sites og enheter (navn, modell, MAC, IP, fastvare og om det finnes en oppdatering). Både UniFi OS-konsoller (`/proxy/network/integration/v1`) og frittstående kontrollere (`/integration/v1`) støttes – riktig sti finnes automatisk.
-- Hver UniFi-enhet blir en enhet i Sikkerhet. Har kontrolleren en fastvareoppdatering for den, blir det et funn (middels).
-- UniFi-enheter kobles til andre enheter bare på **MAC**, ikke IP, fordi samme private IP ofte finnes hos flere kunder.
-- Nøklene ligger bare i `unifi.json` (0600) og vises aldri igjen. Bruk `https://`; «Verify certificate» kan slås av for en konsoll med selvsignert sertifikat på lokalnettet.
-- Leses hver time av `linkportal-sec.timer`, eller med **Test**/**Check now**.
+- **Forsiden:** ett kort per kontroller med enheter online/totalt, antall offline, klienter og fastvareoppdateringer, og én rad per site. Enheter som er offline, står under siten med modell og IP. Klikk en site for å åpne den i Monitor.
+- **Overvåking:** hver enhet blir en sjekk under Monitoring, gruppert per site (alle enheter, bare gatewayer og svitsjer, eller ingen). Status kommer fra kontrolleren – portalen pinger ikke enhetene selv, så det virker også for kunder bak NAT. Du får varsel når noe går offline, med samme regler som ellers:
+  - **Avhengigheter:** alt på en site avhenger av gatewayen der. Er gatewayen nede, er resten «Unreachable» og varsles ikke hver for seg.
+  - **Vedlikeholdsvinduer:** `unifi` eller et site-navn i «Applies to» dekker enhetene.
+  - Svarer ikke kontrolleren, eller dataene er for gamle, står enhetene på sist kjente status – de blir ikke «nede» fordi portalen ikke når kontrolleren. Kortet på forsiden sier fra.
+- **Sikkerhet:** enhetene vises under Devices, og en tilgjengelig fastvareoppdatering blir et funn (middels). Kan slås av under Security → Settings → Vendor vulnerabilities.
+
+Oppsett:
+- Lag en API-nøkkel i UniFi Network under **Settings → Control Plane → Integrations** (på HostiFi/frittstående kontroller: **Settings → Integrations**). Krever UniFi Network 9.0 eller nyere.
+- Lim inn navn, adressen du åpner UniFi med (uten sti) og nøkkelen. Både UniFi OS-konsoller (`/proxy/network/integration/v1`) og frittstående kontrollere (`/integration/v1`) støttes – riktig sti finnes automatisk.
+- Portalen bruker den offisielle **Integration API** og bare leser: sites, enheter (navn, modell, MAC, IP, status, fastvare) og antall klienter.
+- `linkportal-unifi.timer` leser kontrollerne hvert 2. minutt (1, 2, 5 eller 10 min kan velges), som brukeren `linkportal`.
+- Nøklene ligger bare i `unifi.json` (0600) og vises aldri igjen. Bruk `https://`; «Verify the certificate» kan slås av for en konsoll med selvsignert sertifikat på lokalnettet.
+- UniFi-enheter kobles til andre enheter i Sikkerhet bare på **MAC**, ikke IP, fordi samme private IP ofte finnes hos flere kunder.
 
 ### Varsling
 
@@ -707,7 +716,7 @@ Sikkerhet er bygget som et rammeverk: nettverksskann, agenter, FortiOS og UniFi 
 
 ### Hva skriptet setter opp
 
-- `linkportal-sec.timer` (hver time, som brukeren `linkportal`, ikke root): henter KEV/EPSS, FortiOS-CVE-er og UniFi-enheter, synker kildene, sjekker frister og utløpte godkjenninger, og sender varsler. Ingen cron.
+- `linkportal-sec.timer` (hver time, som brukeren `linkportal`, ikke root): henter KEV/EPSS og FortiOS-CVE-er, synker kildene, sjekker frister og utløpte godkjenninger, og sender varsler. Ingen cron.
 - `security.php` i nginx med samme beskyttelse som `admin.php` (`--admin-allow`, rate limiting).
 - Data i `/var/lib/linkportal`: funn, enheter og hendelser i `linkportal.db` (SQLite), og `sec-orgs.json`, `sec-trend.json`, `sec-kev.json`, `sec-epss.json`, `sec-state.json`, `fgt-vulns.json`, `unifi-cache.json`. Hemmeligheter: `mail.json`, `nvd.json`, `unifi.json` (alle 0600).
 
@@ -778,7 +787,7 @@ Data i `/var/lib/linkportal` (lenker, innstillinger, oppsett, historikk) røres 
 2. Første gang portalen kjører, flyttes funn, enheter, hendelser og overvåkingshistorikk fra JSON-filene til `linkportal.db`. Det tar under et sekund. **JSON-filene blir liggende urørt**, så du kan gå tilbake til 1.16 med `git checkout` (endringer etter oppgraderingen kommer da ikke med).
 3. Kryptert daglig backup (anbefalt – backupen inneholder passord og nøkler): `sudo ./install.sh --backup-pass-file /sti/til/passfrase`. Ta vare på passfrasen et annet sted enn på serveren.
 4. **FortiOS-sårbarheter** er på som standard når du har FortiGates – funnene kommer innen en time (eller trykk **Check now** under Security → Settings). Serveren må nå `services.nvd.nist.gov`.
-5. **UniFi**: legg til kontrollerne under Security → Settings → UniFi controllers.
+5. **UniFi**: legg til kontrollerne under Admin → UniFi. `install.sh` setter opp `linkportal-unifi.timer`.
 6. **E-post**: Security → Settings → E-mail (SMTP).
 7. Overvåking: avhengigheter er på (Automatic = ping-sjekken for samme vert). Status fra før gir ikke nye varsler ved oppgraderingen.
 

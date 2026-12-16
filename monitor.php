@@ -11,7 +11,7 @@
 // Feltet «via» er klart for collectorer senere (i dag alltid «portal»).
 declare(strict_types=1);
 
-const MON_TYPES     = ['ping' => 'Ping', 'tcp' => 'TCP port', 'http' => 'HTTP', 'https' => 'HTTPS'];
+const MON_TYPES     = ['ping' => 'Ping', 'tcp' => 'TCP port', 'http' => 'HTTP', 'https' => 'HTTPS'];   // 'unifi' lages automatisk fra Admin → UniFi
 const MON_INTERVALS = [30 => '30 s', 60 => '1 min', 120 => '2 min', 300 => '5 min'];
 const MON_HIST_DAYS = 14;
 const MON_CERT_WARN = 14 * 86400;
@@ -24,11 +24,11 @@ const MON_WEB_PORTS = [80 => 'http', 8080 => 'http', 8000 => 'http', 8008 => 'ht
 // ---------------------------------------------------------------------
 function mon_conf(): array {
     $c = (array)read_json('monitors.json', []);
-    return ['monitors' => (array)($c['monitors'] ?? []), 'link_off' => (array)($c['link_off'] ?? []), 'maint' => (array)($c['maint'] ?? []),
+    return ['monitors' => (array)($c['monitors'] ?? []), 'link_off' => (array)($c['link_off'] ?? []), 'unifi_off' => (array)($c['unifi_off'] ?? []), 'maint' => (array)($c['maint'] ?? []),
             'settings' => array_merge(['links' => true, 'fails' => 2, 'notify' => true, 'timeout' => 5, 'deps' => true], (array)($c['settings'] ?? []))];
 }
 function mon_update(callable $fn): void {
-    update_json('monitors.json', fn($d) => $fn(['monitors' => (array)($d['monitors'] ?? []), 'link_off' => (array)($d['link_off'] ?? []), 'maint' => (array)($d['maint'] ?? []), 'settings' => (array)($d['settings'] ?? [])]));
+    update_json('monitors.json', fn($d) => $fn(['monitors' => (array)($d['monitors'] ?? []), 'link_off' => (array)($d['link_off'] ?? []), 'unifi_off' => (array)($d['unifi_off'] ?? []), 'maint' => (array)($d['maint'] ?? []), 'settings' => (array)($d['settings'] ?? [])]));
 }
 
 function mon_valid_host(string $h): bool {
@@ -89,6 +89,8 @@ function mon_toggle(string $id): void {
         if (str_starts_with($id, 'l')) {
             $lid = substr($id, 1);
             if (isset($c['link_off'][$lid])) unset($c['link_off'][$lid]); else $c['link_off'][$lid] = true;
+        } elseif (str_starts_with($id, 'u')) {
+            if (isset($c['unifi_off'][$id])) unset($c['unifi_off'][$id]); else $c['unifi_off'][$id] = true;
         } elseif (isset($c['monitors'][$id])) {
             $c['monitors'][$id]['enabled'] = empty($c['monitors'][$id]['enabled']);
         }
@@ -135,11 +137,49 @@ function mon_all(bool $withOff = true): array {
             $out[$m['id']] = $m;
         }
     }
+    foreach (mon_unifi_checks() as $id => $m) {
+        $m['enabled'] = !isset($c['unifi_off'][$id]);
+        if (!$withOff && !$m['enabled']) continue;
+        $out[$id] = $m;
+    }
     return $out;
+}
+
+/**
+ * Sjekker for UniFi-enheter (Admin → UniFi → Monitoring). Status kommer fra kontrolleren via bufferen
+ * fra linkportal-unifi.timer – portalen pinger ikke enhetene selv (de står ofte bak NAT hos kunden).
+ */
+function mon_unifi_checks(): array {
+    if (!is_file(__DIR__ . '/unifi.php')) return [];
+    require_once __DIR__ . '/unifi.php';
+    $mode = unifi_settings()['monitor'];
+    if ($mode === 'off' || !unifi_controllers()) return [];
+    static $memo = null;
+    if ($memo !== null) return $memo;
+    $out = []; $cache = unifi_cache(); $gw = [];
+    foreach (unifi_controllers() as $cid => $c) {
+        foreach ((array)($cache[$cid]['sites'] ?? []) as $site) {
+            foreach ((array)$site['devices'] as $d) {
+                if ($d['id'] === '' || ($mode === 'infra' && !in_array($d['kind'] ?? 'other', ['gateway', 'switch'], true))) continue;
+                $id = 'u' . substr(sha1("$cid:{$site['id']}:{$d['id']}"), 0, 12);
+                $out[$id] = ['id' => $id, 'name' => $d['name'] !== '' ? $d['name'] : trim($d['model'] . ' ' . $d['mac']), 'host' => $d['ip'] !== '' ? $d['ip'] : $d['mac'],
+                             'type' => 'unifi', 'port' => 0, 'path' => '/', 'expect' => 'any', 'interval' => 60, 'src' => 'unifi', 'via' => 'controller',
+                             'client' => '', 'ctrl' => $cid, 'site' => (string)$site['name'], 'site_id' => (string)$site['id'], 'dev' => (string)$d['id'],
+                             'model' => (string)$d['model'], 'kind' => (string)($d['kind'] ?? 'other'), 'mac' => (string)$d['mac'],
+                             'group' => (count(unifi_controllers()) > 1 ? $c['name'] . ' / ' : '') . $site['name']];
+                if (($d['kind'] ?? '') === 'gateway' && !isset($gw["$cid:{$site['id']}"])) $gw["$cid:{$site['id']}"] = $id;
+            }
+        }
+    }
+    // Avhengighet: alt på en site avhenger av gatewayen der (er den nede, er resten «unreachable»)
+    foreach ($out as $id => &$m) if ($m['kind'] !== 'gateway' && isset($gw["{$m['ctrl']}:{$m['site_id']}"])) $m['auto_parent'] = $gw["{$m['ctrl']}:{$m['site_id']}"];
+    unset($m);
+    return $memo = $out;
 }
 
 function mon_target(array $m): string {
     return match ($m['type']) {
+        'unifi' => 'UniFi ' . ($m['model'] !== '' ? $m['model'] . ' · ' : '') . $m['host'],
         'ping' => $m['host'],
         'tcp' => $m['host'] . ':' . $m['port'],
         default => $m['type'] . '://' . (str_contains($m['host'], ':') ? "[{$m['host']}]" : $m['host']) . ((int)$m['port'] === ($m['type'] === 'https' ? 443 : 80) ? '' : ':' . $m['port']) . ($m['path'] !== '/' ? $m['path'] : ''),
@@ -147,6 +187,7 @@ function mon_target(array $m): string {
 }
 /** Navn på enheten en sjekk hører til (gruppering i Monitor) */
 function mon_group(array $m): string {
+    if (($m['src'] ?? '') === 'unifi') return (string)$m['group'];
     if (function_exists('device_name') && ($n = device_name($m['host'])) !== '') return $n;
     if (function_exists('sec_assets')) foreach (sec_assets() as $a) if (isset($a['ips'][$m['host']])) return sec_asset_label($a);
     return $m['src'] === 'link' ? ($m['client'] !== '' ? $m['client'] : $m['host']) : $m['host'];
@@ -222,9 +263,14 @@ function mon_public(): array {
                   'cert_end' => $s['cert_end'] ?? null, 'up24' => mon_uptime($s, 1), 'up7' => mon_uptime($s, 7),
                   'hist' => array_values((array)($s['hist'] ?? [])), 'interval' => (int)$m['interval'],
                   'maint' => $mw ? (string)$mw['name'] : '', 'parent' => $pid !== null ? ($mons[$pid]['name'] !== '' ? $mons[$pid]['name'] : mon_target($mons[$pid])) : '',
+                  'kind' => (string)($m['kind'] ?? ''), 'model' => (string)($m['model'] ?? ''),
                   'url' => $m['src'] === 'link' ? $m['link_url'] : (in_array($m['type'], ['http', 'https'], true) ? mon_target($m) : '')];
     }
-    usort($out, fn($a, $b) => [strtolower($a['group']), $a['host'], $a['type'] !== 'ping', $a['name']] <=> [strtolower($b['group']), $b['host'], $b['type'] !== 'ping', $b['name']]);
+    // UniFi: per site, gateway først, så svitsjer og AP-er etter navn. Ellers per enhet med ping først.
+    $key = fn($x) => $x['src'] === 'unifi'
+        ? [strtolower($x['group']), (string)(['gateway' => 0, 'switch' => 1, 'ap' => 2][$x['kind']] ?? 3), strtolower($x['name']), false, '']
+        : [strtolower($x['group']), $x['host'], '', $x['type'] !== 'ping', $x['name']];
+    usort($out, fn($a, $b) => $key($a) <=> $key($b));
     return $out;
 }
 
@@ -234,6 +280,24 @@ function mon_public(): array {
 /** Kjør sjekkene parallelt. @return array<id, array{ok:bool, ms:?float, err:string, code:int, cert_end:?int}> */
 function mon_run(array $mons, int $timeout = 5): array {
     $res = [];
+    // UniFi: status fra kontrolleren (bufferen). Er dataene gamle eller kontrolleren svarer ikke, hoppes sjekken over –
+    // ellers ville alle enhetene sett nede ut bare fordi portalen ikke når kontrolleren.
+    $uni = array_filter($mons, fn($m) => $m['type'] === 'unifi');
+    if ($uni) {
+        require_once __DIR__ . '/unifi.php';
+        $cache = unifi_cache();
+        foreach ($uni as $id => $m) {
+            $x = $cache[$m['ctrl']] ?? [];
+            if (!unifi_fresh($x)) continue;
+            $st = null;
+            foreach ((array)$x['sites'] as $site) if ($site['id'] === $m['site_id']) foreach ((array)$site['devices'] as $d) if ($d['id'] === $m['dev']) $st = (string)$d['state'];
+            if ($st === null) continue;
+            $up = unifi_up($st);
+            if ($up === null) continue;
+            $res[$id] = ['ok' => $up, 'ms' => $up ? 0.0 : null, 'err' => $up ? '' : 'UniFi: ' . (UNIFI_STATE_EN[$st] ?? strtolower($st)), 'code' => 0, 'cert_end' => null];
+        }
+        $mons = array_diff_key($mons, $uni);
+    }
     // HTTP/HTTPS: curl_multi
     $mh = curl_multi_init(); $handles = [];
     foreach ($mons as $id => $m) {
@@ -432,7 +496,8 @@ function mon_parent(array $m, array $mons): ?string {
     $p = (string)($m['parent'] ?? '');
     if ($p === 'none') return null;
     if ($p !== '' && $p !== $m['id'] && isset($mons[$p])) return $p;
-    if ($m['type'] === 'ping') return null;
+    if (!empty($m['auto_parent'])) return isset($mons[$m['auto_parent']]) ? (string)$m['auto_parent'] : null;
+    if ($m['type'] === 'ping' || $m['type'] === 'unifi') return null;
     foreach ($mons as $id => $x) if ($x['type'] === 'ping' && $x['host'] === $m['host'] && (string)$id !== $m['id']) return (string)$id;
     return null;
 }
@@ -471,6 +536,7 @@ function mon_maint_covers(array $w, array $m): bool {
     foreach (preg_split('/[\s,]+/', strtolower($scope)) ?: [] as $x) {
         if ($x === '') continue;
         if ($x === $m['host'] || $x === $group || (str_contains($x, '/') && mon_ip_in($m['host'], $x))) return true;
+        if (($m['src'] ?? '') === 'unifi' && ($x === strtolower((string)$m['site']) || $x === strtolower((string)$m['name']) || $x === 'unifi')) return true;
     }
     return false;
 }

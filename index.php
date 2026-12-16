@@ -29,6 +29,10 @@ $jsCfg = [
                        ? ['interval' => max(5, (int)setting('fgt_interval', 10)), 'devices' => array_map(fn($d) => ['id' => $d['id'], 'name' => $d['name']], fgt_devices())]
                        : null,
 ];
+require_once __DIR__ . '/unifi.php';
+$jsCfg['unifi'] = unifi_settings()['front'] && unifi_controllers()
+    ? ['interval' => 30, 'ctrls' => array_values(array_map(fn($c) => ['id' => $c['id'], 'name' => $c['name']], unifi_controllers()))]
+    : null;
 $vuln = vuln_summary();
 $sec = null;
 if ($vuln) {
@@ -66,6 +70,12 @@ page_head(t('nav.links'), $nav, $right);
     <article class="w fw-card loading" data-w="fgt:<?= h($d['id']) ?>" data-fw="<?= h($d['id']) ?>">
       <div class="fw-body"><header class="fw-top"><span class="dot"></span><div class="fw-id"><b><?= h($d['name']) ?></b><span class="muted small">…</span></div></header><div class="fw-skel"></div></div>
     </article>
+    <?php endforeach; ?>
+    <?php foreach ($jsCfg['unifi']['ctrls'] ?? [] as $uc): ?>
+    <div class="w w-unifi loading" data-w="unifi:<?= h($uc['id']) ?>" data-uc="<?= h($uc['id']) ?>">
+      <div class="w-head"><span class="w-title"><?= icon('wifi') ?> <?= h($uc['name']) ?></span><span class="muted small uf-age">…</span></div>
+      <div class="uf-body"><div class="fw-skel"></div></div>
+    </div>
     <?php endforeach; ?>
 
     <div class="w w-status" data-w="status" id="w-status" hidden>

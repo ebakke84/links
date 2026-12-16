@@ -1,5 +1,8 @@
 <?php
-// Link Portal – UniFi-kontrollere som kilde i Sikkerhet
+// Link Portal – UniFi-kontrollere: oversikt på forsiden, enheter i overvåkingen og fastvarefunn i Sikkerhet
+//
+// Oppsett i Admin → UniFi. bin/unifi-collect.php (linkportal-unifi.timer) leser kontrollerne hvert 2. minutt
+// og legger resultatet i unifi-cache.json. Alt annet leser bare bufferen.
 //
 // Bruker den offisielle UniFi Network Integration API (v1) med en API-nøkkel (X-API-KEY):
 //   UniFi OS-konsoller (UDM, UCG, Cloud Key Gen2+, UniFi OS Server):  https://konsoll/proxy/network/integration/v1/…
@@ -114,6 +117,58 @@ function unifi_list(array $c, string $path): array {
     return $out;
 }
 
+/** Hva slags enhet: gateway, switch, ap eller other (til sortering, ikoner og avhengigheter) */
+function unifi_kind(string $model, array $features): string {
+    if (in_array('gateway', $features, true) || preg_match('/^(UXG|UDM|UCG|USG|UDR|UDW|UX7?|EFG|UCK-?G2|UGW)/i', $model)) return preg_match('/^UCK/i', $model) ? 'other' : 'gateway';
+    if (in_array('switching', $features, true) || preg_match('/^(USW|US-|USL|ECS|USF|USPM|USM)/i', $model)) return 'switch';
+    if (in_array('accesspoint', $features, true) || preg_match('/^(U6|U7|UAP|UAL|UK-|U-LTE|UBB|E7|UWB|U5|NHD)/i', $model)) return 'ap';
+    return 'other';
+}
+
+/** Er enheten oppe? null = verken eller (venter på adopsjon, oppdateres …) */
+function unifi_up(string $state): ?bool {
+    return match (strtoupper($state)) {
+        'ONLINE', 'UPDATING', 'GETTING_READY', 'PROVISIONING' => true,
+        'OFFLINE', 'CONNECTION_INTERRUPTED', 'ISOLATED', 'DISCONNECTED' => false,
+        default => null,
+    };
+}
+const UNIFI_STATE_EN = ['ONLINE' => 'Online', 'OFFLINE' => 'Offline', 'UPDATING' => 'Updating', 'GETTING_READY' => 'Getting ready', 'PROVISIONING' => 'Provisioning',
+    'CONNECTION_INTERRUPTED' => 'Connection interrupted', 'ISOLATED' => 'Isolated', 'PENDING_ADOPTION' => 'Pending adoption', 'ADOPTING' => 'Adopting', 'DELETING' => 'Deleting'];
+
+/** Innstillinger for visning og overvåking */
+function unifi_settings(): array {
+    $s = (array)setting('unifi', []);
+    return ['front' => (bool)($s['front'] ?? true), 'interval' => in_array((int)($s['interval'] ?? 120), [60, 120, 300, 600], true) ? (int)($s['interval'] ?? 120) : 120,
+            'monitor' => in_array($s['monitor'] ?? 'all', ['all', 'infra', 'off'], true) ? (string)($s['monitor'] ?? 'all') : 'all'];
+}
+
+/** Er dataene for kontrolleren ferske nok til å stole på (siste henting OK og ikke for gammel)? */
+function unifi_fresh(array $x): bool {
+    return !empty($x['fetched']) && empty($x['error']) && (int)$x['fetched'] > time() - max(900, 4 * unifi_settings()['interval']);
+}
+
+/** Oppsummering til forsiden: per kontroller og site */
+function unifi_public(): array {
+    $cache = unifi_cache(); $out = [];
+    foreach (unifi_controllers() as $id => $c) {
+        $x = $cache[$id] ?? [];
+        $sites = [];
+        foreach ((array)($x['sites'] ?? []) as $s) {
+            $devs = (array)$s['devices'];
+            $down = array_values(array_filter($devs, fn($d) => unifi_up($d['state']) === false));
+            $cnt = ['gateway' => 0, 'switch' => 0, 'ap' => 0, 'other' => 0];
+            foreach ($devs as $d) $cnt[$d['kind'] ?? 'other']++;
+            $sites[] = ['name' => $s['name'], 'devices' => count($devs), 'online' => count(array_filter($devs, fn($d) => unifi_up($d['state']) === true)),
+                        'down' => array_map(fn($d) => ['name' => $d['name'] !== '' ? $d['name'] : $d['model'], 'model' => $d['model'], 'ip' => $d['ip'], 'state' => UNIFI_STATE_EN[$d['state']] ?? ucfirst(strtolower($d['state'])), 'kind' => $d['kind'] ?? 'other'], array_slice($down, 0, 20)),
+                        'down_n' => count($down), 'clients' => $s['clients'] ?? null, 'updates' => count(array_filter($devs, fn($d) => !empty($d['upd']))), 'kinds' => $cnt];
+        }
+        usort($sites, fn($a, $b) => [$b['down_n'] > 0, strtolower($a['name'])] <=> [$a['down_n'] > 0, strtolower($b['name'])]);
+        $out[] = ['id' => $id, 'name' => $c['name'], 'fetched' => (int)($x['fetched'] ?? 0), 'error' => (string)($x['error'] ?? ''), 'stale' => !unifi_fresh($x), 'sites' => $sites];
+    }
+    return $out;
+}
+
 /** Les sites og enheter fra én kontroller */
 function unifi_fetch(array $c): array {
     $sites = [];
@@ -122,12 +177,19 @@ function unifi_fetch(array $c): array {
         if ($sid === '') continue;
         $devs = [];
         foreach (unifi_list($c, '/sites/' . rawurlencode($sid) . '/devices') as $d) {
+            // features er en liste («switching», «accessPoint» …) eller et objekt med de samme nøklene
+            $f = (array)($d['features'] ?? []);
+            $feat = array_map(fn($x) => strtolower((string)$x), array_is_list($f) ? array_filter($f, 'is_string') : array_keys($f));
             $devs[] = ['id' => str_cut((string)($d['id'] ?? ''), 64), 'name' => str_cut((string)($d['name'] ?? ''), 80), 'model' => str_cut((string)($d['model'] ?? ''), 40),
                        'mac' => strtolower(str_cut((string)($d['macAddress'] ?? ''), 17)), 'ip' => filter_var($d['ipAddress'] ?? '', FILTER_VALIDATE_IP) ?: '',
-                       'state' => str_cut((string)($d['state'] ?? ''), 20), 'fw' => str_cut((string)($d['firmwareVersion'] ?? ''), 40),
-                       'upd' => !empty($d['firmwareUpdatable'])];
+                       'state' => strtoupper(str_cut((string)($d['state'] ?? ''), 30)), 'fw' => str_cut((string)($d['firmwareVersion'] ?? ''), 40),
+                       'upd' => !empty($d['firmwareUpdatable']), 'kind' => unifi_kind((string)($d['model'] ?? ''), $feat)];
         }
-        $sites[] = ['id' => $sid, 'name' => str_cut((string)($s['name'] ?? $s['internalReference'] ?? $sid), 80), 'devices' => $devs];
+        // Antall klienter: én liten forespørsel (limit=1) – totalCount er det vi trenger
+        $clients = null;
+        try { $cj = unifi_get($c, '/sites/' . rawurlencode($sid) . '/clients?offset=0&limit=1'); $clients = isset($cj['totalCount']) ? (int)$cj['totalCount'] : null; }
+        catch (Throwable) {}
+        $sites[] = ['id' => $sid, 'name' => str_cut((string)($s['name'] ?? $s['internalReference'] ?? $sid), 80), 'devices' => $devs, 'clients' => $clients];
     }
     return $sites;
 }
@@ -141,15 +203,19 @@ function unifi_refresh(bool $force = false, ?string $only = null): string {
         if ($only !== null && $id !== $only) continue;
         try {
             $sites = unifi_fetch($c);
+            $hadErr = !empty(unifi_cache()[$id]['error']);
             update_json(UNIFI_CACHE, function ($d) use ($id, $sites) { $d[$id] = ['fetched' => time(), 'sites' => $sites]; return $d; });
+            if ($hadErr) lplog('unifi', 'ok', "{$c['name']}: answering again");
             $n = array_sum(array_map(fn($s) => count($s['devices']), $sites));
             $u = array_sum(array_map(fn($s) => count(array_filter($s['devices'], fn($x) => $x['upd'])), $sites));
             $ok[] = "{$c['name']}: $n devices, $u with updates";
         } catch (Throwable $e) {
             $msg = str_cut($e->getMessage(), 300);
+            $prevErr = (string)(unifi_cache()[$id]['error'] ?? '');
             update_json(UNIFI_CACHE, function ($d) use ($id, $msg) { $d[$id] = ($d[$id] ?? ['fetched' => 0, 'sites' => []]); $d[$id]['error'] = $msg; $d[$id]['error_at'] = time(); return $d; });
             $err[] = "{$c['name']}: $msg";
-            lplog('sikkerhet', 'warn', "UniFi {$c['name']}: $msg");
+            // Logg bare når feilen oppstår eller endrer seg – ikke hvert annet minutt
+            if ($prevErr !== $msg) lplog('unifi', 'err', "{$c['name']}: $msg");
         }
     }
     unifi_cache(true);
@@ -160,7 +226,7 @@ function unifi_refresh(bool $force = false, ?string $only = null): string {
 /** Kort status per kontroller (HTML-escapet) til Sikkerhet → Innstillinger */
 function unifi_vendor_status(): string {
     $ctrls = unifi_controllers();
-    if (!$ctrls) return 'no controllers added yet (see UniFi controllers below)';
+    if (!$ctrls) return 'no controllers added yet (Admin → UniFi)';
     $cache = unifi_cache();
     $out = [];
     foreach ($ctrls as $id => $c) {

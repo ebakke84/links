@@ -14,7 +14,7 @@ sec_register_source([
             if (!empty($cache[$id]['error'])) $err++;
         }
         return ['text' => count(unifi_controllers()) . ' controller' . (count(unifi_controllers()) === 1 ? '' : 's') . " · $n devices · $u with firmware updates" . ($err ? " · $err failing" : ''),
-                'level' => $err ? 'wn' : 'ok', 'link' => 'security.php?t=innst#unifi'];
+                'level' => $err ? 'wn' : 'ok', 'link' => 'admin.php?p=unifi'];
     },
     'collect' => function (?string $only) {
         $assets = []; $findings = []; $covered = [];

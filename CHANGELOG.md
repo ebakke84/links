@@ -9,9 +9,14 @@ Changes in broad strokes, newest first. Updated for every version.
   - `sudo ./install.sh --restore FILE` restores a backup and keeps the old data folder next to it.
 - **SQLite database.** Findings, devices, security events and monitoring history moved from JSON files to `linkportal.db`. Faster with many findings, and safe when timers and the web server write at the same time. The JSON files are imported once and left untouched, so going back to 1.16 still works.
 - **FortiOS vulnerabilities.** Once a day all FortiOS CVEs are fetched from NVD with their affected version ranges, and the portal checks them against the FortiOS version on each FortiGate (from SNMP) – only CVEs whose range includes the running version count. Each CVE becomes a finding on the firewall with Fortinet's severity, the FG-IR advisory link, KEV/EPSS and deadlines. Optional NVD API key under Security → Settings → Vendor vulnerabilities.
-- **UniFi as a source.** Add UniFi controllers (UniFi OS consoles or self-hosted/HostiFi) with an API key under Security → Settings → UniFi controllers. Every UniFi device shows up under Devices, and devices with a firmware update available become findings. Read-only, the key is stored only on the server.
+- **UniFi.** Add UniFi controllers (UniFi OS consoles or self-hosted/HostiFi) with an API key under the new **Admin → UniFi** tab. Read-only, the key is stored only on the server.
+  - **Front page:** a card per controller with devices online, offline devices, clients and firmware updates, and a row per site. Click a site to open it in Monitor.
+  - **Monitoring:** every device (or only gateways and switches) becomes a check, grouped by site, with notifications when something goes offline. Devices behind a gateway that is down are shown as Unreachable. Maintenance windows cover them with `unifi` or the site name. Status comes from the controller, so it works behind NAT too.
+  - **Security:** devices show up under Devices, and an available firmware update becomes a finding.
+  - Read every 2 minutes by the new `linkportal-unifi.timer`.
 - **Monitoring: dependencies.** A check can depend on another one (by default the ping check for the same host). When the parent is down, the check is shown as **Unreachable** and does not notify – one alert for the firewall instead of one for everything behind it.
 - **Monitoring: maintenance windows.** One-off or weekly windows (also across midnight) for everything or for chosen hosts, IPs, networks or devices. Checks keep running, but no notifications are sent; a single “Still down” arrives if something is still down when the window ends. **MAINT** is shown on the front page.
+- **Tidier forms in Admin and Security:** fields line up in fixed columns instead of leaving gaps and wrapping, checkboxes with long text align properly, buttons in tables are in the same order and line up, and tables no longer run into the content below them.
 - **E-mail notifications (SMTP)** for both Security and monitoring, alongside or instead of the webhook. STARTTLS or TLS, with a test button. The password is stored only on the server.
 
 ## 1.16.0 – 2026-12-16

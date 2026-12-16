@@ -169,6 +169,11 @@ if ($api === 'fgt_detail') {
          'range' => $sec, 'skymap' => $slc && ($_GET['map'] ?? '') === '1' ? sl_obstruction_map($slc) : null]);
 }
 
+if ($api === 'unifi') {
+    require __DIR__ . '/unifi.php';
+    out(['ctrls' => unifi_settings()['front'] ? unifi_public() : [], 'interval' => unifi_settings()['interval']]);
+}
+
 if ($api === 'fgt') {
     require __DIR__ . '/fortigate.php';
     $devs = fgt_devices();

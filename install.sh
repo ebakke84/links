@@ -35,7 +35,7 @@ SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly SRC_DIR
 # Valgfrie filer: signerte agentoppdateringer (lages med bin/sign-agent.sh på en maskin du stoler på)
 readonly OPT_FILES=(agent/signing-pub.pem agent/signing-pub.xml agent/linkportal-agent.sh.sig agent/linkportal-agent.ps1.sig)
-readonly APP_FILES=(index.php api.php admin.php lib.php dns.php fortigate.php scanner.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE bin/set-password.php bin/scan.php bin/fgt-collect.php agent.php agents.php vuln.php starlink.php agent/linkportal-agent.sh agent/linkportal-agent.ps1 security.php sec_core.php sources/net.php sources/agents.php views/sec-net.php views/sec-agents.php bin/sec-maint.php CHANGELOG.md monitor.php bin/mon-check.php backup.php bin/backup.php store.php mail.php fgt_vulns.php sources/fortinet.php unifi.php sources/unifi.php)
+readonly APP_FILES=(index.php api.php admin.php lib.php dns.php fortigate.php scanner.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE bin/set-password.php bin/scan.php bin/fgt-collect.php agent.php agents.php vuln.php starlink.php agent/linkportal-agent.sh agent/linkportal-agent.ps1 security.php sec_core.php sources/net.php sources/agents.php views/sec-net.php views/sec-agents.php bin/sec-maint.php CHANGELOG.md monitor.php bin/mon-check.php backup.php bin/backup.php store.php mail.php fgt_vulns.php sources/fortinet.php unifi.php sources/unifi.php bin/unifi-collect.php)
 # Navn vi bruker i nginx sin felles http-kontekst – må ikke finnes fra før
 readonly NGINX_NAMES='linkportal_(post_key|post|admin|api|ssl|noquery|from_proxy|https)'
 
@@ -1260,7 +1260,7 @@ verify() {
     [[ $TLS == selfsigned ]] && k=(--cacert "$TLS_DIR/ca.crt")
     local base="$scheme://$DOMAIN"
     _get() { curl -s "${k[@]}" --resolve "$DOMAIN:$port:127.0.0.1" -o /dev/null -w '%{http_code}' --max-time 10 "$base/$1" 2>/dev/null || true; }
-    for f in lib.php config.php bin/set-password.php .git/config README.md install.sh deploy/php-fpm-linkportal.conf links.json settings.json dns.json dns.php fortigate.php fortigate.json scanner.php scan.json bin/scan.php agents.php agents.json accepted.json vuln.php bin/fgt-collect.php starlink.php sec_core.php sources/net.php views/sec-net.php bin/sec-maint.php sec-findings.json monitor.php monitors.json bin/mon-check.php backup.php bin/backup.php backup.json store.php linkportal.db mail.php mail.json fgt_vulns.php sources/fortinet.php nvd.json unifi.php sources/unifi.php unifi.json; do
+    for f in lib.php config.php bin/set-password.php .git/config README.md install.sh deploy/php-fpm-linkportal.conf links.json settings.json dns.json dns.php fortigate.php fortigate.json scanner.php scan.json bin/scan.php agents.php agents.json accepted.json vuln.php bin/fgt-collect.php starlink.php sec_core.php sources/net.php views/sec-net.php bin/sec-maint.php sec-findings.json monitor.php monitors.json bin/mon-check.php backup.php bin/backup.php backup.json store.php linkportal.db mail.php mail.json fgt_vulns.php sources/fortinet.php nvd.json unifi.php sources/unifi.php unifi.json bin/unifi-collect.php; do
         code=$(_get "$f"); if [[ $code == 200 ]]; then warn "/$f svarer 200 – skal ikke være tilgjengelig!"; bad=1; fi
     done
     (( bad == 0 )) && ok "interne filer er ikke tilgjengelige"
@@ -1964,7 +1964,7 @@ restore_backup() {
     local created; created=$(tar -xzOf "$tgz" manifest.json | sed -n 's/.*"created": *\([0-9]*\).*/\1/p')
     echo "  Backup fra $(date -d "@${created:-0}" '+%d.%m.%Y %H:%M' 2>/dev/null || echo ukjent tid), $(tar -xzOf "$tgz" manifest.json | sed -n 's/.*"files": *\([0-9]*\).*/\1/p') filer"
     confirm "Erstatte datamappa $DATA_DIR med innholdet i backupen?" || die "avbrutt – ingenting er endret"
-    local timers=(linkportal-mon.timer linkportal-sec.timer linkportal-fgt.timer linkportal-backup.timer linkportal-scan.timer) t
+    local timers=(linkportal-mon.timer linkportal-unifi.timer linkportal-sec.timer linkportal-fgt.timer linkportal-backup.timer linkportal-scan.timer) t
     for t in "${timers[@]}"; do systemctl stop "$t" 2>/dev/null || true; done
     local old="$DATA_DIR.pre-restore-$(date +%Y%m%d-%H%M%S)"
     mv "$DATA_DIR" "$old"
@@ -1986,11 +1986,13 @@ restore_backup() {
 # ============================================================
 readonly MON_UNIT=/etc/systemd/system/linkportal-mon.service
 readonly MON_TIMER=/etc/systemd/system/linkportal-mon.timer
+readonly UNIFI_UNIT=/etc/systemd/system/linkportal-unifi.service
+readonly UNIFI_TIMER=/etc/systemd/system/linkportal-unifi.timer
 
 setup_monitor() {
     step "Overvåking"
     local f
-    for f in "$MON_UNIT" "$MON_TIMER"; do
+    for f in "$MON_UNIT" "$MON_TIMER" "$UNIFI_UNIT" "$UNIFI_TIMER"; do
         [[ -e $f ]] && ! has_marker "$f" && die "$f finnes og er ikke laget av dette skriptet"
     done
     write_file "$MON_UNIT" root:root 644 <<UNIT
@@ -2030,15 +2032,54 @@ AccuracySec=2s
 [Install]
 WantedBy=timers.target
 UNIT
+    # UniFi: leser kontrollerne (Admin → UniFi). Gjør ingenting før en kontroller er lagt til.
+    write_file "$UNIFI_UNIT" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – leser UniFi-kontrollerne (Integration API)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=$APP_USER
+Group=$APP_USER
+Environment=LINKPORTAL_DATA=$DATA_DIR
+ExecStart=/usr/bin/php$PHPV $APP_DIR/bin/unifi-collect.php
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+ReadWritePaths=$DATA_DIR
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+Nice=5
+TimeoutStartSec=170
+UNIT
+    write_file "$UNIFI_TIMER" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – UniFi hvert minutt (henter når intervallet i Admin → UniFi er gått)
+
+[Timer]
+OnCalendar=*:*:35
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+UNIT
     systemctl daemon-reload
     systemctl enable --quiet --now linkportal-mon.timer
+    systemctl enable --quiet --now linkportal-unifi.timer
     ok "linkportal-mon.timer: sjekker hvert minutt (lenker med IP + det du velger i Admin → Monitoring)"
+    ok "linkportal-unifi.timer: leser UniFi-kontrollerne fra Admin → UniFi (hvert 2. minutt som standard)"
 }
 
 remove_monitor() {
     has_marker "$MON_UNIT" || return 0
-    systemctl disable --now --quiet linkportal-mon.timer 2>/dev/null || true
-    local f; for f in "$MON_TIMER" "$MON_UNIT"; do has_marker "$f" && rm -f "$f"; done
+    systemctl disable --now --quiet linkportal-mon.timer linkportal-unifi.timer 2>/dev/null || true
+    local f; for f in "$MON_TIMER" "$MON_UNIT" "$UNIFI_TIMER" "$UNIFI_UNIT"; do has_marker "$f" && rm -f "$f"; done
     systemctl daemon-reload
 }
 
