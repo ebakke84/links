@@ -1,0 +1,23 @@
+<?php
+// Link Portal – kjører overvåkingen (systemd: linkportal-mon.timer, hvert minutt, som linkportal).
+// Sjekker med 30 s intervall kjøres også en gang til midt i minuttet.
+declare(strict_types=1);
+if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
+require __DIR__ . '/../lib.php';
+require __DIR__ . '/../vuln.php';
+require __DIR__ . '/../monitor.php';
+
+$lock = fopen(data_file('mon-check.lock'), 'c');
+if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) exit(0);
+$start = time();
+$all = in_array('--all', $argv, true);
+$n = mon_tick($all);
+if (in_array('-v', $argv, true)) echo "$n checks run\n";
+
+// Halvminutt-runde for sjekker med 30 s intervall
+if (!$all && array_filter(mon_all(false), fn($m) => (int)$m['interval'] === 30)) {
+    $wait = $start + 30 - time();
+    if ($wait > 0 && $wait <= 30) sleep($wait);
+    mon_tick();
+}
+if ((int)date('i') === 13 && (int)date('G') === 3) mon_prune();

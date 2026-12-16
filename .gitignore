@@ -11,3 +11,5 @@ oui.csv
 .DS_Store
 dns.json
 dns-sync.trigger
+# Signeringsnøkkelen for agentene skal aldri i repoet
+*.key

@@ -81,7 +81,7 @@ function write_json(string $name, array $data, bool $backup = false): void {
         $tmp = $file . '.tmp.' . getmypid();
         if (@file_put_contents($tmp, $json) === false || !@rename($tmp, $file)) {
             @unlink($tmp);
-            throw new RuntimeException('Kunne ikke skrive ' . $name . ' – sjekk rettighetene til ' . data_dir());
+            throw new RuntimeException('Could not write ' . $name . ' – check the permissions on ' . data_dir());
         }
         @chmod($file, 0640);
     });
@@ -139,8 +139,7 @@ function settings(bool $reload = false): array {
 }
 function setting(string $k, $default = null) { return settings()[$k] ?? $default; }
 
-/** Forsidens widget-oppsett: rekkefølge, bredde (av 12), kompakt og skjult. null = standardoppsett. */
-const DASH_WIDTHS = [3, 4, 6, 8, 12];
+/** Forsidens widget-oppsett: rekkefølge, bredde (2–12 av 12 kolonner), høyde (px eller auto), kompakt og skjult. null = standardoppsett. */
 function dash_clean($in): ?array {
     if (!is_array($in) || !isset($in['items']) || !is_array($in['items'])) return null;
     $out = []; $seen = [];
@@ -149,8 +148,9 @@ function dash_clean($in): ?array {
         $id = str_cut(trim($it['id']), 160);
         if ($id === '' || isset($seen[$id]) || !preg_match('/^(fgt|grp|status|vuln)(:|$)/', $id)) continue;
         $seen[$id] = true;
-        $out[] = ['id' => $id, 'w' => in_array((int)($it['w'] ?? 0), DASH_WIDTHS, true) ? (int)$it['w'] : 6,
-                  'c' => !empty($it['c']), 'h' => !empty($it['h'])];
+        $w = (int)($it['w'] ?? 6);
+        $hgt = isset($it['hgt']) && $it['hgt'] !== null ? max(80, min(2000, (int)$it['hgt'])) : null;
+        $out[] = ['id' => $id, 'w' => $w >= 2 && $w <= 12 ? $w : 6, 'c' => !empty($it['c']), 'h' => !empty($it['h']), 'hgt' => $hgt];
     }
     return ['items' => $out];
 }
@@ -158,108 +158,127 @@ function save_settings(array $changes): void {
     update_json('settings.json', fn($s) => array_merge($s, $changes));
 }
 
-/** Alle tekster som kan endres i admin, gruppert. Nøkkel => standardtekst. */
+/** Alle tekster på forsiden som kan endres i admin, gruppert. Nøkkel => standardtekst (forsiden er kun på engelsk). */
 function label_groups(): array {
     return [
-        'Meny og topplinje' => [
-            'nav.links'        => 'Lenker',
+        'Menu and top bar' => [
+            'nav.links'        => 'Links',
             'nav.monitor'      => 'Monitor',
-            'nav.calc'         => 'Kalkulatorer',
-            'nav.tools'        => 'Verktøy',
-            'nav.diff'         => 'Diff',
-            'top.locked'       => 'Låst – lås opp for å endre lenker',
-            'top.unlocked'     => 'Ulåst – lås igjen',
-            'top.status'       => 'Live status på lenkene',
-            'top.theme'        => 'Bytt lys/mørk',
+            'nav.tools'        => 'Tools',
+            'top.locked'       => 'Locked – unlock to edit links',
+            'top.unlocked'     => 'Unlocked – lock again',
+            'top.status'       => 'Live status on the links',
+            'top.theme'        => 'Toggle light/dark',
             'top.admin'        => 'Admin',
         ],
-        'Lenker' => [
-            'links.search'     => 'Søk i lenker …',
-            'links.add'        => 'Ny lenke',
-            'links.empty'      => 'Ingen lenker ennå. Lås opp og trykk «Ny lenke».',
-            'links.nohits'     => 'Ingen lenker passer søket.',
-            'links.group'      => 'Internt',
-            'links.copy'       => 'Kopier adresse',
-            'links.edit'       => 'Rediger',
-            'links.delete'     => 'Slett',
-            'links.confirm'    => 'Slette «{title}»?',
-            'modal.add'        => 'Ny lenke',
-            'modal.edit'       => 'Rediger lenke',
-            'field.client'     => 'Kunde / site',
-            'field.title'      => 'Tittel',
-            'field.url'        => 'URL / mål',
-            'field.category'   => 'Kategori',
-            'btn.save'         => 'Lagre',
-            'btn.cancel'       => 'Avbryt',
+        'Links' => [
+            'links.search'     => 'Search links …',
+            'links.add'        => 'New link',
+            'links.empty'      => 'No links yet. Unlock and press “New link”.',
+            'links.nohits'     => 'No links match the search.',
+            'links.group'      => 'Internal',
+            'links.copy'       => 'Copy address',
+            'links.edit'       => 'Edit',
+            'links.delete'     => 'Delete',
+            'links.confirm'    => 'Delete “{title}”?',
+            'modal.add'        => 'New link',
+            'modal.edit'       => 'Edit link',
+            'field.client'     => 'Customer / site',
+            'field.title'      => 'Title',
+            'field.url'        => 'URL / target',
+            'field.category'   => 'Category',
+            'btn.save'         => 'Save',
+            'btn.cancel'       => 'Cancel',
         ],
-        'Forside: status og brannmurer' => [
-            'dash.edit'        => 'Tilpass',
-            'dash.done'        => 'Ferdig',
-            'dash.reset'       => 'Tilbakestill',
-            'dash.hidden'      => 'Skjulte widgets',
-            'dash.hint'        => 'Dra kortene for å flytte dem. Velg bredde, kompakt visning eller skjul.',
-            'status.title'     => 'Tjenester',
-            'kpi.up'           => 'Oppe',
-            'kpi.warn'         => 'Tjeneste nede',
-            'kpi.warn_sub'     => 'vert svarer ping',
-            'kpi.down'         => 'Helt nede',
-            'kpi.down_sub'     => 'klikk for filter',
-            'kpi.lat'          => 'Svartid',
+        'Front page: status and firewalls' => [
+            'dash.edit'        => 'Customize',
+            'dash.done'        => 'Done',
+            'dash.reset'       => 'Reset',
+            'dash.hidden'      => 'Hidden widgets',
+            'dash.hint'        => 'Drag the cards to move them. Choose width, compact view or hide.',
+            'status.title'     => 'Services',
+            'kpi.up'           => 'Up',
+            'kpi.warn'         => 'Service down',
+            'kpi.warn_sub'     => 'host answers ping',
+            'kpi.down'         => 'Fully down',
+            'kpi.down_sub'     => 'click to filter',
+            'kpi.lat'          => 'Response time',
             'kpi.filter'       => 'Filter',
             'fgt.cpu'          => 'CPU',
-            'fgt.mem'          => 'Minne',
-            'fgt.sessions'     => 'Sesjoner',
+            'fgt.mem'          => 'Memory',
+            'fgt.sessions'     => 'Sessions',
             'fgt.vpn'          => 'VPN',
-            'fgt.uptime'       => 'Oppetid',
-            'fgt.traffic'      => 'Trafikk',
-            'fgt.offline'      => 'Svarer ikke på SNMP',
-            'vuln.title'       => 'Sårbarheter',
-            'vuln.none'        => 'Ingen funn',
-            'vuln.running'     => 'Skanner …',
-            'vuln.never'       => 'Ikke skannet ennå',
-            'vuln.open'        => 'Åpne',
-            'cmd.placeholder'  => 'Søk i kunder, lenker, IP-er eller hopp til verktøy …',
+            'fgt.uptime'       => 'Uptime',
+            'fgt.traffic'      => 'Traffic',
+            'fgt.offline'      => 'Not responding to SNMP',
+            'vuln.title'       => 'Vulnerabilities',
+            'vuln.none'        => 'No findings',
+            'vuln.running'     => 'Scanning …',
+            'vuln.never'       => 'Not scanned yet',
+            'vuln.open'        => 'Open',
+            'cmd.placeholder'  => 'Search customers, links, IPs or jump to a tool …',
         ],
         'Monitor' => [
             'mon.status'       => 'Status',
-            'mon.latency'      => 'Svartid',
-            'mon.client'       => 'Kunde',
-            'mon.ip'           => 'IP',
-            'mon.name'         => 'Navn',
-            'mon.link'         => 'Lenke',
-            'mon.empty'        => 'Ingen lenker med IP-adresse.',
+            'mon.latency'      => 'Response time',
+            'mon.name'         => 'Service',
+            'mon.target'       => 'Target',
+            'mon.up24'         => 'Uptime 24 h',
+            'mon.up7'          => 'Uptime 7 d',
+            'mon.since'        => 'Since',
+            'mon.empty'        => 'No checks yet. Links are monitored automatically – add services from the network scan under Manage.',
         ],
-        'Kalkulatorer' => [
+        'Tools – menu and descriptions' => [
+            'tools.find'       => 'Find tool …',
+            'tools.g.net'      => 'Network',
+            'tools.g.calc'     => 'Calculators',
+            'tools.g.mail'     => 'E-mail and certificates',
+            'tools.g.other'    => 'Other',
+            'tools.diff'       => 'Config-diff',
+            'tools.d.scan'     => 'Open TCP ports on a host or network',
+            'tools.d.ping'     => 'Response time, packet loss and jitter',
+            'tools.d.dns'      => 'Look up A, MX, TXT, PTR …',
+            'tools.d.vlsm'     => 'Subnets, splitting and addresses',
+            'tools.d.agg'      => 'Which network an IP is in, and summarisation',
+            'tools.d.mask'     => 'Mask, wildcard, Cisco ACL and FortiGate',
+            'tools.d.mac'      => 'Format MAC addresses and find the vendor',
+            'tools.d.mail'     => 'MX, SPF, DMARC and DKIM for a domain',
+            'tools.d.ssl'      => 'Certificate, chain and expiry for one host',
+            'tools.d.sslall'   => 'Expiry for all HTTPS links',
+            'tools.d.pw'       => 'Passwords and WPA keys',
+            'tools.d.diff'     => 'Compare two configurations (FortiOS filter)',
+        ],
+        'Calculators' => [
             'calc.vlsm'        => 'VLSM',
-            'calc.agg'         => 'IP-oppslag og summering',
-            'calc.mask'        => 'Maske / wildcard / ACL',
-            'calc.mac'         => 'MAC',
-            'calc.pw'          => 'Passord / PSK',
+            'calc.agg'         => 'IP lookup and summarisation',
+            'calc.mask'        => 'Mask / wildcard / ACL',
+            'calc.mac'         => 'MAC addresses',
+            'calc.pw'          => 'Password / PSK',
         ],
-        'Verktøy' => [
-            'tools.scan'       => 'Portskanner',
+        'Tools' => [
+            'tools.scan'       => 'Port scanner',
             'tools.ping'       => 'Ping',
-            'tools.dns'        => 'DNS',
-            'tools.mail'       => 'E-postsjekk',
-            'tools.ssl'        => 'SSL',
-            'tools.sslall'     => 'SSL-oversikt',
-            'btn.scan'         => 'Skann',
+            'tools.dns'        => 'DNS lookup',
+            'tools.mail'       => 'E-mail check',
+            'tools.ssl'        => 'SSL check',
+            'tools.sslall'     => 'SSL overview',
+            'btn.scan'         => 'Scan',
             'btn.ping'         => 'Ping',
-            'btn.dns'          => 'Slå opp',
-            'btn.mail'         => 'Sjekk domene',
-            'btn.ssl'          => 'Sjekk sertifikat',
-            'btn.sslall'       => 'Sjekk alle HTTPS-lenker',
+            'btn.dns'          => 'Look up',
+            'btn.mail'         => 'Check domain',
+            'btn.ssl'          => 'Check certificate',
+            'btn.sslall'       => 'Check all HTTPS links',
         ],
         'Diff' => [
-            'diff.before'      => 'Før',
-            'diff.after'       => 'Etter',
-            'diff.ws'          => 'Ignorer mellomrom',
-            'diff.forti'       => 'Ignorer FortiOS-støy (header, uuid, ENC)',
-            'diff.fold'        => 'Skjul uendrede linjer',
-            'btn.compare'      => 'Sammenlign',
-            'btn.swap'         => 'Bytt',
-            'btn.patch'        => 'Kopier unified diff',
-            'btn.clear'        => 'Tøm',
+            'diff.before'      => 'Before',
+            'diff.after'       => 'After',
+            'diff.ws'          => 'Ignore whitespace',
+            'diff.forti'       => 'Ignore FortiOS noise (header, uuid, ENC)',
+            'diff.fold'        => 'Hide unchanged lines',
+            'btn.compare'      => 'Compare',
+            'btn.swap'         => 'Swap',
+            'btn.patch'        => 'Copy unified diff',
+            'btn.clear'        => 'Clear',
         ],
     ];
 }
@@ -297,11 +316,179 @@ function csrf_token(): string {
 }
 function csrf_field(): string { return '<input type="hidden" name="csrf" value="' . h(csrf_token()) . '">'; }
 function csrf_check(): void {
-    if (!hash_equals($_SESSION['csrf'] ?? '', (string)($_POST['csrf'] ?? ''))) { http_response_code(400); exit('Ugyldig skjema (CSRF). Last siden på nytt.'); }
+    if (!hash_equals($_SESSION['csrf'] ?? '', (string)($_POST['csrf'] ?? ''))) { http_response_code(400); exit('Invalid form (CSRF). Reload the page.'); }
 }
 function flash(?string $msg = null, string $type = 'ok') {
-    if ($msg !== null) { $_SESSION['flash'][] = [$type, $msg]; return null; }
+    if ($msg !== null) { $_SESSION['flash'][] = [$type, $msg]; $GLOBALS['LP_LAST_FLASH'] = [$type, $msg]; return null; }
     $f = $_SESSION['flash'] ?? []; unset($_SESSION['flash']); return $f;
+}
+
+// ---------------------------------------------------------------------
+//  Systemlogg: endringer i admin og meldinger fra jobbene (skann, agenter, FortiGate, sikkerhet …)
+//  Én JSON-linje per hendelse i <data>/log/ÅÅÅÅMMDD.jsonl. Skanneren skriver i sin egen mappe.
+// ---------------------------------------------------------------------
+const LOG_KEEP_DAYS = 30;
+const LOG_SOURCES = ['admin' => 'Admin', 'sikkerhet' => 'Security', 'skann' => 'Network scan', 'agent' => 'Agents',
+                     'fortigate' => 'FortiGate', 'monitor' => 'Monitoring', 'dns' => 'DNS', 'system' => 'System'];
+const LOG_LEVELS = ['info' => 'Info', 'ok' => 'OK', 'warn' => 'Warning', 'err' => 'Error'];
+
+/** Skriv en linje til systemloggen. Kaster aldri – logging skal ikke kunne stoppe noe. */
+function lplog(string $src, string $lvl, string $msg, array $ctx = [], ?string $dir = null): void {
+    try {
+        $dir ??= data_file('log');
+        if (!is_dir($dir)) @mkdir($dir, 0750, true);
+        $e = ['t' => time(), 'lvl' => isset(LOG_LEVELS[$lvl]) ? $lvl : 'info', 'src' => $src, 'msg' => str_cut(preg_replace('/[\x00-\x1f]+/', ' ', $msg) ?? '', 600)];
+        $ctx = array_filter($ctx, fn($v) => $v !== null && $v !== '' && $v !== []);
+        if ($ctx) $e['ctx'] = array_map(fn($v) => is_scalar($v) ? str_cut((string)$v, 300) : $v, $ctx);
+        if (PHP_SAPI !== 'cli' && isset($_SERVER['REMOTE_ADDR'])) $e['ip'] = (string)$_SERVER['REMOTE_ADDR'];
+        $f = $dir . '/' . date('Ymd') . '.jsonl';
+        $new = !is_file($f);
+        @file_put_contents($f, json_encode($e, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n", FILE_APPEND | LOCK_EX);
+        if ($new) {   // ny dag: rydd bort gamle filer
+            @chmod($f, 0640);
+            foreach (glob($dir . '/*.jsonl') ?: [] as $old) if (basename($old, '.jsonl') < date('Ymd', time() - LOG_KEEP_DAYS * 86400)) @unlink($old);
+        }
+    } catch (Throwable) { }
+}
+
+/** Som lplog, men høyst én gang per $key per $sec sekunder (f.eks. en agent som avvises hvert minutt) */
+function lplog_throttled(string $key, int $sec, string $src, string $lvl, string $msg, array $ctx = []): void {
+    try {
+        $f = data_file('log/throttle.json');
+        $t = is_file($f) ? (json_decode((string)file_get_contents($f), true) ?: []) : [];
+        if (($t[$key] ?? 0) > time() - $sec) return;
+        $t[$key] = time();
+        $t = array_filter($t, fn($ts) => $ts > time() - 86400);
+        if (!is_dir(dirname($f))) @mkdir(dirname($f), 0750, true);
+        @file_put_contents($f, json_encode($t), LOCK_EX);
+        lplog($src, $lvl, $msg, $ctx);
+    } catch (Throwable) { }
+}
+
+/** Mapper som leses av loggvisningen (portalens egen + skannerens) */
+function lplog_dirs(): array {
+    $d = [data_file('log')];
+    if (function_exists('scan_enabled') && scan_enabled()) $d[] = scan_dir() . '/log';
+    return $d;
+}
+
+/**
+ * Les loggen, nyeste først. $f: src, lvl (warn = advarsler og feil, err = bare feil), q (fritekst), since, until.
+ */
+function lplog_read(array $f = [], int $max = 500): array {
+    $since = (int)($f['since'] ?? time() - 86400);
+    $until = (int)($f['until'] ?? PHP_INT_MAX);
+    $out = [];
+    $days = [];
+    for ($t = time(); $t >= $since - 86400; $t -= 86400) $days[] = date('Ymd', $t);
+    foreach ($days as $day) {
+        foreach (lplog_dirs() as $dir) {
+            $file = "$dir/$day.jsonl";
+            if (!is_readable($file)) continue;
+            foreach (array_reverse(file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: []) as $l) {
+                $e = json_decode($l, true);
+                if (!is_array($e) || ($e['t'] ?? 0) < $since || $e['t'] > $until) continue;
+                if (!empty($f['src']) && $e['src'] !== $f['src']) continue;
+                if (($f['lvl'] ?? '') === 'warn' && !in_array($e['lvl'], ['warn', 'err'], true)) continue;
+                if (($f['lvl'] ?? '') === 'err' && $e['lvl'] !== 'err') continue;
+                if (!empty($f['q']) && !str_contains(mb_strtolower($e['msg'] . ' ' . json_encode($e['ctx'] ?? [], JSON_UNESCAPED_UNICODE)), mb_strtolower((string)$f['q']))) continue;
+                $out[] = $e;
+            }
+        }
+        if (count($out) >= $max * 2) break;
+    }
+    usort($out, fn($a, $b) => $b['t'] <=> $a['t']);
+    return array_slice($out, 0, $max);
+}
+
+/** Hva en handling i admin/sikkerhet heter i loggen */
+const LOG_ACTIONS = [
+    'labels_save' => 'Texts saved', 'labels_reset' => 'Texts reset', 'settings_save' => 'Settings saved', 'password_change' => 'Admin password changed',
+    'export' => 'Links exported', 'import' => 'Links imported', 'restore' => 'Restored from backup', 'oui_update' => 'MAC vendor list updated',
+    'dns_zone_add' => 'DNS zone added', 'dns_zone_delete' => 'DNS zone deleted', 'dns_rec_add' => 'DNS record added', 'dns_rec_delete' => 'DNS record deleted', 'dns_test' => 'DNS lookup tested',
+    'fgt_save' => 'FortiGate saved', 'fgt_delete' => 'FortiGate deleted', 'fgt_test' => 'FortiGate tested', 'sl_test' => 'Starlink tested', 'fgt_settings' => 'FortiGate settings saved',
+    'scan_target_add' => 'Scan target added', 'scan_target_toggle' => 'Scan target toggled', 'scan_target_delete' => 'Scan target removed', 'scan_schedule' => 'Scan schedule saved',
+    'scan_now' => 'Scan started manually', 'scan_stop' => 'Scan stopped', 'device_name' => 'Device name set',
+    'accept' => 'Finding accepted', 'unaccept' => 'Acceptance removed', 'f_bulk' => 'Findings accepted/reopened', 'f_note' => 'Note/owner on finding',
+    'asset_save' => 'Device saved', 'asset_delete' => 'Device removed',
+    'agent_rename' => 'Agent renamed', 'agent_delete' => 'Agent deleted', 'agent_check' => '“Check now” on agent', 'agent_allow' => 'Allowed networks for agents changed', 'agent_rotate' => 'New enrolment key for agents',
+    'sla_save' => 'Deadlines saved', 'notify_save' => 'Notifications saved', 'notify_test' => 'Test notification sent', 'feeds_save' => 'KEV/EPSS options saved', 'feeds_now' => 'KEV/EPSS fetched manually',
+    'sync_now' => 'Security synced manually', 'customer_add' => 'Customer added', 'customer_delete' => 'Customer removed', 'site_add' => 'Site added', 'site_save' => 'Site saved', 'site_delete' => 'Site removed',
+    'news_seen' => "What's new read",
+    'mon_add' => 'Check added', 'mon_save' => 'Check changed', 'mon_toggle' => 'Check toggled', 'mon_delete' => 'Check deleted',
+    'mon_pick' => 'Services from the network scan added to monitoring', 'mon_settings' => 'Monitoring settings saved', 'mon_run' => 'Monitoring run manually',
+];
+/** Logg en handling fra et skjema. Bare trygge felt tas med – aldri passord, nøkler eller notater i sin helhet. */
+function lplog_action(string $src, string $a, ?Throwable $err = null): void {
+    if (in_array($a, ['news_seen', 'login', 'logout'], true)) return;
+    $ctx = [];
+    foreach (['name' => 'name', 'cidr' => 'net', 'ip' => 'ip', 'id' => 'id', 'z' => 'zone', 'host' => 'host', 'mode' => 'mode', 'op' => 'op', 'reason' => 'reason', 'until' => 'days'] as $k => $lbl)
+        if (isset($_POST[$k]) && is_scalar($_POST[$k]) && $_POST[$k] !== '') $ctx[$lbl] = str_cut((string)$_POST[$k], 80);
+    if (isset($_POST['fids']) && is_array($_POST['fids'])) $ctx['count'] = count($_POST['fids']);
+    $last = $GLOBALS['LP_LAST_FLASH'] ?? null;
+    if ($err) lplog($src, 'warn', (LOG_ACTIONS[$a] ?? $a) . ' failed: ' . $err->getMessage(), $ctx);
+    else lplog($src, 'ok', (LOG_ACTIONS[$a] ?? $a) . ($last && $last[0] === 'ok' && strlen($last[1]) < 200 ? ' – ' . $last[1] : ''), $ctx);
+}
+
+/** Filter for loggvisningen fra GET */
+function log_filter_from(array $g): array {
+    $f = [];
+    if (isset(LOG_SOURCES[$g['src'] ?? ''])) $f['src'] = $g['src'];
+    if (in_array($g['lvl'] ?? '', ['warn', 'err'], true)) $f['lvl'] = $g['lvl'];
+    if (trim((string)($g['q'] ?? '')) !== '') $f['q'] = str_cut(trim((string)$g['q']), 100);
+    return $f;
+}
+/** Én logglinje klar til visning (også til JavaScript) */
+function log_row_json(array $r): array {
+    $ctx = [];
+    foreach ((array)($r['ctx'] ?? []) as $k => $v) $ctx[] = $k . '=' . (is_scalar($v) ? $v : json_encode($v, JSON_UNESCAPED_UNICODE));
+    if (!empty($r['ip']) && ($r['src'] ?? '') === 'admin') $ctx[] = 'from ' . $r['ip'];
+    return ['t' => (int)$r['t'], 'time' => date('d.m H:i:s', (int)$r['t']), 'lvl' => (string)$r['lvl'], 'lvl_no' => LOG_LEVELS[$r['lvl']] ?? $r['lvl'],
+            'src_no' => LOG_SOURCES[$r['src']] ?? (string)$r['src'], 'msg' => (string)$r['msg'], 'ctx' => implode(' · ', $ctx)];
+}
+
+// ---------------------------------------------------------------------
+//  Hjelp og «Hva er nytt»
+// ---------------------------------------------------------------------
+/** Liten ?-knapp med forklaring (vises ved klikk/hover – ingen inline-skript) */
+function help(string $text): string {
+    return '<button type="button" class="help-q" aria-label="Help" data-help="' . h($text) . '">?</button>';
+}
+function news_text(): string { return (string)@file_get_contents(__DIR__ . '/CHANGELOG.md'); }
+/** Nyeste versjon = første «## x.y.z» i CHANGELOG.md */
+function news_latest(): string {
+    static $v = null;
+    return $v ??= preg_match('/^##\s+([0-9][\w.\-]*)/m', news_text(), $m) ? $m[1] : '';
+}
+function news_unseen(): bool { return news_latest() !== '' && (string)setting('news_seen', '') !== news_latest(); }
+
+/** Svært enkel Markdown → HTML for CHANGELOG (overskrifter, punktlister, fet, kode, lenker). Alt escapes først. */
+function md_lite(string $md): string {
+    $inline = function (string $t): string {
+        $t = h($t);
+        $t = preg_replace('/`([^`]+)`/', '<code>$1</code>', $t) ?? $t;
+        $t = preg_replace('/\*\*([^*]+)\*\*/', '<strong>$1</strong>', $t) ?? $t;
+        return preg_replace('/\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/', '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>', $t) ?? $t;
+    };
+    $out = ''; $inList = 0; $para = [];
+    $flush = function () use (&$out, &$para, $inline) { if ($para) { $out .= '<p>' . $inline(implode(' ', $para)) . '</p>'; $para = []; } };
+    $close = function (int $to = 0) use (&$out, &$inList) { while ($inList > $to) { $out .= '</li></ul>'; $inList--; } };
+    foreach (explode("\n", str_replace("\r", '', $md)) as $line) {
+        if (preg_match('/^(#{1,4})\s+(.*)$/', $line, $m)) { $flush(); $close(); $lv = min(4, strlen($m[1]) + 1); $out .= "<h$lv>" . $inline($m[2]) . "</h$lv>"; continue; }
+        if (preg_match('/^(\s*)[-*]\s+(.*)$/', $line, $m)) {
+            $flush();
+            $depth = intdiv(strlen($m[1]), 2) + 1;
+            if ($depth > $inList) { while ($inList < $depth) { $out .= '<ul><li>'; $inList++; } }
+            else { $close($depth); $out .= '</li><li>'; }
+            $out .= $inline($m[2]);
+            continue;
+        }
+        if (trim($line) === '') { $flush(); $close(); continue; }
+        if ($inList) { $out .= ' ' . $inline(trim($line)); continue; }
+        $para[] = trim($line);
+    }
+    $flush(); $close();
+    return $out;
 }
 
 function client_ip(): string { return (string)($_SERVER['REMOTE_ADDR'] ?? '0'); }
@@ -371,7 +558,7 @@ function page_head(string $title, string $nav = '', string $right = ''): void {
     $site = site_title();
     $sub = (string)setting('subtitle', ''); ?>
 <!DOCTYPE html>
-<html lang="no">
+<html lang="<?= h($GLOBALS['LP_LANG'] ?? 'no') ?>">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">

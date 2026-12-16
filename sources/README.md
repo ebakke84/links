@@ -1,0 +1,65 @@
+# Kilder til Sikkerhet
+
+Alt som finner sårbarheter eller enheter, kobles inn som en **kilde**. Hver kilde er én PHP-fil i
+denne mappen som kaller `sec_register_source()`. Resten – felles funndatabase med livsløp
+(åpen → godkjent/løst → gjenåpnet), frister, CISA KEV/EPSS-prioritering, risikoscore, enheter,
+kunder/lokasjoner, varsler, trend og rapport – kommer gratis fra `sec_core.php`.
+
+I dag finnes:
+
+| Fil | id | Hva |
+|---|---|---|
+| `net.php` | `net` | Nettverksskann (nmap + Nuclei) |
+| `agents.php` | `agent` | Agenter på Linux og Windows |
+
+## En kilde
+
+```php
+<?php
+declare(strict_types=1);
+
+sec_register_source([
+    'id'      => 'unifi',                       // kort og fast – inngår i id-en til funnene
+    'label'   => 'UniFi',
+    'enabled' => fn() => (bool)setting('unifi', []),              // er kilden satt opp?
+    'version' => fn() => (int)@filemtime(data_file('unifi-cache.json')),   // endres når det er nye data
+    'status'  => fn() => ['text' => '3 kontrollere · 212 enheter', 'level' => 'ok', 'link' => 'admin.php?p=unifi'],
+    'collect' => function (?string $only) {
+        return [
+            'ran'    => time(),
+            // Enheter: slås sammen med det skann og agenter ser (samme MAC, IP eller agent = samme maskin)
+            'assets' => [
+                ['ref' => 'mac:f4:92:bf:aa:bb:cc', 'name' => 'AP Lager', 'ips' => ['10.1.4.20'],
+                 'macs' => ['f4:92:bf:aa:bb:cc'], 'os' => 'UniFi U6-Pro 6.6.77', 'data' => ['site' => 'Lager']],
+            ],
+            // Funn: key må være stabil mellom kjøringer, ref peker på en enhet over
+            'findings' => [
+                ['key' => 'fw:f4:92:bf:aa:bb:cc', 'ref' => 'mac:f4:92:bf:aa:bb:cc',
+                 'title' => 'Utdatert fastvare på AP', 'severity' => 'medium', 'cves' => [],
+                 'detail' => 'Kjører 6.6.77, siste er 6.7.10', 'fix' => 'Oppgrader fra UniFi Network', 'kind' => 'firmware'],
+            ],
+            // Hvilke enheter kilden faktisk så på nå: bare deres funn markeres som løst når de forsvinner
+            'covers' => fn(string $ref) => true,
+        ];
+    },
+]);
+```
+
+Feltene i et funn: `key`, `ref`, `title`, `severity` (`critical|high|medium|low`) og valgfritt `cves`,
+`detail`, `fix`, `kind`, `where`, `refs` (lenker).
+
+Enheter matches i denne rekkefølgen: samme kilde og `ref` → samme agent → samme MAC → samme IP
+(en med agent foretrekkes) → samme vertsnavn (bare for agenter). En enhet som bare er sett i skann,
+slås automatisk sammen med agenten når agenten rapporterer samme IP.
+
+## Når synkes det?
+
+* Når Sikkerhet eller forsiden åpnes og `version` har endret seg (billig ellers).
+* Hver time fra `linkportal-sec.timer` (`bin/sec-maint.php`), som også henter KEV/EPSS og sender varsler.
+* En kilde kan synke én referanse med en gang: `sec_sync('agent', $agentId)` (gjøres etter hver agentrapport).
+
+## Husk
+
+* Legg filen i `APP_FILES` i `install.sh`, ellers kommer den ikke med i installasjonen.
+* Hemmeligheter (API-nøkler, passord) lagres i datamappen med `0600`, aldri i nettleseren.
+* `collect` kjører som webserver-brukeren eller som `linkportal` (timer) – ikke som root.

@@ -32,6 +32,226 @@ function toast(msg, type = 'ok', ms = 2600) {
   setTimeout(() => { el.classList.add('toast-out'); setTimeout(() => el.remove(), 220); }, ms);
 }
 
+// ---------------------------------------------------------------
+//  Admin: live status for nettverksskanning og «Sjekk nå» på agenter
+// ---------------------------------------------------------------
+// Hjelp: ?-knapper med forklaring (data-help), og systemloggen live
+(function helpAndLog() {
+  let pop = null, owner = null;
+  const close = () => { if (pop) { pop.remove(); pop = null; owner = null; } };
+  const open = (btn) => {
+    close();
+    pop = document.createElement('div');
+    pop.className = 'help-pop';
+    pop.setAttribute('role', 'tooltip');
+    pop.textContent = btn.dataset.help;
+    document.body.appendChild(pop);
+    const r = btn.getBoundingClientRect();
+    const w = pop.offsetWidth;
+    let left = r.left + r.width / 2 - w / 2 + window.scrollX;
+    left = Math.max(8 + window.scrollX, Math.min(left, window.scrollX + document.documentElement.clientWidth - w - 8));
+    pop.style.left = left + 'px';
+    const below = r.bottom + 8 + pop.offsetHeight < window.innerHeight;
+    pop.style.top = (below ? r.bottom + 8 : r.top - pop.offsetHeight - 8) + window.scrollY + 'px';
+    owner = btn;
+  };
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('.help-q');
+    if (b) { e.preventDefault(); e.stopPropagation(); owner === b ? close() : open(b); return; }
+    if (!e.target.closest('.help-pop')) close();
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+  window.addEventListener('scroll', close, { passive: true });
+
+  const tbl = document.querySelector('[data-live-log]');
+  if (!tbl) return;
+  const live = document.getElementById('log-live');
+  const body = tbl.tBodies[0];
+  let since = +tbl.dataset.since;
+  const td = (cls, txt) => { const c = document.createElement('td'); if (cls) c.className = cls; c.textContent = txt; return c; };
+  const tick = async () => {
+    if (!live || !live.checked || document.hidden) return;
+    try {
+      const r = await fetch('admin.php?json=log&since=' + since + '&' + tbl.dataset.q, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+      if (!r.ok) return;
+      const j = await r.json();
+      const rows = (j.rows || []).filter((x) => x.t > since);
+      if (rows.length) body.querySelector('.log-empty')?.remove();
+      rows.reverse().forEach((x) => {
+        const tr = document.createElement('tr');
+        tr.className = 'lv-' + x.lvl + ' log-new';
+        const lv = document.createElement('td');
+        const sp = document.createElement('span'); sp.className = 'lvl lvl-' + x.lvl; sp.textContent = x.lvl_no; lv.appendChild(sp);
+        const m = td('small', x.msg);
+        if (x.ctx) { const d = document.createElement('div'); d.className = 'muted mono log-ctx'; d.textContent = x.ctx; m.appendChild(d); }
+        tr.append(td('mono small nowrap', x.time), lv, td('small nowrap', x.src_no), m);
+        body.insertBefore(tr, body.firstChild);
+      });
+      since = Math.max(since, ...rows.map((x) => x.t), since);
+    } catch (_) { /* prøver igjen */ }
+  };
+  setInterval(tick, 4000);
+})();
+
+// Tabeller med class="tt": klikk på en kolonne for å sortere, og data-filter gir et søkefelt over tabellen.
+// En celle kan ha data-v med verdien det skal sorteres på (tidspunkt, IP som tall, alvorlighet …).
+(function tableTools() {
+  const ipNum = (s) => { const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?!\d)/.exec(s); return m ? ((+m[1] * 256 + +m[2]) * 256 + +m[3]) * 256 + +m[4] : null; };
+  const numOf = (s) => (/^-?\d[\d\s]*([.,]\d+)?$/.test(s) ? parseFloat(s.replace(/\s/g, '').replace(',', '.')) : null);
+  const val = (td) => (td ? (td.dataset.v ?? td.textContent.replace(/\s+/g, ' ').trim()) : '');
+  const cmp = (a, b) => {
+    const ia = ipNum(a), ib = ipNum(b);
+    if (ia !== null && ib !== null) return ia - ib;
+    const na = numOf(a), nb = numOf(b);
+    if (na !== null && nb !== null) return na - nb;
+    if (a === '' && b !== '') return 1;
+    if (b === '' && a !== '') return -1;
+    return a.localeCompare(b, 'nb', { numeric: true, sensitivity: 'base' });
+  };
+  document.querySelectorAll('table.tt').forEach((t) => {
+    const body = t.tBodies[0];
+    if (!body || !t.tHead) return;
+    const ths = [...t.tHead.rows[0].cells];
+    ths.forEach((th, i) => {
+      if (th.classList.contains('nosort') || !th.textContent.trim()) return;
+      th.classList.add('sort-th');
+      th.tabIndex = 0;
+      th.title = th.title || 'Click to sort';
+      const go = () => {
+        const dir = th.dataset.dir === 'asc' ? 'desc' : 'asc';
+        ths.forEach((x) => { delete x.dataset.dir; x.removeAttribute('aria-sort'); });
+        th.dataset.dir = dir;
+        th.setAttribute('aria-sort', dir === 'asc' ? 'ascending' : 'descending');
+        const rows = [...body.rows];
+        rows.sort((r1, r2) => (dir === 'asc' ? 1 : -1) * cmp(val(r1.cells[i]), val(r2.cells[i])));
+        rows.forEach((r) => body.appendChild(r));
+      };
+      th.addEventListener('click', (e) => { if (!e.target.closest('.help-q, input, a, button')) go(); });
+      th.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+    });
+    if (t.dataset.filter === undefined || body.rows.length < 6) return;
+    const bar = document.createElement('div');
+    bar.className = 'tt-bar';
+    const inp = document.createElement('input');
+    inp.type = 'search'; inp.placeholder = t.dataset.filter || 'Filter …'; inp.autocomplete = 'off';
+    const cnt = document.createElement('span');
+    cnt.className = 'muted small';
+    bar.append(inp, cnt);
+    t.parentNode.insertBefore(bar, t);
+    const upd = () => {
+      const q = inp.value.trim().toLowerCase();
+      let n = 0;
+      [...body.rows].forEach((r) => {
+        const hay = (r.textContent + ' ' + [...r.querySelectorAll('input')].map((x) => x.value).join(' ')).toLowerCase();
+        r.hidden = !!q && !q.split(/\s+/).every((w) => hay.includes(w));
+        if (!r.hidden) n++;
+      });
+      cnt.textContent = q ? `${n} of ${body.rows.length}` : `${body.rows.length} rows`;
+    };
+    inp.addEventListener('input', upd);
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') e.preventDefault(); });   // ikke send skjemaet tabellen ligger i
+    upd();
+  });
+})();
+
+// Sikkerhet: velg flere funn, skriv ut rapport
+(function secPage() {
+  const bulk = document.getElementById('bulk');
+  if (bulk) {
+    const bar = bulk.querySelector('.bulk-bar');
+    const n = bulk.querySelector('.bulk-n');
+    const all = bulk.querySelector('.bulk-all');
+    const cbs = () => [...bulk.querySelectorAll('.bulk-cb')];
+    const upd = () => {
+      const k = cbs().filter((c) => c.checked).length;
+      if (n) n.textContent = k;
+      if (bar) bar.hidden = k === 0;
+      if (all) { all.checked = k > 0 && k === cbs().length; all.indeterminate = k > 0 && k < cbs().length; }
+    };
+    bulk.addEventListener('change', (e) => {
+      if (e.target === all) cbs().forEach((c) => { if (!c.closest('tr').hidden) c.checked = all.checked; });
+      upd();
+    });
+    upd();
+  }
+  // Kopier-knapp på kodeblokker (installasjonskommandoer o.l.)
+  document.querySelectorAll('pre.code').forEach((pre) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'btn small copy-btn'; b.textContent = 'Copy';
+    b.addEventListener('click', async () => {
+      const txt = [...pre.childNodes].filter((n) => n !== b).map((n) => n.textContent).join('');
+      try { await navigator.clipboard.writeText(txt.trim()); b.textContent = 'Copied ✓'; }
+      catch (_) { const r = document.createRange(); r.selectNodeContents(pre); getSelection().removeAllRanges(); getSelection().addRange(r); b.textContent = 'Selected – Ctrl+C'; }
+      setTimeout(() => { b.textContent = 'Copy'; }, 1800);
+    });
+    pre.appendChild(b);
+  });
+  document.querySelectorAll('[data-print]').forEach((b) => b.addEventListener('click', () => window.print()));
+})();
+
+(function adminLive() {
+  const scan = document.querySelector('[data-live="scan"]');
+  const agent = document.querySelector('[data-live="agent"]');
+  const get = async (q) => {
+    const page = /security\.php$/.test(location.pathname) ? 'security.php' : 'admin.php';
+    const r = await fetch(page + '?' + q, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  };
+  if (scan) {
+    const bar = document.getElementById('scan-bar');
+    const prog = scan.querySelector('.scan-prog');
+    const setBar = (p) => { if (bar) bar.style.width = Math.max(2, Math.min(100, p)) + '%'; };
+    setBar(+(bar?.dataset.pct || 0));
+    let active = scan.dataset.active === '1', seenRun = false, timer = null;
+    const tick = async () => {
+      let s;
+      try { s = await get('json=scan'); } catch (e) { return; }
+      const running = s.state === 'running';
+      seenRun = seenRun || running;
+      if (running || s.pending) {
+        scan.classList.add('running');
+        document.getElementById('scan-dot').className = 'dot wn pulse';
+        document.getElementById('scan-phase').textContent = s.pending ? 'Waiting for the scan to start …' : (s.phase || 'Scanning');
+        const el = Math.max(0, s.now - s.started);
+        const dur = (x) => (x >= 3600 ? `${Math.floor(x / 3600)} h ${Math.floor((x % 3600) / 60)} min` : `${Math.floor(x / 60)} min ${x % 60} s`);
+        // Grovt anslag på gjenstående tid når vi har litt fremdrift å regne på
+        const eta = s.pct >= 8 && s.pct < 100 ? Math.round((el * (100 - s.pct)) / s.pct) : null;
+        const stale = s.updated && s.now - s.updated > 120 ? ' · no progress for ' + dur(s.now - s.updated) : '';
+        document.getElementById('scan-sub').textContent = s.pending ? 'Starting within a few seconds'
+          : `Started ${s.started_txt} · ${dur(el)}` + (s.targets > 1 ? ` · target ${s.target} of ${s.targets}` : '') + ` · ${s.pct} %`
+            + (eta != null ? ` · approx. ${dur(eta)} left` : '') + (s.detail ? ` · ${s.detail}` : '') + stale;
+        document.getElementById('scan-btn').hidden = true;
+        const stop = document.getElementById('scan-stop'); if (stop) stop.hidden = s.pending;
+        if (prog) prog.hidden = s.pending;
+        setBar(s.pct);
+      } else if (active || seenRun) {
+        // Ferdig: last siden på nytt for å vise resultatene
+        setBar(100);
+        clearInterval(timer);
+        setTimeout(() => location.reload(), 600);
+      }
+    };
+    if (active) { tick(); timer = setInterval(tick, 2000); }
+  }
+  if (agent) {
+    const id = agent.dataset.id, since = +agent.dataset.since;
+    const msg = document.getElementById('agent-live');
+    let timer = null;
+    const tick = async () => {
+      let s;
+      try { s = await get('json=agent&id=' + encodeURIComponent(id)); } catch (e) { return; }
+      if (s.received > since && !s.processing) { clearInterval(timer); msg.textContent = 'New report received – loading …'; setTimeout(() => location.reload(), 400); return; }
+      if (s.received > since) msg.textContent = 'Report received – computing findings …';
+      else {
+        const w = Math.max(0, s.now - s.check_req);
+        msg.textContent = `Waiting for the agent … ${Math.floor(w / 60) ? Math.floor(w / 60) + ' min ' : ''}${w % 60} s (asks every 1–2 min)`;
+      }
+    };
+    if (agent.dataset.pending === '1') { tick(); timer = setInterval(tick, 3000); }
+  }
+})();
+
 const cfgEl = document.getElementById('cfg');
 if (cfgEl) portal(JSON.parse(cfgEl.textContent));
 
@@ -105,7 +325,7 @@ function portal(CFG) {
     btn.innerHTML = icon(ok ? 'check' : 'x') + (btn.dataset.label ? ' ' + esc(btn.dataset.label) : '');
     btn.classList.add(ok ? 'ok-t' : 'err-t');
     setTimeout(() => { btn.innerHTML = orig; btn.classList.remove('ok-t', 'err-t'); }, 1400);
-    if (msg) toast(ok ? msg : 'Kunne ikke kopiere', ok ? 'ok' : 'err', 2000);
+    if (msg) toast(ok ? msg : 'Could not copy', ok ? 'ok' : 'err', 2000);
   }
   const busy = (form, on) => form?.querySelectorAll('button:not(#scan-stop)').forEach((b) => { b.disabled = on; });
   const errBox = (msg) => `<div class="flash err">${esc(msg)}</div>`;
@@ -139,7 +359,7 @@ function portal(CFG) {
   $('lock').addEventListener('click', () => {
     const next = !body.classList.contains('locked');
     setLocked(next);
-    toast(next ? 'Låst igjen' : 'Ulåst – redigeringsknapper synlige', next ? 'ok' : 'warn', 2000);
+    toast(next ? 'Locked again' : 'Unlocked – edit buttons visible', next ? 'ok' : 'warn', 2000);
   });
 
   let liveStatus = CFG.liveDefault !== false;
@@ -151,16 +371,20 @@ function portal(CFG) {
     $('live').classList.toggle('on', liveStatus);
     if (!liveStatus) statusFilter = 'all';
     stopMonitor(); render();
-    toast(liveStatus ? 'Live status på' : 'Live status av', 'ok', 1800);
+    toast(liveStatus ? 'Live status on' : 'Live status off', 'ok', 1800);
   });
 
   // -------------------------------------------------------------
   //  Navigasjon (#visning/undervalg i adressen, så F5 beholder plassen)
   // -------------------------------------------------------------
   let view = 'links';
-  const subState = { calc: 'vlsm', tools: 'scan' };
+  const subState = { tools: 'scan' };
+  const CALC_SUBS = ['vlsm', 'agg', 'mask', 'mac', 'pw'];
 
   function setView(v, sub) {
+    // Kalkulatorer og Diff ligger nå under Verktøy – gamle lenker (#calc/vlsm, #diff) virker fortsatt
+    if (v === 'calc') v = 'tools';
+    if (v === 'diff') { v = 'tools'; sub = 'diff'; }
     if (!$('v-' + v)) v = 'links';
     view = v;
     document.querySelectorAll('#nav [data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
@@ -177,8 +401,23 @@ function portal(CFG) {
     nav.querySelectorAll('[data-sub]').forEach((b) => b.classList.toggle('on', b.dataset.sub === sub));
     document.querySelectorAll(`[data-pane^="${group}-"]`).forEach((p) => { p.hidden = p.dataset.pane !== `${group}-${sub}`; });
     if (updateHash) history.replaceState(null, '', `#${group}/${sub}`);
-    if (group === 'calc') runCalc(sub);
+    if (CALC_SUBS.includes(sub)) runCalc(sub);
+    const pane = document.querySelector(`[data-pane="${group}-${sub}"]`);
+    if (updateHash && pane && window.innerWidth < 900) pane.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
+  // Finn verktøy: filtrer menyen mens du skriver, Enter åpner det første treffet
+  $('tool-find')?.addEventListener('input', (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    document.querySelectorAll('.tool-nav [data-sub]').forEach((b) => { b.hidden = !!q && !b.textContent.toLowerCase().includes(q); });
+    document.querySelectorAll('.tool-nav .tn-group').forEach((g) => { g.hidden = ![...g.querySelectorAll('[data-sub]')].some((b) => !b.hidden); });
+  });
+  $('tool-find')?.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    const b = document.querySelector('.tool-nav [data-sub]:not([hidden])');
+    if (!b) return;
+    setSub('tools', b.dataset.sub);
+    e.target.value = ''; e.target.dispatchEvent(new Event('input'));   // vis hele menyen igjen
+  });
   document.querySelectorAll('#nav [data-view]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
   document.querySelectorAll('[data-subnav]').forEach((nav) => nav.addEventListener('click', (e) => {
     const b = e.target.closest('[data-sub]');
@@ -215,12 +454,12 @@ function portal(CFG) {
       rev = d.rev || '';
       loaded = true;
     } catch (e) {
-      setGroups(`<div class="w-msg">${errBox('Kunne ikke laste lenker: ' + e.message)}</div>`);
+      setGroups(`<div class="w-msg">${errBox('Could not load links: ' + e.message)}</div>`);
       return;
     }
     render();
   }
-  async function saveLinks(next, okMsg = 'Lagret') {
+  async function saveLinks(next, okMsg = 'Saved') {
     try {
       const d = await api({ a: 'links' }, { method: 'POST', body: JSON.stringify({ links: next, rev }) });
       if (d.conflict) { toast(d.error, 'warn', 6000); await loadLinks(); return false; }
@@ -231,7 +470,7 @@ function portal(CFG) {
       if (okMsg) toast(okMsg, 'ok', 2200);
       return true;
     } catch (e) {
-      toast('Kunne ikke lagre: ' + e.message, 'err', 5000);
+      toast('Could not save: ' + e.message, 'err', 5000);
       return false;
     }
   }
@@ -298,7 +537,9 @@ function portal(CFG) {
         const el = byId.get(it.id);
         if (!el) return;
         grid.appendChild(el);   // rekkefølge
-        WIDTHS.forEach((w) => el.classList.toggle('span-' + w, it.w === w));
+        el.dataset.span = String(it.w);
+        el.style.height = it.hgt ? it.hgt + 'px' : '';
+        el.classList.toggle('w-fixh', !!it.hgt);
         el.classList.toggle('w-compact', !!it.c);
         el.classList.toggle('w-off', !!it.h);
         if (editing) decorate(el, it);
@@ -323,7 +564,7 @@ function portal(CFG) {
       list.forEach((el, i) => { el.style.gridRowEnd = 'span ' + Math.max(1, Math.ceil((hs[i] + GAP) / ROW)); });
       const rows = new Map();
       list.forEach((el, i) => {
-        if (!el.matches('.fw-card, .w-status, .w-vuln')) return;
+        if (!el.matches('.fw-card, .w-status, .w-vuln') || el.classList.contains('w-fixh')) return;
         const k = el.offsetTop;
         if (!rows.has(k)) rows.set(k, []);
         rows.get(k).push(i);
@@ -348,13 +589,20 @@ function portal(CFG) {
       el.draggable = true;
       let c = el.querySelector(':scope > .w-ctl');
       if (!c) { c = document.createElement('div'); c.className = 'w-ctl'; el.prepend(c); }
-      c.innerHTML = `<span class="w-grip" title="Dra for å flytte">${icon('grip')}</span>
+      c.innerHTML = `<span class="w-grip" title="Drag to move">${icon('grip')}</span>
         <span class="w-name">${esc(nameOf(it.id))}</span>
         <button type="button" data-dmove="-1" title="Flytt bakover">${icon('left')}</button>
         <button type="button" data-dmove="1" title="Flytt fremover">${icon('right')}</button>
-        <span class="w-sizes">${WIDTHS.map((w) => `<button type="button" data-dw="${w}" class="${it.w === w ? 'on' : ''}" title="Bredde ${WLABEL[w]}">${WLABEL[w]}</button>`).join('')}</span>
-        ${COMPACTABLE(it.id) ? `<button type="button" data-dc title="${it.c ? 'Utvidet visning' : 'Kompakt visning'}">${icon(it.c ? 'expand' : 'shrink')}</button>` : ''}
-        <button type="button" data-dh title="Skjul">${icon('eyeoff')}</button>`;
+        <span class="w-sizes">${WIDTHS.map((w) => `<button type="button" data-dw="${w}" class="${it.w === w ? 'on' : ''}" title="Width ${WLABEL[w]}">${WLABEL[w]}</button>`).join('')}</span>
+        ${COMPACTABLE(it.id) ? `<button type="button" data-dc title="${it.c ? 'Expanded view' : 'Compact view'}">${icon(it.c ? 'expand' : 'shrink')}</button>` : ''}
+        ${it.hgt ? `<button type="button" data-dah title="Automatic height (${it.hgt} px now)">↕ auto</button>` : ''}
+        <button type="button" data-dh title="Hide">${icon('eyeoff')}</button>`;
+      if (!el.querySelector(':scope > .w-rs')) {
+        const h = document.createElement('span');
+        h.className = 'w-rs';
+        h.title = 'Drag to change width and height · double-click for automatic height';
+        el.appendChild(h);
+      }
     }
     function renderHidden() {
       const off = items().filter((it) => it.h && grid.querySelector(`[data-w="${CSS.escape(it.id)}"]`));
@@ -364,15 +612,15 @@ function portal(CFG) {
     }
     function save() {
       clearTimeout(saveTimer);
-      $('dash-saved').textContent = 'lagrer …';
+      $('dash-saved').textContent = 'saving …';
       saveTimer = setTimeout(async () => {
         try {
           const r = await api({ a: 'layout' }, { method: 'POST', body: JSON.stringify({ layout: state ? { items: state } : null }) });
           if (r.error) throw new Error(r.error);
-          $('dash-saved').textContent = 'lagret ✓';
+          $('dash-saved').textContent = 'saved ✓';
         } catch (e) {
           $('dash-saved').textContent = '';
-          toast('Kunne ikke lagre oppsettet: ' + e.message, 'err', 4000);
+          toast('Could not save the layout: ' + e.message, 'err', 4000);
         }
       }, 350);
     }
@@ -388,7 +636,7 @@ function portal(CFG) {
       $('dash-bar').hidden = !on;
       $('dash-edit').classList.toggle('on', on);
       if (!on) {
-        els().forEach((el) => { el.draggable = false; el.querySelector(':scope > .w-ctl')?.remove(); });
+        els().forEach((el) => { el.draggable = false; el.querySelector(':scope > .w-ctl')?.remove(); el.querySelector(':scope > .w-rs')?.remove(); });
         $('dash-saved').textContent = '';
       }
       apply();
@@ -397,7 +645,7 @@ function portal(CFG) {
     $('dash-edit').addEventListener('click', () => setEditing(!editing));
     $('dash-done').addEventListener('click', () => setEditing(false));
     $('dash-reset').addEventListener('click', () => {
-      if (!confirm('Tilbakestille forsiden til standardoppsettet?')) return;
+      if (!confirm('Reset the front page to the default layout?')) return;
       state = null; apply(); save();
     });
     $('dash-hidden').addEventListener('click', (e) => {
@@ -416,6 +664,7 @@ function portal(CFG) {
         if (b.dataset.dw) s[i].w = +b.dataset.dw;
         else if ('dc' in b.dataset) s[i].c = !s[i].c;
         else if ('dh' in b.dataset) s[i].h = true;
+        else if ('dah' in b.dataset) s[i].hgt = null;
         else if (b.dataset.dmove) {
           // hopp over skjulte og widgets som ikke vises nå
           const vis = (x) => !x.h && grid.querySelector(`[data-w="${CSS.escape(x.id)}"]:not([hidden])`);
@@ -426,6 +675,43 @@ function portal(CFG) {
         }
       });
     }, true);
+
+    // Endre størrelse: håndtaket nede til høyre. Bredden snapper til kolonner (2–12), høyden er fri.
+    grid.addEventListener('pointerdown', (e) => {
+      const hnd = e.target.closest('.w-rs');
+      if (!editing || !hnd) return;
+      e.preventDefault(); e.stopPropagation();
+      const el = hnd.closest('.w'), id = el.dataset.w;
+      const gr = grid.getBoundingClientRect(), r0 = el.getBoundingClientRect();
+      const colW = (gr.width - 11 * GAP) / 12;
+      const single = getComputedStyle(grid).gridTemplateColumns.split(' ').length < 12 || window.innerWidth <= 760;
+      el.draggable = false; el.classList.add('resizing');
+      hnd.setPointerCapture(e.pointerId);
+      let cols = +el.dataset.span || 6, hgt = Math.round(r0.height);
+      const move = (ev) => {
+        if (!single) cols = Math.max(2, Math.min(12, Math.round((ev.clientX - r0.left + GAP) / (colW + GAP))));
+        hgt = Math.max(90, Math.min(2000, Math.round(ev.clientY - r0.top)));
+        el.dataset.span = String(cols);
+        el.style.height = hgt + 'px';
+        el.classList.add('w-fixh');
+        el.dataset.sizeTip = `${cols}/12 · ${hgt} px`;
+        pack();
+      };
+      const up = () => {
+        hnd.removeEventListener('pointermove', move);
+        hnd.removeEventListener('pointerup', up);
+        el.classList.remove('resizing'); delete el.dataset.sizeTip;
+        change((st) => { const it = st.find((x) => x.id === id); if (it) { it.w = cols; it.hgt = hgt; } });
+      };
+      hnd.addEventListener('pointermove', move);
+      hnd.addEventListener('pointerup', up);
+    });
+    grid.addEventListener('dblclick', (e) => {
+      const hnd = e.target.closest('.w-rs');
+      if (!editing || !hnd) return;
+      const id = hnd.closest('.w').dataset.w;
+      change((st) => { const it = st.find((x) => x.id === id); if (it) it.hgt = null; });
+    });
 
     // Dra og slipp (mus/styreflate). På mobil brukes pilene.
     grid.addEventListener('dragstart', (e) => {
@@ -473,12 +759,12 @@ function portal(CFG) {
     const pill = $('live-pill');
     if (!pill) return;
     const parts = [];
-    if (liveStatus) parts.push(`lenkestatus hvert ${CFG.gridInterval} s`);
-    if (CFG.fgt) parts.push(fwState === 'err' ? 'brannmurer: feil ved henting' : `brannmurer hvert ${CFG.fgt.interval} s`);
+    if (liveStatus) parts.push(`link status every ${CFG.gridInterval} s`);
+    if (CFG.fgt) parts.push(fwState === 'err' ? 'firewalls: fetch failed' : `firewalls every ${CFG.fgt.interval} s`);
     pill.hidden = !parts.length;
     pill.classList.toggle('err', fwState === 'err');
-    pill.title = 'Oppdateres automatisk: ' + parts.join(' · ');
-    $('live-pill-txt').textContent = fwState === 'err' ? 'LIVE · feil' : 'LIVE';
+    pill.title = 'Updates automatically: ' + parts.join(' · ');
+    $('live-pill-txt').textContent = fwState === 'err' ? 'LIVE · error' : 'LIVE';
   }
 
   function updateKpi() {
@@ -500,11 +786,11 @@ function portal(CFG) {
     });
     const checked = up + warn + down;
     $('kpi-up').textContent = String(up);
-    $('kpi-up-sub').textContent = checked ? `av ${hosts.length} · ${Math.round((up / checked) * 100)} %` : (liveStatus ? 'sjekker …' : 'live av');
+    $('kpi-up-sub').textContent = checked ? `of ${hosts.length} · ${Math.round((up / checked) * 100)} %` : (liveStatus ? 'checking …' : 'live off');
     $('kpi-warn').textContent = String(warn);
     $('kpi-down').textContent = String(down);
     $('kpi-lat').textContent = latN ? `${Math.round(latSum / latN)} ms` : '–';
-    $('kpi-checked').textContent = liveStatus ? `${checked}/${hosts.length} sjekket` : 'live status er av';
+    $('kpi-checked').textContent = liveStatus ? `${checked}/${hosts.length} checked` : 'live status is off';
 
     bar.querySelectorAll('[data-kfilter]').forEach((b) => b.classList.toggle('active', b.dataset.kfilter === statusFilter));
     const chip = $('filter-clear');
@@ -532,7 +818,7 @@ function portal(CFG) {
   $('kpi-bar')?.addEventListener('click', (e) => {
     const b = e.target.closest('[data-kfilter]');
     if (!b) return;
-    if (!liveStatus) { toast('Slå på live status for å filtrere på helse', 'warn'); return; }
+    if (!liveStatus) { toast('Turn on live status to filter by health', 'warn'); return; }
     statusFilter = statusFilter === b.dataset.kfilter ? 'all' : b.dataset.kfilter;
     renderLinks();
   });
@@ -591,11 +877,11 @@ function portal(CFG) {
     const id = b.closest('.lrow').dataset.id;
     const l = links.find((x) => String(x.id) === id);
     if (!l) return;
-    if (b.dataset.act === 'copy') flashBtn(b, await copyText(l.url || ''), 'Kopiert: ' + l.url);
+    if (b.dataset.act === 'copy') flashBtn(b, await copyText(l.url || ''), 'Copied: ' + l.url);
     if (body.classList.contains('locked')) return;   // rediger/slett bare når ulåst
     if (b.dataset.act === 'edit') openDialog(l);
     if (b.dataset.act === 'del' && confirm(L('links.confirm').replace('{title}', l.title))) {
-      saveLinks(links.filter((x) => String(x.id) !== id), 'Slettet: ' + l.title);
+      saveLinks(links.filter((x) => String(x.id) !== id), 'Deleted: ' + l.title);
     }
   });
 
@@ -623,7 +909,7 @@ function portal(CFG) {
     if (!item.title || !item.url) return;
     const isEdit = links.some((x) => String(x.id) === item.id);
     const next = isEdit ? links.map((x) => (String(x.id) === item.id ? item : x)) : [...links, item];
-    if (await saveLinks(next, isEdit ? 'Oppdatert: ' + item.title : 'Lagt til: ' + item.title)) dlg.close();
+    if (await saveLinks(next, isEdit ? 'Updated: ' + item.title : 'Added: ' + item.title)) dlg.close();
   });
 
   // -------------------------------------------------------------
@@ -672,27 +958,27 @@ function portal(CFG) {
     const el = $('dot-' + id);
     if (el) {
       el.className = 'dot' + (s ? (s.up ? ' up' : s.hostUp ? ' warn' : ' down') : '');
-      el.title = s ? `${statusText(s)} · ${new Date(s.ts).toLocaleTimeString('no')}` : '…';
+      el.title = s ? `${statusText(s)} · ${new Date(s.ts).toLocaleTimeString('en-GB')}` : '…';
     }
     const ms = $('ms-' + id);
     if (ms) {
       if (!s) { ms.textContent = ''; ms.className = 'lms'; }
       else if (s.up) { ms.textContent = `${fmtMs(s.latency)} ms`; ms.className = 'lms up'; ms.title = statusText(s); }
-      else if (s.hostUp) { ms.textContent = 'TJENESTE'; ms.className = 'lms warn'; ms.title = statusText(s); }
-      else { ms.textContent = s.err ? 'FEIL' : 'NEDE'; ms.className = 'lms down'; ms.title = statusText(s); }
+      else if (s.hostUp) { ms.textContent = 'SERVICE'; ms.className = 'lms warn'; ms.title = statusText(s); }
+      else { ms.textContent = s.err ? 'ERROR' : 'DOWN'; ms.className = 'lms down'; ms.title = statusText(s); }
     }
   }
   const fmtMs = (n) => (n < 10 ? String(Math.max(0.1, Math.round(n * 10) / 10)) : String(Math.round(n)));
   function statusText(s) {
-    if (s.err) return 'Feil ved sjekk';
-    if (s.up) return `Oppe · ${s.latency} ms${s.via === 'ping' ? ' (ping)' : s.port ? ` (port ${s.port})` : ''}`;
-    return s.hostUp ? `Tjenesten svarer ikke${s.port ? ` på port ${s.port}` : ''} – verten svarer på ping` : 'Nede';
+    if (s.err) return 'Check failed';
+    if (s.up) return `Up · ${s.latency} ms${s.via === 'ping' ? ' (ping)' : s.port ? ` (port ${s.port})` : ''}`;
+    return s.hostUp ? `The service is not responding${s.port ? ` on port ${s.port}` : ''} – the host answers ping` : 'Down';
   }
   function paintMonRow(id) {
     const s = statusCache[id];
     const b = $('st-' + id), lat = $('lat-' + id);
     if (s && b) {
-      b.textContent = s.err ? 'FEIL' : s.up ? 'OPPE' : s.hostUp ? 'TJENESTE NEDE' : 'NEDE';
+      b.textContent = s.err ? 'ERROR' : s.up ? 'UP' : s.hostUp ? 'SERVICE DOWN' : 'DOWN';
       b.className = 'badge ' + (s.up ? 'up' : s.hostUp ? 'warn' : 'down');
       b.title = statusText(s);
     }
@@ -731,26 +1017,76 @@ function portal(CFG) {
     ctx.beginPath(); ctx.arc(lx, ly, 2.3 * dpr, 0, Math.PI * 2); ctx.fillStyle = col; ctx.fill();
   }
 
-  function renderMonitor() {
-    if (!loaded) return;
-    // Monitor viser alltid alle lenker med IP – søkefeltet hører til Lenker-fanen og er skjult her
-    const rows = links
-      .map((l) => ({ ...l, ip: (String(l.url ?? '').match(ipRe) || [])[0] }))
-      .filter((l) => l.ip && parseIp(l.ip) !== null)
-      .sort((a, b) => parseIp(a.ip) - parseIp(b.ip));
-    monQueue = rows.map((l) => ({ id: String(l.id), url: l.url }));
-    const tb = $('mon').tBodies[0];
-    tb.innerHTML = rows.length ? rows.map((l) => {
-      const id = esc(l.id), tgt = isHttp(l.url) ? ' target="_blank" rel="noopener noreferrer"' : '';
-      return `<tr><td><span class="badge" id="st-${id}">…</span></td>
-        <td class="nowrap"><canvas class="spark" id="sp-${id}"></canvas> <span class="small muted mono" id="lat-${id}"></span></td>
-        <td>${esc(l.client || '–')}</td><td class="mono">${esc(l.ip)}</td><td>${esc(l.title)}</td>
-        <td class="mono small"><a href="${esc(safeHref(l.url))}"${tgt}>${esc(l.url)}</a></td></tr>`;
-    }).join('') : `<tr><td colspan="6" class="empty">${esc(L('mon.empty'))}</td></tr>`;
-    monQueue.forEach((t) => paintMonRow(t.id));
-    if (monQueue.length) startMonitor();
+  // -------------------------------------------------------------
+  //  Monitor: overvåking kjørt av serveren (bin/mon-check.php) – lenker, tjenester fra skann og egne sjekker
+  // -------------------------------------------------------------
+  let monData = [], monTimer = null, monFilter = 'all', monQ = '', monBusy = false;
+  const MON_NO = { up: 'UP', down: 'DOWN', warn: 'WARNING', unknown: 'PENDING', off: 'OFF' };
+  const MON_CLS = { up: 'up', down: 'down', warn: 'warn' };
+  const fmtUp = (v) => (v == null ? '–' : (v >= 99.995 ? '100' : v.toFixed(v >= 99 ? 2 : 1)) + ' %');
+  const fmtAgo = (ts) => {
+    if (!ts) return '–';
+    const d = Math.max(0, Date.now() / 1000 - ts);
+    return d < 90 ? Math.round(d) + ' s' : d < 5400 ? Math.round(d / 60) + ' min' : d < 172800 ? Math.round(d / 3600) + ' h' : Math.round(d / 86400) + ' d';
+  };
+  async function loadMonitor() {
+    if (monBusy) return;
+    monBusy = true;
+    try {
+      const d = await api({ a: 'mon' });
+      monData = d.checks || [];
+      $('mon-stale').hidden = !!d.running || !monData.length;
+      paintMonitor();
+    } catch (e) { $('mon-sum').textContent = 'Could not fetch status: ' + e.message; }
+    finally { monBusy = false; }
   }
-  window.addEventListener('themechange', () => monQueue.forEach((t) => paintMonRow(t.id)));
+  function paintMonitor() {
+    const c = { up: 0, down: 0, warn: 0, other: 0 };
+    monData.forEach((m) => { c[m.st in c ? m.st : 'other']++; });
+    $('mon-sum').innerHTML = `<span class="ms-k up"><b>${c.up}</b> up</span><span class="ms-k down"><b>${c.down}</b> down</span><span class="ms-k warn"><b>${c.warn}</b> warning</span>`
+      + (c.other ? `<span class="ms-k"><b>${c.other}</b> pending/off</span>` : '');
+    const q = monQ.toLowerCase();
+    const rows = monData.filter((m) => (monFilter === 'all' || (monFilter === 'bad' ? m.st === 'down' || m.st === 'warn' : m.st === monFilter))
+      && (!q || `${m.name} ${m.target} ${m.group} ${m.host}`.toLowerCase().includes(q)));
+    const tb = $('mon').tBodies[0];
+    if (!rows.length) {
+      tb.innerHTML = `<tr><td colspan="7" class="empty">${monData.length ? 'No checks match this filter.' : esc(L('mon.empty'))}</td></tr>`;
+      return;
+    }
+    let html = '', grp = null;
+    rows.forEach((m) => {
+      if (m.group + '|' + m.host !== grp) {
+        grp = m.group + '|' + m.host;
+        const g = rows.filter((x) => x.group + '|' + x.host === grp);
+        const bad = g.filter((x) => x.st === 'down').length;
+        html += `<tr class="mon-grp"><td colspan="7"><span class="dot ${bad ? 'down' : g.some((x) => x.st === 'warn') ? 'warn' : g.every((x) => x.st === 'up') ? 'up' : ''}"></span><b>${esc(m.group)}</b>${m.group !== m.host ? ` <span class="mono muted small">${esc(m.host)}</span>` : ''}<span class="muted small"> · ${g.length} check${g.length > 1 ? 's' : ''}${bad ? ` · <span class="bad">${bad} down</span>` : ''}</span></td></tr>`;
+      }
+      const cert = m.cert_end ? Math.floor((m.cert_end - Date.now() / 1000) / 86400) : null;
+      html += `<tr class="mon-row" data-mon="${esc(m.id)}" tabindex="0">
+        <td><span class="badge ${MON_CLS[m.st] || ''}" title="${esc(m.err || '')}">${MON_NO[m.st] || esc(m.st)}</span></td>
+        <td><span class="mon-name">${esc(m.name)}</span> <span class="tag mon-type">${esc(m.type.toUpperCase())}</span>${cert !== null && cert < 30 ? ` <span class="tag ${cert < 14 ? 'gone' : 'warn'}" title="Certificate expires">${cert < 0 ? 'cert. expired' : 'cert. ' + cert + ' d'}</span>` : ''}${m.st === 'down' && m.err ? `<div class="small bad">${esc(m.err)}</div>` : ''}</td>
+        <td class="mono small">${m.url ? `<a href="${esc(safeHref(m.url))}" target="_blank" rel="noopener noreferrer">${esc(m.target)}</a>` : esc(m.target)}</td>
+        <td class="nowrap"><canvas class="spark" id="msp-${esc(m.id)}"></canvas> <span class="small muted mono">${m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</span></td>
+        <td class="r small mono">${fmtUp(m.up24)}</td><td class="r small mono">${fmtUp(m.up7)}</td>
+        <td class="small muted nowrap" title="${m.since ? esc(new Date(m.since * 1000).toLocaleString('en-GB')) : ''}">${m.st === 'off' ? '' : fmtAgo(m.since)}</td></tr>`;
+    });
+    tb.innerHTML = html;
+    rows.forEach((m) => drawSpark($('msp-' + m.id), (m.hist || []).map((v) => (v == null ? 0 : v || 0.1)), MON_CLS[m.st] === 'down' ? 'down' : m.st === 'warn' ? 'warn' : 'up'));
+  }
+  function renderMonitor() {
+    monQueue = [];
+    loadMonitor();
+    clearInterval(monTimer);
+    monTimer = setInterval(() => { if (view === 'monitor' && !document.hidden) loadMonitor(); else if (view !== 'monitor') clearInterval(monTimer); }, 20000);
+  }
+  $('mon-filter')?.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-f]'); if (!b) return;
+    monFilter = b.dataset.f;
+    $('mon-filter').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+    paintMonitor();
+  });
+  $('mon-q')?.addEventListener('input', (e) => { monQ = e.target.value.trim(); paintMonitor(); });
+  window.addEventListener('themechange', () => { if (view === 'monitor') paintMonitor(); });
 
   function render() {
     if (view === 'links') renderLinks();
@@ -770,21 +1106,21 @@ function portal(CFG) {
     const out = $('vlsm-out');
     const m = $('vlsm-net').value.trim().match(/^(\d{1,3}(?:\.\d{1,3}){3})\s*\/\s*(\d{1,2})$/);
     const ip = m ? parseIp(m[1]) : null, p = m ? +m[2] : NaN;
-    if (ip === null || !(p >= 0 && p <= 32)) { out.innerHTML = '<p class="small err-t">Skriv nettet som CIDR, f.eks. 172.31.30.0/24</p>'; return; }
+    if (ip === null || !(p >= 0 && p <= 32)) { out.innerHTML = '<p class="small err-t">Enter the network as CIDR, e.g. 172.31.30.0/24</p>'; return; }
     const net = netOf(ip, p), bc = net + prefixSize(p) - 1;
     const first = p >= 31 ? net : net + 1, last = p >= 31 ? bc : bc - 1;
     const usable = p === 32 ? 1 : p === 31 ? 2 : prefixSize(p) - 2;
     let html = kv([
-      ['Nettadresse', `${intToIp(net)}/${p}`], ['Broadcast', intToIp(bc)],
-      ['Maske', intToIp(maskNum(p))], ['Wildcard', intToIp((~maskNum(p)) >>> 0)],
-      ['Brukbare adresser', `${intToIp(first)} – ${intToIp(last)}`], ['Antall brukbare', usable.toLocaleString('no')],
+      ['Network address', `${intToIp(net)}/${p}`], ['Broadcast', intToIp(bc)],
+      ['Mask', intToIp(maskNum(p))], ['Wildcard', intToIp((~maskNum(p)) >>> 0)],
+      ['Usable addresses', `${intToIp(first)} – ${intToIp(last)}`], ['Number usable', usable.toLocaleString('en-GB')],
     ]);
     const split = parseInt($('vlsm-split').value, 10);
     if (split) {
-      if (split <= p || split > 32) html += `<p class="small err-t mt">Oppdelingen (/${split}) må være større enn /${p} og maks /32.</p>`;
+      if (split <= p || split > 32) html += `<p class="small err-t mt">The split (/${split}) must be larger than /${p} and at most /32.</p>`;
       else {
         const n = 2 ** (split - p);
-        if (n > 4096) html += `<p class="small warn-t mt">${n.toLocaleString('no')} nett er for mange å vise (maks 4 096).</p>`;
+        if (n > 4096) html += `<p class="small warn-t mt">${n.toLocaleString('en-GB')} networks are too many to show (max 4,096).</p>`;
         else {
           const sz = prefixSize(split);
           let rows = '';
@@ -792,7 +1128,7 @@ function portal(CFG) {
             const s = net + i * sz, e = s + sz - 1;
             rows += `<tr><td class="mono">${intToIp(s)}/${split}</td><td class="mono">${intToIp(split >= 31 ? s : s + 1)} – ${intToIp(split >= 31 ? e : e - 1)}</td><td class="mono">${intToIp(e)}</td></tr>`;
           }
-          html += `<h3>${n} × /${split}</h3><div class="tablewrap"><table class="list compact"><thead><tr><th>Nett</th><th>Brukbare adresser</th><th>Broadcast</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+          html += `<h3>${n} × /${split}</h3><div class="tablewrap"><table class="list compact"><thead><tr><th>Network</th><th>Usable addresses</th><th>Broadcast</th></tr></thead><tbody>${rows}</tbody></table></div>`;
         }
       }
     }
@@ -829,9 +1165,9 @@ function portal(CFG) {
     $('agg-in').value.split('\n').forEach((line) => {
       if (!line.trim()) return;
       const n = parseNetLine(line);
-      if (!n) { notes.push('Hoppet over: ' + line.trim()); return; }
+      if (!n) { notes.push('Skipped: ' + line.trim()); return; }
       const net = netOf(n.ip, n.p);
-      if (net !== n.ip) notes.push(`${intToIp(n.ip)}/${n.p} har vertsbiter satt → ${intToIp(net)}/${n.p}`);
+      if (net !== n.ip) notes.push(`${intToIp(n.ip)}/${n.p} has host bits set → ${intToIp(net)}/${n.p}`);
       nets.push({ start: net, end: net + prefixSize(n.p) - 1, p: n.p, label: `${intToIp(net)}/${n.p}` });
     });
 
@@ -839,12 +1175,12 @@ function portal(CFG) {
     if (!ipStr) look.innerHTML = '';
     else {
       const ip = parseIp(ipStr);
-      if (ip === null) look.innerHTML = '<span class="err-t">Ugyldig IP</span>';
+      if (ip === null) look.innerHTML = '<span class="err-t">Invalid IP</span>';
       else {
         const hits = [...new Map(nets.filter((n) => ip >= n.start && ip <= n.end).sort((a, b) => b.p - a.p).map((h) => [h.label, h])).values()];
         look.innerHTML = hits.length
-          ? `<div class="ok-t">${icon('check')} Ligger i ${hits.length} nett (mest spesifikke først):</div>` + hits.map((h, i) => `<div class="mono">${i ? '' : '<strong>'}${esc(h.label)}${i ? '' : '</strong>'}</div>`).join('')
-          : `<div class="err-t">${icon('x')} Ligger ikke i noen av nettene</div>`;
+          ? `<div class="ok-t">${icon('check')} Found in ${hits.length} networks (most specific first):</div>` + hits.map((h, i) => `<div class="mono">${i ? '' : '<strong>'}${esc(h.label)}${i ? '' : '</strong>'}</div>`).join('')
+          : `<div class="err-t">${icon('x')} Not in any of the networks</div>`;
       }
     }
 
@@ -858,13 +1194,13 @@ function portal(CFG) {
     let sp = 32; while (sp > 0 && netOf(min, sp) !== netOf(max, sp)) sp--;
     const covered = merged.reduce((s, r) => s + (r.end - r.start + 1), 0), sup = prefixSize(sp);
     out.innerHTML = `<div class="cols">
-        <div><h3>Summert (eksakt) · ${nets.length} → ${aggResult.length} <button type="button" class="small" id="agg-copy" data-label="Kopiert">${icon('copy')} Kopier</button></h3><pre class="pre">${esc(aggResult.join('\n'))}</pre></div>
-        <div><h3>Minste felles supernett</h3><pre class="pre">${intToIp(netOf(min, sp))}/${sp}</pre>
-          <p class="small muted">Dekker ${sup.toLocaleString('no')} adresser, ${covered.toLocaleString('no')} av dem er i lista${sup > covered ? ` – <span class="warn-t">${(sup - covered).toLocaleString('no')} ekstra</span>` : ' – nøyaktig treff'}.</p></div>
+        <div><h3>Summarised (exact) · ${nets.length} → ${aggResult.length} <button type="button" class="small" id="agg-copy" data-label="Copied">${icon('copy')} Copy</button></h3><pre class="pre">${esc(aggResult.join('\n'))}</pre></div>
+        <div><h3>Smallest common supernet</h3><pre class="pre">${intToIp(netOf(min, sp))}/${sp}</pre>
+          <p class="small muted">Covers ${sup.toLocaleString('en-GB')} addresses, ${covered.toLocaleString('en-GB')} of them are in the list${sup > covered ? ` – <span class="warn-t">${(sup - covered).toLocaleString('en-GB')} extra</span>` : ' – exact match'}.</p></div>
       </div>${notes.length ? `<p class="small muted">${notes.map(esc).join('<br>')}</p>` : ''}`;
   }
   ['agg-in', 'agg-ip'].forEach((id) => $(id).addEventListener('input', calcAgg));
-  $('agg-out').addEventListener('click', async (e) => { const b = e.target.closest('#agg-copy'); if (b) flashBtn(b, await copyText(aggResult.join('\n')), 'Kopierte ' + aggResult.length + ' nett'); });
+  $('agg-out').addEventListener('click', async (e) => { const b = e.target.closest('#agg-copy'); if (b) flashBtn(b, await copyText(aggResult.join('\n')), 'Copied ' + aggResult.length + ' networks'); });
 
   // Maske / wildcard / ACL
   function classify(num, pair) {
@@ -876,21 +1212,21 @@ function portal(CFG) {
   function parseMaskLine(line) {
     let m;
     if ((m = line.match(/^(\d{1,3}(?:\.\d{1,3}){3})\s*\/\s*(\d{1,2})$/))) {
-      const ip = parseIp(m[1]); if (ip === null || +m[2] > 32) return { error: 'Ugyldig' };
+      const ip = parseIp(m[1]); if (ip === null || +m[2] > 32) return { error: 'Invalid' };
       return { ip, p: +m[2], wild: null };
     }
     if ((m = line.match(/^(\d{1,3}(?:\.\d{1,3}){3})\s+(\d{1,3}(?:\.\d{1,3}){3})$/))) {
-      const ip = parseIp(m[1]), s = parseIp(m[2]); if (ip === null || s === null) return { error: 'Ugyldig' };
+      const ip = parseIp(m[1]), s = parseIp(m[2]); if (ip === null || s === null) return { error: 'Invalid' };
       const c = classify(s, true);
       return c.kind === 'noncontig' ? { ip, p: null, wild: s } : { ip, p: c.p, wild: null };
     }
-    if ((m = line.match(/^\/?(\d{1,2})$/))) return +m[1] > 32 ? { error: 'Ugyldig prefiks' } : { ip: null, p: +m[1], wild: null };
+    if ((m = line.match(/^\/?(\d{1,2})$/))) return +m[1] > 32 ? { error: 'Invalid prefix' } : { ip: null, p: +m[1], wild: null };
     if ((m = line.match(/^(\d{1,3}(?:\.\d{1,3}){3})$/))) {
-      const v = parseIp(m[1]); if (v === null) return { error: 'Ugyldig' };
-      const c = classify(v, false); if (c.kind === 'noncontig') return { error: 'Verken gyldig maske eller wildcard' };
+      const v = parseIp(m[1]); if (v === null) return { error: 'Invalid' };
+      const c = classify(v, false); if (c.kind === 'noncontig') return { error: 'Neither a valid mask nor a wildcard' };
       return { ip: null, p: c.p, wild: null };
     }
-    return { error: 'Ukjent format' };
+    return { error: 'Unknown format' };
   }
   function calcMask() {
     const lines = $('mask-in').value.split('\n').map((l) => l.trim()).filter(Boolean);
@@ -900,16 +1236,16 @@ function portal(CFG) {
       if (r.error) return `<tr>${td(esc(line))}<td colspan="6" class="err-t">${esc(r.error)}</td></tr>`;
       if (r.wild !== null) {
         const bits = r.wild.toString(2).split('').filter((b) => b === '1').length;
-        return `<tr>${td(esc(line))}${nil}${nil}${td(intToIp(r.wild))}${td(intToIp(r.ip) + ' ' + intToIp(r.wild))}${nil}<td>${(2 ** bits).toLocaleString('no')} <span class="tag warn">ikke sammenhengende</span></td></tr>`;
+        return `<tr>${td(esc(line))}${nil}${nil}${td(intToIp(r.wild))}${td(intToIp(r.ip) + ' ' + intToIp(r.wild))}${nil}<td>${(2 ** bits).toLocaleString('en-GB')} <span class="tag warn">non-contiguous</span></td></tr>`;
       }
-      const mask = intToIp(maskNum(r.p)), wc = intToIp((~maskNum(r.p)) >>> 0), size = prefixSize(r.p).toLocaleString('no');
+      const mask = intToIp(maskNum(r.p)), wc = intToIp((~maskNum(r.p)) >>> 0), size = prefixSize(r.p).toLocaleString('en-GB');
       if (r.ip === null) return `<tr>${td(esc(line))}${td('/' + r.p)}${td(mask)}${td(wc)}${nil}${nil}<td>${size}</td></tr>`;
       const net = intToIp(netOf(r.ip, r.p));
       const acl = r.p === 32 ? `host ${net}` : r.p === 0 ? 'any' : `${net} ${wc}`;
-      const norm = netOf(r.ip, r.p) !== r.ip ? ' <span class="tag warn">normalisert</span>' : '';
+      const norm = netOf(r.ip, r.p) !== r.ip ? ' <span class="tag warn">normalised</span>' : '';
       return `<tr>${td(esc(line))}<td class="mono">${net}/${r.p}${norm}</td>${td(mask)}${td(wc)}${td(acl)}${td(`set subnet ${net} ${mask}`)}<td>${size}</td></tr>`;
     }).join('');
-    $('mask-out').innerHTML = `<div class="tablewrap"><table class="list compact"><thead><tr><th>Inn</th><th>CIDR</th><th>Maske</th><th>Wildcard</th><th>Cisco ACL</th><th>FortiGate</th><th>Adresser</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    $('mask-out').innerHTML = `<div class="tablewrap"><table class="list compact"><thead><tr><th>Input</th><th>CIDR</th><th>Mask</th><th>Wildcard</th><th>Cisco ACL</th><th>FortiGate</th><th>Addresses</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   }
   $('mask-in').addEventListener('input', calcMask);
 
@@ -932,16 +1268,16 @@ function portal(CFG) {
       const b0 = parseInt(hex.slice(0, 2), 16);
       macRows.push({ input: m[0], hex, oui: hex.slice(0, 6), out: fmtMac(hex, f), local: !!(b0 & 2), multi: !!(b0 & 1) });
     }
-    if (!macRows.length) { out.innerHTML = text.trim() ? '<p class="small muted">Fant ingen MAC-adresser.</p>' : ''; return; }
+    if (!macRows.length) { out.innerHTML = text.trim() ? '<p class="small muted">No MAC addresses found.</p>' : ''; return; }
     const rows = macRows.map((r) => {
-      const v = r.local ? '<span class="muted">Lokalt administrert (tilfeldig/virtuell)</span>'
-        : r.oui in ouiCache ? (ouiCache[r.oui] ? esc(ouiCache[r.oui]) : '<span class="muted">Ukjent</span>')
+      const v = r.local ? '<span class="muted">Locally administered (random/virtual)</span>'
+        : r.oui in ouiCache ? (ouiCache[r.oui] ? esc(ouiCache[r.oui]) : '<span class="muted">Unknown</span>')
         : ouiAvailable === false ? '<span class="muted">–</span>' : '<span class="muted">…</span>';
-      const flags = (r.local ? '<span class="tag warn">lokal</span>' : '') + (r.multi ? '<span class="tag">multicast</span>' : '');
+      const flags = (r.local ? '<span class="tag warn">local</span>' : '') + (r.multi ? '<span class="tag">multicast</span>' : '');
       return `<tr><td class="mono">${esc(r.input)}</td><td class="mono">${esc(r.out)}</td><td>${v}</td><td>${flags}</td></tr>`;
     }).join('');
-    out.innerHTML = `<div class="tablewrap"><table class="list compact"><thead><tr><th>Inn</th><th>Formatert</th><th>Produsent</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
-      + (ouiAvailable === false ? '<p class="small muted">Produsentlisten (IEEE OUI) er ikke lastet ned. Den hentes under installasjonen, eller i Admin → Data.</p>' : '');
+    out.innerHTML = `<div class="tablewrap"><table class="list compact"><thead><tr><th>Input</th><th>Formatted</th><th>Vendor</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+      + (ouiAvailable === false ? '<p class="small muted">The vendor list (IEEE OUI) has not been downloaded. It is fetched during installation, or under Admin → Data.</p>' : '');
     const missing = [...new Set(macRows.filter((r) => !r.local && !(r.oui in ouiCache)).map((r) => r.oui))];
     if (missing.length && ouiAvailable !== false) {
       clearTimeout(macTimer);
@@ -957,7 +1293,7 @@ function portal(CFG) {
   }
   $('mac-in').addEventListener('input', calcMac);
   $('mac-fmt').addEventListener('change', calcMac);
-  $('mac-copy').addEventListener('click', async (e) => { if (macRows.length) flashBtn(e.currentTarget, await copyText(macRows.map((r) => r.out).join('\n')), 'Kopierte ' + macRows.length + ' MAC-adresser'); });
+  $('mac-copy').addEventListener('click', async (e) => { if (macRows.length) flashBtn(e.currentTarget, await copyText(macRows.map((r) => r.out).join('\n')), 'Copied ' + macRows.length + ' MAC addresses'); });
 
   // Passord / PSK
   let pwList = [], pwHex = false;
@@ -971,7 +1307,7 @@ function portal(CFG) {
     const len = +$('pw-len').value; $('pw-len-v').textContent = len;
     const noAmb = $('pw-noamb').checked;
     const groups = pwHex ? ['0123456789abcdef'] : Object.keys(SETS).filter((k) => $('pw-' + k).checked).map((k) => (noAmb ? SETS[k].replace(/[0O1lI]/g, '') : SETS[k]));
-    if (!groups.length) { $('pw-info').innerHTML = '<span class="err-t">Velg minst ett tegnsett</span>'; $('pw-out').innerHTML = ''; pwList = []; return; }
+    if (!groups.length) { $('pw-info').innerHTML = '<span class="err-t">Choose at least one character set</span>'; $('pw-out').innerHTML = ''; pwList = []; return; }
     const all = groups.join('');
     pwList = Array.from({ length: 5 }, () => {
       let pw = '';
@@ -982,9 +1318,9 @@ function portal(CFG) {
       return pw;
     });
     const bits = Math.round(len * Math.log2(all.length));
-    const [cls, word] = bits < 60 ? ['gone', 'Svakt'] : bits < 80 ? ['warn', 'OK'] : ['new', bits < 128 ? 'Sterkt' : 'Svært sterkt'];
-    $('pw-info').innerHTML = `${pwHex ? 'Hex · ' : ''}${all.length} tegn i settet · ca. ${bits} bit <span class="tag ${cls}">${word}</span>`;
-    $('pw-out').innerHTML = pwList.map((p, i) => `<div class="pwrow"><code>${esc(p)}</code><button type="button" class="small" data-pwcopy="${i}" title="Kopier">${icon('copy')}</button></div>`).join('');
+    const [cls, word] = bits < 60 ? ['gone', 'Weak'] : bits < 80 ? ['warn', 'OK'] : ['new', bits < 128 ? 'Strong' : 'Very strong'];
+    $('pw-info').innerHTML = `${pwHex ? 'Hex · ' : ''}${all.length} characters in the set · approx. ${bits} bit <span class="tag ${cls}">${word}</span>`;
+    $('pw-out').innerHTML = pwList.map((p, i) => `<div class="pwrow"><code>${esc(p)}</code><button type="button" class="small" data-pwcopy="${i}" title="Copy">${icon('copy')}</button></div>`).join('');
   }
   ['pw-lower', 'pw-upper', 'pw-digits', 'pw-symbols', 'pw-noamb', 'pw-len'].forEach((id) => $(id).addEventListener('input', () => { pwHex = false; genPw(); }));
   $('pw-gen').addEventListener('click', genPw);
@@ -994,7 +1330,7 @@ function portal(CFG) {
     ({ psk: () => set(24, 1, 1, 1, 0), admin: () => set(32, 1, 1, 1, 1), pin: () => set(8, 0, 0, 1, 0), hex: () => { set(64, 0, 0, 0, 0); pwHex = true; } })[b.dataset.pw]();
     genPw();
   }));
-  $('pw-out').addEventListener('click', async (e) => { const b = e.target.closest('[data-pwcopy]'); if (b) flashBtn(b, await copyText(pwList[+b.dataset.pwcopy] || ''), 'Passord kopiert'); });
+  $('pw-out').addEventListener('click', async (e) => { const b = e.target.closest('[data-pwcopy]'); if (b) flashBtn(b, await copyText(pwList[+b.dataset.pwcopy] || ''), 'Password copied'); });
 
   // -------------------------------------------------------------
   //  Verktøy
@@ -1006,17 +1342,17 @@ function portal(CFG) {
     s = s.trim();
     if (s.includes('/')) {
       const [a, b] = s.split('/'), ip = parseIp(a), p = parseInt(b, 10);
-      if (ip === null || !(p >= 0 && p <= 32)) throw new Error('Ugyldig CIDR');
+      if (ip === null || !(p >= 0 && p <= 32)) throw new Error('Invalid CIDR');
       const net = netOf(ip, p), bc = net + prefixSize(p) - 1, f = p >= 31 ? net : net + 1, l = p >= 31 ? bc : bc - 1;
-      if (l - f > 2048) throw new Error('For stort nett (maks 2 048 adresser)');
+      if (l - f > 2048) throw new Error('Network too large (max 2,048 addresses)');
       return Array.from({ length: l - f + 1 }, (_, i) => intToIp(f + i));
     }
     if (s.includes('-')) {
       const [a, b] = s.split('-').map((x) => x.trim()), st = parseIp(a);
       if (st !== null) {
         const en = b.includes('.') ? parseIp(b) : parseIp(a.split('.').slice(0, 3).join('.') + '.' + b);
-        if (en === null || en < st) throw new Error('Ugyldig område');
-        if (en - st > 2048) throw new Error('For stort område (maks 2 048 adresser)');
+        if (en === null || en < st) throw new Error('Invalid range');
+        if (en - st > 2048) throw new Error('Range too large (max 2,048 addresses)');
         return Array.from({ length: en - st + 1 }, (_, i) => intToIp(st + i));
       }
     }
@@ -1039,12 +1375,12 @@ function portal(CFG) {
     const out = $('scan-out');
     let targets, ports;
     try {
-      if (!$('scan-target').value.trim()) throw new Error('Skriv inn et mål');
+      if (!$('scan-target').value.trim()) throw new Error('Enter a target');
       targets = parseTargets($('scan-target').value);
       ports = parsePorts($('scan-ports').value || '22,80,443');
-      if (!ports.length) throw new Error('Ugyldige porter');
+      if (!ports.length) throw new Error('Invalid ports');
     } catch (e) { out.innerHTML = errBox(e.message); return; }
-    if (targets.length * ports.length > 20000 && !confirm(`${(targets.length * ports.length).toLocaleString('no')} tilkoblinger kan ta flere minutter. Fortsette?`)) return;
+    if (targets.length * ports.length > 20000 && !confirm(`${(targets.length * ports.length).toLocaleString('en-GB')} connections can take several minutes. Continue?`)) return;
     const showClosed = ports.length <= 30;
     out.innerHTML = targets.map((t, i) => `<div class="scan-target"><h3>${esc(t)} <span class="sc" id="sc-${i}">…</span></h3><div class="chips" id="sr-${i}"></div></div>`).join('');
     const tasks = [];
@@ -1067,11 +1403,11 @@ function portal(CFG) {
           box.insertAdjacentHTML('beforeend', html);
         } catch (e) { box.insertAdjacentHTML('beforeend', `<span class="chip">${esc(e.message)}</span>`); }
         done[task.i] += task.ports.length;
-        $('sc-' + task.i).textContent = `${open[task.i]} åpne av ${done[task.i]}/${ports.length}`;
+        $('sc-' + task.i).textContent = `${open[task.i]} open of ${done[task.i]}/${ports.length}`;
       }
     }));
     $('scan-stop').hidden = true;
-    if (scanStopped) { out.insertAdjacentHTML('afterbegin', '<p class="small warn-t">Skanningen ble stoppet.</p>'); toast('Portskanning stoppet', 'warn'); }
+    if (scanStopped) { out.insertAdjacentHTML('afterbegin', '<p class="small warn-t">The scan was stopped.</p>'); toast('Port scan stopped', 'warn'); }
   });
   let scanStopped = false;
   $('scan-stop').addEventListener('click', () => { scanStopped = true; });
@@ -1080,16 +1416,16 @@ function portal(CFG) {
   onSubmit('ping-form', async () => {
     const target = $('ping-target').value.trim(), count = $('ping-count').value, out = $('ping-out');
     if (!target) return;
-    out.innerHTML = `<p class="small muted">Pinger ${esc(target)} …</p>`;
+    out.innerHTML = `<p class="small muted">Pinging ${esc(target)} …</p>`;
     try {
       const d = await api({ a: 'tools', action: 'ping', target, count });
       if (d.error) { out.innerHTML = errBox(d.error); return; }
       const lc = d.loss === 0 ? 'ok-t' : d.loss < 100 ? 'warn-t' : 'err-t';
       out.innerHTML = kv([
-        ['Pakketap', `${d.loss} % (${d.received}/${d.sent})`, lc],
-        ['Min / snitt / maks', `${d.min ?? '–'} / ${d.avg ?? '–'} / ${d.max ?? '–'} ms`],
+        ['Packet loss', `${d.loss} % (${d.received}/${d.sent})`, lc],
+        ['Min / avg / max', `${d.min ?? '–'} / ${d.avg ?? '–'} / ${d.max ?? '–'} ms`],
         ['Jitter', `${d.jitter} ms`],
-      ]) + '<canvas id="ping-chart"></canvas><details><summary>Rå utskrift</summary><pre class="pre mt" id="ping-raw"></pre></details>';
+      ]) + '<canvas id="ping-chart"></canvas><details><summary>Raw output</summary><pre class="pre mt" id="ping-raw"></pre></details>';
       $('ping-raw').textContent = d.raw || '';
       drawPing($('ping-chart'), d.seq || []);
     } catch (e) { out.innerHTML = errBox(e.message); }
@@ -1110,11 +1446,11 @@ function portal(CFG) {
   onSubmit('dns-form', async () => {
     const domain = $('dns-domain').value.trim(), out = $('dns-out');
     if (!domain) return;
-    out.textContent = 'Slår opp …';
+    out.textContent = 'Looking up …';
     try {
       const d = await api({ a: 'tools', action: 'dns', domain, type: $('dns-type').value, server: $('dns-server').value.trim() });
-      out.textContent = d.error ? 'Feil: ' + d.error : d.output || 'Ingen svar.';
-    } catch (e) { out.textContent = 'Feil: ' + e.message; }
+      out.textContent = d.error ? 'Error: ' + d.error : d.output || 'No answer.';
+    } catch (e) { out.textContent = 'Error: ' + e.message; }
   });
 
   // E-postsjekk
@@ -1122,22 +1458,22 @@ function portal(CFG) {
   onSubmit('mail-form', async () => {
     const domain = $('mail-domain').value.trim(), out = $('mail-out');
     if (!domain) return;
-    out.innerHTML = `<p class="small muted">Sjekker ${esc(domain)} …</p>`;
+    out.innerHTML = `<p class="small muted">Checking ${esc(domain)} …</p>`;
     try {
       const d = await api({ a: 'tools', action: 'mail', domain, selectors: $('mail-sel').value.trim() });
       if (d.error) { out.innerHTML = errBox(d.error); return; }
       const n = { ok: 0, warn: 0, error: 0 };
       d.checks.forEach((c) => { if (c.level in n) n[c.level]++; });
-      const pre = (arr) => arr.length ? arr.map((r) => `<pre class="pre">${esc(r)}</pre>`).join('') : '<p class="small muted">Ingen</p>';
-      let html = `<div><span class="tag new">${n.ok} OK</span><span class="tag warn">${n.warn} advarsler</span><span class="tag gone">${n.error} feil</span></div>
+      const pre = (arr) => arr.length ? arr.map((r) => `<pre class="pre">${esc(r)}</pre>`).join('') : '<p class="small muted">None</p>';
+      let html = `<div><span class="tag new">${n.ok} OK</span><span class="tag warn">${n.warn} warnings</span><span class="tag gone">${n.error} errors</span></div>
         <div class="checks">${d.checks.map((c) => `<div class="ck"><span class="${CK[c.level][1]}">${icon(CK[c.level][0])}</span><span class="area">${esc(c.area)}</span><span>${esc(c.text)}</span></div>`).join('')}</div>`;
-      html += '<h3>MX</h3>' + (d.mx.length ? `<div class="tablewrap"><table class="list compact"><tbody>${d.mx.map((m) => `<tr><td class="n">${esc(m.pri)}</td><td class="mono">${esc(m.target || '.')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="small muted">Ingen</p>');
-      html += `<h3>SPF${d.spf.lookups !== null ? ` <span class="sc">${d.spf.lookups} oppslag</span>` : ''}</h3>` + pre(d.spf.records);
-      if (d.spf.includes.length) html += `<p class="small muted">Fulgt: <span class="mono">${esc(d.spf.includes.join(', '))}</span></p>`;
+      html += '<h3>MX</h3>' + (d.mx.length ? `<div class="tablewrap"><table class="list compact"><tbody>${d.mx.map((m) => `<tr><td class="n">${esc(m.pri)}</td><td class="mono">${esc(m.target || '.')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="small muted">None</p>');
+      html += `<h3>SPF${d.spf.lookups !== null ? ` <span class="sc">${d.spf.lookups} lookups</span>` : ''}</h3>` + pre(d.spf.records);
+      if (d.spf.includes.length) html += `<p class="small muted">Followed: <span class="mono">${esc(d.spf.includes.join(', '))}</span></p>`;
       html += '<h3>DMARC</h3>' + pre(d.dmarc.records);
       html += '<h3>DKIM</h3>' + (d.dkim.length
-        ? `<div class="tablewrap"><table class="list compact"><thead><tr><th>Selector</th><th>Nøkkel</th><th>Post</th></tr></thead><tbody>${d.dkim.map((k) => `<tr><td class="mono">${esc(k.selector)}</td><td class="nowrap">${esc(k.key || '?')}</td><td class="mono small">${esc(k.record)}</td></tr>`).join('')}</tbody></table></div>`
-        : '<p class="small muted">Ingen nøkler på de vanlige selectorene. Selectoren står i <code>s=</code> i <code>DKIM-Signature</code>-headeren på en e-post fra domenet.</p>');
+        ? `<div class="tablewrap"><table class="list compact"><thead><tr><th>Selector</th><th>Key</th><th>Record</th></tr></thead><tbody>${d.dkim.map((k) => `<tr><td class="mono">${esc(k.selector)}</td><td class="nowrap">${esc(k.key || '?')}</td><td class="mono small">${esc(k.record)}</td></tr>`).join('')}</tbody></table></div>`
+        : '<p class="small muted">No keys on the common selectors. The selector is in <code>s=</code> in the <code>DKIM-Signature</code> header of an e-mail from the domain.</p>');
       out.innerHTML = html;
     } catch (e) { out.innerHTML = errBox(e.message); }
   });
@@ -1146,15 +1482,15 @@ function portal(CFG) {
   onSubmit('ssl-form', async () => {
     const target = $('ssl-target').value.trim(), out = $('ssl-out');
     if (!target) return;
-    out.innerHTML = '<p class="small muted">Henter sertifikat …</p>';
+    out.innerHTML = '<p class="small muted">Fetching certificate …</p>';
     try {
       const d = await api({ a: 'tools', action: 'ssl', target });
       if (d.error) { out.innerHTML = errBox(d.error); return; }
       const dl = d.days_left, dc = dl <= 0 ? 'err-t' : dl <= 30 ? 'warn-t' : 'ok-t';
       out.innerHTML = kv([
-        ['Dager igjen', String(dl), dc], ['Gyldig til', esc(d.valid_to)], ['Gyldig fra', esc(d.valid_from)],
-        ['Navn stemmer', d.name_match ? 'Ja' : 'Nei', d.name_match ? 'ok-t' : 'err-t'],
-        ['Subject (CN)', esc(d.subject || '–')], ['Utsteder', esc(d.issuer) + (d.self_signed ? ' <span class="tag warn">selvsignert</span>' : '')],
+        ['Days left', String(dl), dc], ['Valid until', esc(d.valid_to)], ['Valid from', esc(d.valid_from)],
+        ['Name matches', d.name_match ? 'Yes' : 'No', d.name_match ? 'ok-t' : 'err-t'],
+        ['Subject (CN)', esc(d.subject || '–')], ['Issuer', esc(d.issuer) + (d.self_signed ? ' <span class="tag warn">self-signed</span>' : '')],
         ...(d.san?.length ? [[`SAN (${d.san.length})`, `<span class="mono small">${esc(d.san.slice(0, 40).join(', '))}${d.san.length > 40 ? ' …' : ''}</span>`, 'wide']] : []),
       ]);
     } catch (e) { out.innerHTML = errBox(e.message); }
@@ -1173,7 +1509,7 @@ function portal(CFG) {
       map.get(key).links.push(l);
     });
     sslItems = [...map.values()];
-    if (!sslItems.length) { $('sslall-out').innerHTML = '<p class="small muted">Ingen https-lenker.</p>'; return; }
+    if (!sslItems.length) { $('sslall-out').innerHTML = '<p class="small muted">No https links.</p>'; return; }
     btn.disabled = true;
     renderSsl();
     const q = [...sslItems];
@@ -1192,17 +1528,17 @@ function portal(CFG) {
     const rank = (x) => (!x.r ? 1e9 : x.r.error ? 1e8 : x.r.days_left);
     const done = sslItems.filter((x) => x.r), ok = done.filter((x) => !x.r.error);
     const exp = ok.filter((x) => x.r.days_left <= 0).length, soon = ok.filter((x) => x.r.days_left > 0 && x.r.days_left <= 30).length;
-    $('sslall-sum').innerHTML = `${done.length}/${sslItems.length} sjekket · <span class="err-t">${exp} utløpt</span> · <span class="warn-t">${soon} ≤ 30 dager</span> · <span class="ok-t">${ok.length - exp - soon} OK</span>${done.length - ok.length ? ` · ${done.length - ok.length} feilet` : ''}`;
+    $('sslall-sum').innerHTML = `${done.length}/${sslItems.length} checked · <span class="err-t">${exp} expired</span> · <span class="warn-t">${soon} ≤ 30 days</span> · <span class="ok-t">${ok.length - exp - soon} OK</span>${done.length - ok.length ? ` · ${done.length - ok.length} failed` : ''}`;
     const rows = [...sslItems].sort((a, b) => rank(a) - rank(b)).map((x) => {
       const used = x.links.slice(0, 2).map((l) => `${esc(l.client || L('links.group'))} – ${esc(l.title)}`).join('<br>') + (x.links.length > 2 ? `<br><span class="muted">+${x.links.length - 2}</span>` : '');
       if (!x.r) return `<tr><td><span class="badge">…</span></td><td class="mono">${esc(x.key)}</td><td class="small">${used}</td><td></td><td></td><td></td></tr>`;
-      if (x.r.error) return `<tr><td><span class="badge">FEIL</span></td><td class="mono">${esc(x.key)}</td><td class="small">${used}</td><td></td><td class="small muted">${esc(x.r.error)}</td><td></td></tr>`;
+      if (x.r.error) return `<tr><td><span class="badge">ERROR</span></td><td class="mono">${esc(x.key)}</td><td class="small">${used}</td><td></td><td class="small muted">${esc(x.r.error)}</td><td></td></tr>`;
       const d = x.r.days_left, c = d <= 0 ? 'down' : d <= 30 ? 'warn' : 'up';
       return `<tr><td><span class="badge ${c}">${d}</span></td><td class="mono">${esc(x.key)}</td><td class="small">${used}</td>
-        <td>${x.r.name_match ? `<span class="ok-t" title="Navnet stemmer">${icon('check')}</span>` : `<span class="err-t" title="Navnet stemmer ikke">${icon('x')}</span>`}</td>
-        <td class="small">${esc(x.r.issuer)}${x.r.self_signed ? ' <span class="tag warn">selvsignert</span>' : ''}</td><td class="mono nowrap">${esc(x.r.valid_to)}</td></tr>`;
+        <td>${x.r.name_match ? `<span class="ok-t" title="Navnet stemmer">${icon('check')}</span>` : `<span class="err-t" title="The name does not match">${icon('x')}</span>`}</td>
+        <td class="small">${esc(x.r.issuer)}${x.r.self_signed ? ' <span class="tag warn">self-signed</span>' : ''}</td><td class="mono nowrap">${esc(x.r.valid_to)}</td></tr>`;
     }).join('');
-    $('sslall-out').innerHTML = `<div class="tablewrap"><table class="list compact"><thead><tr><th>Dager</th><th>Vert</th><th>Brukes av</th><th>Navn</th><th>Utsteder</th><th>Utløper</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    $('sslall-out').innerHTML = `<div class="tablewrap"><table class="list compact"><thead><tr><th>Days</th><th>Host</th><th>Used by</th><th>Name</th><th>Issuer</th><th>Expires</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   }
 
   // -------------------------------------------------------------
@@ -1222,7 +1558,7 @@ function portal(CFG) {
   function runDiff(quiet = false) {
     const out = $('diff-out'), sum = $('diff-sum'), A = $('diff-a').value, B = $('diff-b').value;
     if (!A && !B) { out.innerHTML = ''; sum.innerHTML = ''; return; }
-    if (typeof Diff === 'undefined') { out.innerHTML = errBox('Diff-biblioteket mangler (vendor/diff.min.js).'); return; }
+    if (typeof Diff === 'undefined') { out.innerHTML = errBox('The diff library is missing (vendor/diff.min.js).'); return; }
     const forti = $('diff-forti').checked, fold = $('diff-fold').checked;
     const parts = Diff.diffLines(prep(A, forti), prep(B, forti), { ignoreWhitespace: $('diff-ws').checked });
     const rows = [];
@@ -1237,8 +1573,8 @@ function portal(CFG) {
       } else if (p.removed) { del += ls.length; ls.forEach((t) => rows.push({ k: 'm', l: t, a: ln++, b: '' })); }
       else { add += ls.length; ls.forEach((t) => rows.push({ k: 'm', r: t, a: '', b: rn++ })); }
     }
-    if (!add && !del) { sum.innerHTML = `<span class="ok-t">${icon('check')} Ingen forskjeller</span>`; out.innerHTML = ''; return; }
-    sum.innerHTML = `<span class="ok-t">+${add}</span> <span class="err-t">−${del}</span> <span class="muted">linjer</span>`;
+    if (!add && !del) { sum.innerHTML = `<span class="ok-t">${icon('check')} No differences</span>`; out.innerHTML = ''; return; }
+    sum.innerHTML = `<span class="ok-t">+${add}</span> <span class="err-t">−${del}</span> <span class="muted">lines</span>`;
     const cell = (n, h, c) => `<td class="ln">${n}</td><td class="${c}">${h}</td>`;
     const row = (r) => {
       if (r.k === 's') return `<tr>${cell(r.a, esc(r.l), '')}${cell(r.b, esc(r.r), '')}</tr>`;
@@ -1258,7 +1594,7 @@ function portal(CFG) {
         const head = i === 0 ? 0 : 3, tail = j === rows.length ? 0 : 3;
         if (j - i > head + tail + 1) {
           for (let k = i; k < i + head; k++) html += row(rows[k]);
-          html += `<tr class="fold"><td colspan="4">⋯ ${j - i - head - tail} uendrede linjer ⋯</td></tr>`;
+          html += `<tr class="fold"><td colspan="4">⋯ ${j - i - head - tail} unchanged lines ⋯</td></tr>`;
           for (let k = j - tail; k < j; k++) html += row(rows[k]);
         } else for (let k = i; k < j; k++) html += row(rows[k]);
         i = j;
@@ -1273,8 +1609,8 @@ function portal(CFG) {
   $('diff-patch').addEventListener('click', async (e) => {
     if (typeof Diff === 'undefined') return;
     const forti = $('diff-forti').checked;
-    const patch = Diff.createTwoFilesPatch('før', 'etter', prep($('diff-a').value, forti), prep($('diff-b').value, forti), '', '', { context: 3 });
-    flashBtn(e.currentTarget, await copyText(patch), 'Unified diff kopiert');
+    const patch = Diff.createTwoFilesPatch('before', 'after', prep($('diff-a').value, forti), prep($('diff-b').value, forti), '', '', { context: 3 });
+    flashBtn(e.currentTarget, await copyText(patch), 'Unified diff copied');
   });
 
   // -------------------------------------------------------------
@@ -1287,23 +1623,26 @@ function portal(CFG) {
   let cmdHits = [], cmdIdx = 0;
   function cmdNavItems() {
     return [
-      { kind: 'nav', title: L('nav.links'), sub: 'Oversikt over alle lenker', group: 'Visning', run: () => setView('links') },
-      { kind: 'nav', title: L('nav.monitor'), sub: 'Live status og svartidsgraf', group: 'Visning', run: () => setView('monitor') },
-      { kind: 'nav', title: L('calc.vlsm'), sub: 'Subnett og oppdeling', group: L('nav.calc'), run: () => setView('calc', 'vlsm') },
-      { kind: 'nav', title: L('calc.agg'), sub: 'IP-oppslag og CIDR-summering', group: L('nav.calc'), run: () => setView('calc', 'agg') },
-      { kind: 'nav', title: L('calc.mask'), sub: 'Maske, wildcard, Cisco ACL og FortiGate', group: L('nav.calc'), run: () => setView('calc', 'mask') },
-      { kind: 'nav', title: L('calc.mac'), sub: 'MAC-formatering og IEEE OUI', group: L('nav.calc'), run: () => setView('calc', 'mac') },
-      { kind: 'nav', title: L('calc.pw'), sub: 'Passord- og PSK-generator', group: L('nav.calc'), run: () => setView('calc', 'pw') },
-      { kind: 'nav', title: L('tools.scan'), sub: 'Parallell TCP-portskanner', group: L('nav.tools'), run: () => setView('tools', 'scan') },
-      { kind: 'nav', title: L('tools.ping'), sub: 'Ping med pakketap og jitter', group: L('nav.tools'), run: () => setView('tools', 'ping') },
-      { kind: 'nav', title: L('tools.dns'), sub: 'DNS-oppslag (nslookup)', group: L('nav.tools'), run: () => setView('tools', 'dns') },
-      { kind: 'nav', title: L('tools.mail'), sub: 'MX, SPF, DMARC og DKIM', group: L('nav.tools'), run: () => setView('tools', 'mail') },
-      { kind: 'nav', title: L('tools.ssl'), sub: 'Sjekk sertifikat for én vert', group: L('nav.tools'), run: () => setView('tools', 'ssl') },
-      { kind: 'nav', title: L('tools.sslall'), sub: 'Utløpsoversikt for alle HTTPS-lenker', group: L('nav.tools'), run: () => setView('tools', 'sslall') },
-      { kind: 'nav', title: L('nav.diff'), sub: 'Config-diff med FortiOS-filter', group: 'Visning', run: () => setView('diff') },
-      { kind: 'nav', title: L('top.admin'), sub: 'Tekster, innstillinger, backup og intern DNS', group: 'Admin', run: () => { location.href = 'admin.php'; } },
-      { kind: 'nav', title: L('vuln.title'), sub: 'Sårbarhetsskanner – funn, verter og mål', group: 'Admin', run: () => { location.href = 'admin.php?p=scan'; } },
-      { kind: 'nav', title: 'FortiGate', sub: 'SNMPv3-enheter på forsiden', group: 'Admin', run: () => { location.href = 'admin.php?p=fgt'; } },
+      { kind: 'nav', title: L('nav.links'), sub: 'Overview of all links', group: 'View', run: () => setView('links') },
+      { kind: 'nav', title: L('nav.monitor'), sub: 'Monitoring from the server', group: 'View', run: () => setView('monitor') },
+      { kind: 'nav', title: L('calc.vlsm'), sub: 'Subnets and splitting', group: L('tools.g.calc'), run: () => setView('tools', 'vlsm') },
+      { kind: 'nav', title: L('calc.agg'), sub: 'IP lookup and CIDR summarisation', group: L('tools.g.calc'), run: () => setView('tools', 'agg') },
+      { kind: 'nav', title: L('calc.mask'), sub: 'Mask, wildcard, Cisco ACL and FortiGate', group: L('tools.g.calc'), run: () => setView('tools', 'mask') },
+      { kind: 'nav', title: L('calc.mac'), sub: 'MAC formatting and IEEE OUI', group: L('tools.g.calc'), run: () => setView('tools', 'mac') },
+      { kind: 'nav', title: L('calc.pw'), sub: 'Password and PSK generator', group: L('nav.tools'), run: () => setView('tools', 'pw') },
+      { kind: 'nav', title: L('tools.scan'), sub: 'Parallel TCP port scanner', group: L('nav.tools'), run: () => setView('tools', 'scan') },
+      { kind: 'nav', title: L('tools.ping'), sub: 'Ping with packet loss and jitter', group: L('nav.tools'), run: () => setView('tools', 'ping') },
+      { kind: 'nav', title: L('tools.dns'), sub: 'DNS lookup (nslookup)', group: L('nav.tools'), run: () => setView('tools', 'dns') },
+      { kind: 'nav', title: L('tools.mail'), sub: 'MX, SPF, DMARC and DKIM', group: L('nav.tools'), run: () => setView('tools', 'mail') },
+      { kind: 'nav', title: L('tools.ssl'), sub: 'Check the certificate of one host', group: L('nav.tools'), run: () => setView('tools', 'ssl') },
+      { kind: 'nav', title: L('tools.sslall'), sub: 'Expiry overview for all HTTPS links', group: L('nav.tools'), run: () => setView('tools', 'sslall') },
+      { kind: 'nav', title: L('tools.diff'), sub: 'Config diff with FortiOS filter', group: L('nav.tools'), run: () => setView('tools', 'diff') },
+      { kind: 'nav', title: L('top.admin'), sub: 'Texts, settings, backup and internal DNS', group: 'Admin', run: () => { location.href = 'admin.php'; } },
+      { kind: 'nav', title: 'Security', sub: 'Vulnerabilities, devices, scans and agents', group: 'Admin', run: () => { location.href = 'security.php'; } },
+      { kind: 'nav', title: 'Security › Findings', sub: 'All open findings, filter and accept', group: 'Admin', run: () => { location.href = 'security.php?t=funn'; } },
+      { kind: 'nav', title: 'Security › Network scan', sub: 'Scan now, targets and schedule', group: 'Admin', run: () => { location.href = 'security.php?t=net'; } },
+      { kind: 'nav', title: 'Security › Agents', sub: 'Machines with an agent, add an agent', group: 'Admin', run: () => { location.href = 'security.php?t=agents'; } },
+      { kind: 'nav', title: 'FortiGate', sub: 'SNMPv3 devices on the front page', group: 'Admin', run: () => { location.href = 'admin.php?p=fgt'; } },
     ];
   }
   function renderCmd() {
@@ -1318,7 +1657,7 @@ function portal(CFG) {
     cmdIdx = Math.min(cmdIdx, Math.max(0, cmdHits.length - 1));
 
     if (!cmdHits.length) {
-      cmdList.innerHTML = `<div class="cmd-empty">Ingen treff for «${esc(cmdQ.value.trim())}»</div>`;
+      cmdList.innerHTML = `<div class="cmd-empty">No matches for «${esc(cmdQ.value.trim())}»</div>`;
       return;
     }
     cmdList.innerHTML = cmdHits.map((it, i) => {
@@ -1331,8 +1670,8 @@ function portal(CFG) {
           ? `<span class="dot${st !== 'pending' ? ' ' + st : ''}"></span>`
           : `<span class="lic">${icon(linkIcon(it.link.url))}</span>`;
         if (s && s.up) meta = `<span class="lms up">${fmtMs(s.latency)} ms</span>`;
-        else if (s && s.hostUp) meta = '<span class="lms warn">TJENESTE</span>';
-        else if (s) meta = '<span class="lms down">NEDE</span>';
+        else if (s && s.hostUp) meta = '<span class="lms warn">SERVICE</span>';
+        else if (s) meta = '<span class="lms down">DOWN</span>';
       }
       return `<button type="button" class="cmd-item${i === cmdIdx ? ' sel' : ''}" data-cidx="${i}" role="option" aria-selected="${i === cmdIdx}">
         <span class="ci-main">${lead}<span class="ci-title">${esc(it.title)}</span><span class="ci-sub mono">${esc(it.sub)}</span></span>
@@ -1346,7 +1685,7 @@ function portal(CFG) {
     cmdDlg.close();
     if (it.kind === 'nav') { it.run(); return; }
     const url = it.link.url || '';
-    if (copyOnly) { toast((await copyText(url)) ? 'Kopiert: ' + url : 'Kunne ikke kopiere', 'ok', 2200); return; }
+    if (copyOnly) { toast((await copyText(url)) ? 'Copied: ' + url : 'Could not copy', 'ok', 2200); return; }
     const href = safeHref(url);
     if (href === '#') return;
     if (isHttp(url)) window.open(href, '_blank', 'noopener,noreferrer');
@@ -1396,17 +1735,17 @@ function portal(CFG) {
   // -------------------------------------------------------------
   //  Brannmurer: live data fra FortiGate via SNMPv3 (a=fgt)
   // -------------------------------------------------------------
-  const nf = new Intl.NumberFormat('nb-NO');
+  const nf = new Intl.NumberFormat('en-GB');
   function fmtBps(b) {
     if (b == null) return '–';
     const u = ['bit/s', 'kbit/s', 'Mbit/s', 'Gbit/s'];
     let i = 0; while (b >= 1000 && i < u.length - 1) { b /= 1000; i++; }
-    return `${b >= 100 || i === 0 ? Math.round(b) : b.toFixed(1).replace('.', ',')} ${u[i]}`;
+    return `${b >= 100 || i === 0 ? Math.round(b) : b.toFixed(1)} ${u[i]}`;
   }
   function fmtUptime(s) {
     if (!s) return '–';
     const d = Math.floor(s / 86400), t = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
-    return d ? `${d} d ${t} t` : t ? `${t} t ${m} min` : `${m} min`;
+    return d ? `${d} d ${t} h` : t ? `${t} h ${m} min` : `${m} min`;
   }
   // «v7.6.9,build3752,261124 (GA.M)» → «FortiOS 7.6.9 · build 3752»
   function fmtVer(v) {
@@ -1427,13 +1766,13 @@ function portal(CFG) {
       <span class="ring-val">${v == null ? '–' : p}<small>%</small></span><span class="ring-lbl">${esc(label)}</span></div>`;
   }
   function spark(hist) {
-    if (!hist || hist.length < 2) return `<div class="fw-spark empty">${esc(L('fgt.traffic'))} – samler data …</div>`;
+    if (!hist || hist.length < 2) return `<div class="fw-spark empty">${esc(L('fgt.traffic'))} – collecting data …</div>`;
     const W = 300, H = 56, max = Math.max(1, ...hist.map((h) => Math.max(h[1], h[2])));
     const x = (i) => (i / (hist.length - 1)) * W, y = (v) => H - 3 - (v / max) * (H - 8);
     const line = (k) => hist.map((h, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(h[k]).toFixed(1)}`).join('');
     const last = hist[hist.length - 1];
     const mins = Math.max(1, Math.round((last[0] - hist[0][0]) / 60));
-    return `<div class="fw-spark" title="${esc(L('fgt.traffic'))} siste ${mins} min · maks ${fmtBps(max)}"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+    return `<div class="fw-spark" title="${esc(L('fgt.traffic'))} last ${mins} min · max ${fmtBps(max)}"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
         <path class="sp-area" d="${line(1)}L${W},${H}L0,${H}Z"/><path class="sp-in" d="${line(1)}"/><path class="sp-out" d="${line(2)}"/></svg>
       <div class="sp-legend"><span class="sp-k k-in">↓ ${fmtBps(last[1])}</span><span class="sp-k k-out">↑ ${fmtBps(last[2])}</span><span class="muted">${mins} min</span></div></div>`;
   }
@@ -1451,20 +1790,23 @@ function portal(CFG) {
         <p class="fw-err small">${esc(d.error || '')}</p>`;
     }
     const allSync = d.ha.every((m) => m.sync);
-    const ha = d.ha_mode > 1 ? `<span class="tag ${allSync ? 'new' : 'warn'}" title="${esc(d.ha.map((m) => `${m.name}: ${m.sync ? 'synk' : 'ikke synk'} · CPU ${m.cpu} % · minne ${m.mem} %`).join('\n'))}">HA ${d.ha_mode === 2 ? 'A-A' : 'A-P'} · ${d.ha.length} ${allSync ? '✓' : '!'}</span>` : '';
+    const ha = d.ha_mode > 1 ? `<span class="tag ${allSync ? 'new' : 'warn'}" title="${esc(d.ha.map((m) => `${m.name}: ${m.sync ? 'in sync' : 'not in sync'} · CPU ${m.cpu} % · memory ${m.mem} %`).join('\n'))}">HA ${d.ha_mode === 2 ? 'A-A' : 'A-P'} · ${d.ha.length} ${allSync ? '✓' : '!'}</span>` : '';
     const sub = [fmtModel(d.serial), fmtVer(d.version)].filter(Boolean).join(' · ');
-    const tip = [d.sysname && `Vertsnavn: ${d.sysname}`, d.serial && `Serienr: ${d.serial}`, d.host].filter(Boolean).join('\n');
-    const since = d.uptime ? new Date(Date.now() - d.uptime * 1000).toLocaleDateString('nb-NO', { day: 'numeric', month: 'short' }) : '';
+    const tip = [d.sysname && `Hostname: ${d.sysname}`, d.serial && `Serial: ${d.serial}`, d.host].filter(Boolean).join('\n');
+    const since = d.uptime ? new Date(Date.now() - d.uptime * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : '';
     const vpn = d.vpn_total
-      ? `<div class="${d.vpn_down.length ? 'wn' : 'ok'}" title="${esc(d.vpn_down.length ? 'Nede: ' + d.vpn_down.join(', ') : 'Alle tunneler oppe')}"><span>${esc(L('fgt.vpn'))}</span><b>${d.vpn_up}<small>/${d.vpn_total}</small></b><small>${d.vpn_down.length ? esc(d.vpn_down.slice(0, 2).join(', ')) + (d.vpn_down.length > 2 ? ' …' : '') + ' nede' : 'alle oppe'}</small></div>`
+      ? `<div class="${d.vpn_down.length ? 'wn' : 'ok'}" title="${esc(d.vpn_down.length ? 'Down: ' + d.vpn_down.join(', ') : 'All tunnels up')}"><span>${esc(L('fgt.vpn'))}</span><b>${d.vpn_up}<small>/${d.vpn_total}</small></b><small>${d.vpn_down.length ? esc(d.vpn_down.slice(0, 2).join(', ')) + (d.vpn_down.length > 2 ? ' …' : '') + ' down' : 'all up'}</small></div>`
       : '';
+    const slaOf = (n) => (d.sla || []).find((x) => x.if === n);
     const ifs = d.ifs.map((i) => {
+      const q = slaOf(i.name), isSl = d.starlink && d.starlink.if === i.name;
+      const qTag = q ? `<span class="if-sla ${slaLvl(q)}" title="${esc(`SD-WAN health check «${q.check}»: ${q.up ? 'up' : 'DOWN'} · latency ${q.lat ?? '–'} ms · jitter ${q.jit ?? '–'} ms · packet loss ${q.loss ?? '–'} %`)}">${q.up ? `${q.lat != null ? Math.round(q.lat) + ' ms' : '–'} · ${fmtPct(q.loss)}` : 'SLA down'}</span>` : '';
       const peak = peakOf(d.id + '|' + i.name, i.in, i.out);
       const pin = i.in != null ? Math.min(100, (i.in / peak) * 100) : 0, pout = i.out != null ? Math.min(100, (i.out / peak) * 100) : 0;
       return `<div class="fw-if${i.up ? '' : ' down'}">
-          <span class="if-name"><span class="dot ${i.up ? 'up' : 'down'}"></span><b>${esc(i.name)}</b>${i.alias ? `<span class="muted"> ${esc(i.alias)}</span>` : ''}</span>
+          <span class="if-name"><span class="dot ${i.up ? 'up' : 'down'}"></span><b>${esc(i.name)}</b>${i.alias ? `<span class="muted"> ${esc(i.alias)}</span>` : ''}${isSl ? ' <span class="sl-mini">✦</span>' : ''}${qTag}</span>
           <span class="if-rate r-in">↓ ${fmtBps(i.in)}</span><span class="if-rate r-out">↑ ${fmtBps(i.out)}</span>
-          <svg class="if-bar" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><title>I forhold til toppen siste minutter</title><rect class="b-bg" width="100" height="6" rx="3"/><rect class="b-in" width="${pin.toFixed(2)}" height="3" rx="1.5"/><rect class="b-out" y="3" width="${pout.toFixed(2)}" height="3" rx="1.5"/></svg>
+          <svg class="if-bar" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><title>Relative to the peak in recent minutes</title><rect class="b-bg" width="100" height="6" rx="3"/><rect class="b-in" width="${pin.toFixed(2)}" height="3" rx="1.5"/><rect class="b-out" y="3" width="${pout.toFixed(2)}" height="3" rx="1.5"/></svg>
         </div>`;
     }).join('');
     return `<header class="fw-top"><span class="dot up"></span>
@@ -1473,12 +1815,27 @@ function portal(CFG) {
         <div class="fw-left">
           <div class="fw-mid">${ring(d.cpu, L('fgt.cpu'))}${ring(d.mem, L('fgt.mem'))}${spark(d.hist)}</div>
           <div class="fw-stats${vpn ? '' : ' two'}">
-            <div><span>${esc(L('fgt.sessions'))}</span><b>${d.sessions == null ? '–' : nf.format(d.sessions)}</b><small>${d.ses_rate == null ? '' : nf.format(d.ses_rate) + ' nye/s'}</small></div>
+            <div><span>${esc(L('fgt.sessions'))}</span><b>${d.sessions == null ? '–' : nf.format(d.sessions)}</b><small>${d.ses_rate == null ? '' : nf.format(d.ses_rate) + ' new/s'}</small></div>
             ${vpn}
-            <div><span>${esc(L('fgt.uptime'))}</span><b>${fmtUptime(d.uptime)}</b><small>${since ? 'siden ' + esc(since) : ''}</small></div>
+            <div><span>${esc(L('fgt.uptime'))}</span><b>${fmtUptime(d.uptime)}</b><small>${since ? 'since ' + esc(since) : ''}</small></div>
           </div>
         </div>
         ${ifs ? `<div class="fw-ifs">${ifs}</div>` : ''}
+      </div>
+      ${d.starlink ? slStrip(d.starlink) : ''}`;
+  }
+  const fmtPct = (v, dec = 1) => (v == null ? '–' : (Math.round(v * 10 ** dec) / 10 ** dec).toString() + ' %');
+  const slaLvl = (q) => (!q.up ? 'dn' : (q.loss ?? 0) >= 2 || (q.lat ?? 0) > 150 ? 'wn' : 'ok');
+  // Starlink-stripe nederst på brannmurkortet
+  function slStrip(sl) {
+    if (!sl.ok) return `<div class="fw-sl lvl-dn"><span class="sl-logo">✦ Starlink</span><span class="sl-state">No contact</span><span class="muted sl-err">${esc(sl.error || '')}</span></div>`;
+    return `<div class="fw-sl lvl-${esc(sl.level)}" title="${esc(`Starlink ${sl.sw || ''}${sl.gps_sats != null ? ' · GPS ' + sl.gps_sats + ' satellites' : ''}`)}">
+        <span class="sl-logo">✦ Starlink</span><span class="sl-state">${esc(sl.state)}</span>
+        <span><small>ping</small> ${sl.lat != null ? Math.round(sl.lat) + ' ms' : '–'}</span>
+        <span><small>loss</small> ${fmtPct(sl.drop != null ? sl.drop * 100 : null, 2)}</span>
+        <span><small>obstructed</small> ${fmtPct(sl.obs != null ? sl.obs * 100 : null, 2)}</span>
+        <span class="sl-rate"><small>↓</small> ${fmtBps(sl.down)} <small>↑</small> ${fmtBps(sl.up)}</span>
+        ${(sl.alerts || []).map((a) => `<span class="tag warn">${esc(a)}</span>`).join('')}
       </div>`;
   }
   let fwBusy = false;
@@ -1510,10 +1867,292 @@ function portal(CFG) {
   }
 
   // -------------------------------------------------------------
+  //  Detaljvindu for brannmur: historikk (7 dager), grensesnitt, VPN, HA og hendelser
+  // -------------------------------------------------------------
+  const fwDlg = $('fw-dlg');
+  let fdId = null, fdRange = '24h', fdTimer = null, fdIf = '', fdSky;
+  const fmtTime = (t, range) => {
+    const d = new Date(t * 1000);
+    return range === '7d' ? d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric' }) + ' ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+      : d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  };
+  const fmtNum = (v, unit) => (v == null ? '–' : unit === 'bps' ? fmtBps(v) : unit === '%' ? `${Math.round(v)} %`
+    : unit === 'ms' ? `${v < 10 ? (Math.round(v * 10) / 10).toString() : Math.round(v)} ms`
+    : unit === 'pct' ? `${(Math.round(v * 100) / 100).toString()} %` : nf.format(Math.round(v)));
+
+  // Linjegraf i SVG med akser, brudd ved manglende data og hover-verdier
+  function lineChart(title, t, series, unit, opts = {}) {
+    // Bredden i viewBox = faktisk bredde i piksler, så tekst og streker ikke strekkes
+    const W = Math.max(280, Math.round(opts.w || 640)), H = opts.h || 170, L = unit === 'bps' ? 74 : 44, R = 8, T = 10, B = 22;
+    const vals = series.flatMap((s) => s.v.filter((x) => x != null));
+    let max = opts.max ?? Math.max(1, ...vals) * 1.08;
+    if (opts.max == null) {   // «pent» steg: 1, 2, 2,5 eller 5 × 10^n, heltall for antall
+      const raw = max / 4, p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
+      let step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+      if (unit === 'n') step = Math.max(1, Math.ceil(step));
+      max = step * 4;
+    }
+    const n = t.length;
+    const x = (i) => L + (n > 1 ? (i / (n - 1)) * (W - L - R) : 0);
+    const y = (v) => T + (1 - v / max) * (H - T - B);
+    const path = (v) => { let d = '', pen = false; v.forEach((val, i) => { if (val == null) { pen = false; return; } d += `${pen ? 'L' : 'M'}${x(i).toFixed(1)},${y(val).toFixed(1)}`; pen = true; }); return d; };
+    const area = (v) => { const segs = []; let cur = []; v.forEach((val, i) => { if (val == null) { if (cur.length) segs.push(cur); cur = []; } else cur.push(i); }); if (cur.length) segs.push(cur);
+      return segs.filter((s) => s.length > 1).map((s) => `M${x(s[0]).toFixed(1)},${y(0)}` + s.map((i) => `L${x(i).toFixed(1)},${y(v[i]).toFixed(1)}`).join('') + `L${x(s[s.length - 1]).toFixed(1)},${y(0)}Z`).join(''); };
+    let grid = '';
+    for (let k = 0; k <= 4; k++) { const v = (max * k) / 4, yy = y(v); grid += `<line class="ch-grid" x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/><text class="ch-y" x="${L - 6}" y="${yy + 3}">${esc(fmtNum(v, unit))}</text>`; }
+    for (let k = 0; k < 5 && n > 1; k++) { const i = Math.round((k / 4) * (n - 1)); grid += `<text class="ch-x" x="${x(i)}" y="${H - 5}" text-anchor="${k === 0 ? 'start' : k === 4 ? 'end' : 'middle'}">${esc(fmtTime(t[i], opts.range || fdRange))}</text>`; }
+    // Perioder uten svar (ok = 0) skraveres
+    let gaps = '';
+    if (opts.ok) opts.ok.forEach((o, i) => { if (o === 0) gaps += `<rect class="ch-down" x="${x(i) - (W - L - R) / Math.max(1, n - 1) / 2}" y="${T}" width="${Math.max(1, (W - L - R) / Math.max(1, n - 1))}" height="${H - T - B}"/>`; });
+    const lines = series.map((s, k) => `${k === 0 && opts.area ? `<path class="ch-area" d="${area(s.v)}"/>` : ''}<path class="ch-line ${s.cls}" d="${path(s.v)}"/>`).join('');
+    const legend = series.map((s) => `<span class="ch-k ${s.cls}">${esc(s.name)}</span>`).join('');
+    const data = esc(JSON.stringify({ t, s: series.map((s) => ({ n: s.name, c: s.cls, v: s.v })), unit, L, R, W }));
+    return `<div class="chart"><div class="ch-head"><b>${esc(title)}</b><span class="ch-legend">${legend}</span></div>
+      <div class="ch-wrap" data-chart="${data}"><svg viewBox="0 0 ${W} ${H}" class="ch-svg">${gaps}${grid}${lines}<line class="ch-cursor" x1="0" x2="0" y1="${T}" y2="${H - B}" visibility="hidden"/></svg><div class="ch-tip" hidden></div></div></div>`;
+  }
+  // Hover: finn nærmeste punkt og vis verdiene
+  fwDlg?.addEventListener('mousemove', chartHover);
+  function chartHover(e) {
+    const w = e.target.closest('.ch-wrap');
+    e.currentTarget.querySelectorAll('.ch-wrap').forEach((o) => { if (o !== w) { o.querySelector('.ch-tip').hidden = true; o.querySelector('.ch-cursor').setAttribute('visibility', 'hidden'); } });
+    if (!w) return;
+    const d = JSON.parse(w.dataset.chart), r = w.getBoundingClientRect();
+    const sx = ((e.clientX - r.left) / r.width) * d.W;
+    const n = d.t.length; if (n < 2) return;
+    const i = Math.max(0, Math.min(n - 1, Math.round(((sx - d.L) / (d.W - d.L - d.R)) * (n - 1))));
+    const cx = d.L + (i / (n - 1)) * (d.W - d.L - d.R);
+    const cur = w.querySelector('.ch-cursor'); cur.setAttribute('x1', cx); cur.setAttribute('x2', cx); cur.setAttribute('visibility', 'visible');
+    const tip = w.querySelector('.ch-tip');
+    tip.innerHTML = `<b>${esc(new Date(d.t[i] * 1000).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}</b>` + d.s.map((s) => `<span class="ch-k ${s.c}">${esc(s.n)}: ${esc(fmtNum(s.v[i], d.unit))}</span>`).join('');
+    tip.hidden = false;
+    const px = (cx / d.W) * r.width;
+    tip.style.left = Math.min(r.width - tip.offsetWidth - 4, Math.max(4, px + 12)) + 'px';
+  }
+  fwDlg?.addEventListener('mouseleave', () => fwDlg.querySelectorAll('.ch-tip').forEach((t) => { t.hidden = true; }));
+
+  async function loadFwDetail() {
+    if (!fdId) return;
+    let d;
+    try { d = await api({ a: 'fgt_detail', id: fdId, range: fdRange, map: fdSky === undefined ? 1 : 0 }); if (d.error) throw new Error(d.error); }
+    catch (e) { $('fd-body').innerHTML = errBox('Could not fetch data: ' + e.message); return; }
+    const v = d.dev, h = d.hist, s = h.series;
+    $('fd-name').textContent = v.name;
+    $('fd-dot').className = 'dot ' + (v.ok ? 'up' : 'down');
+    $('fd-sub').textContent = [fmtModel(v.serial), fmtVer(v.version), v.sysname, v.serial, v.host].filter(Boolean).join(' · ');
+    const ifNames = Object.keys(h.ifs);
+    if (fdIf && !h.ifs[fdIf]) fdIf = '';
+    const trIn = fdIf ? h.ifs[fdIf].in : s.in, trOut = fdIf ? h.ifs[fdIf].out : s.out;
+    const avg = (a) => { const f = a.filter((x) => x != null); return f.length ? f.reduce((p, c) => p + c, 0) / f.length : null; };
+    const peak = (a) => { const f = a.filter((x) => x != null); return f.length ? Math.max(...f) : null; };
+    const avail = s.ok.filter((o) => o != null); const up = avail.length ? (100 * avail.filter((o) => o === 1).length) / avail.length : null;
+    const evIco = { ok: '✓', dn: '✕', wn: '!', info: 'i' };
+    const allIfs = [...d.ifs].sort((a, b) => ((b.in || 0) + (b.out || 0)) - ((a.in || 0) + (a.out || 0)) || a.name.localeCompare(b.name));
+    const vpn = Object.entries(d.vpn || {}).sort((a, b) => (a[1] === b[1] ? a[0].localeCompare(b[0]) : a[1] ? 1 : -1));
+    const empty = !h.samples;
+    const bw = $('fd-body').clientWidth - 36, narrow = bw < 860;
+    const cw = { w: bw - 26, h: 210 }, hw = { w: narrow ? bw - 26 : (bw - 12) / 2 - 26 };
+    const cls = ['c-s0', 'c-s1', 'c-s2', 'c-s3', 'c-s4', 'c-s5'];
+
+    // SD-WAN-helsesjekker: nå-verdier + historikk per medlem
+    const slaKeys = Object.keys(h.sla || {});
+    const slaNow = v.sla || [];
+    const slaSection = slaNow.length || slaKeys.length ? `
+      <h3 class="fd-sec">SD-WAN health checks</h3>
+      <div class="fd-charts">
+        <div class="fd-wide">
+          <table class="fd-table fd-sla"><thead><tr><th>Member</th><th>Health check</th><th>Status</th><th class="r">Latency</th><th class="r">Jitter</th><th class="r">Packet loss</th></tr></thead><tbody>
+          ${slaNow.map((q) => `<tr><td><b>${esc(q.if)}</b>${v.starlink && v.starlink.if === q.if ? ' <span class="sl-mini">✦ Starlink</span>' : ''}</td><td class="muted">${esc(q.check)}</td><td>${q.up ? '<span class="tag new">up</span>' : '<span class="tag gone">down</span>'}</td>
+            <td class="r ${slaLvl(q) === 'wn' && (q.lat ?? 0) > 150 ? 'wn' : ''}">${q.lat != null ? q.lat.toString() + ' ms' : '–'}</td><td class="r">${q.jit != null ? q.jit.toString() + ' ms' : '–'}</td>
+            <td class="r ${(q.loss ?? 0) >= 2 ? 'wn' : ''}">${fmtPct(q.loss, 2)}</td></tr>`).join('')}
+          </tbody></table>
+        </div>
+        ${slaKeys.length ? lineChart('Latency per WAN (ms)', s.t, slaKeys.map((k, i) => ({ name: k.split('|')[0], cls: cls[i % 6], v: h.sla[k].lat })), 'ms', { ok: s.ok, ...hw }) : ''}
+        ${slaKeys.length ? lineChart('Packet loss per WAN (%)', s.t, slaKeys.map((k, i) => ({ name: k.split('|')[0], cls: cls[i % 6], v: h.sla[k].loss })), 'pct', { ok: s.ok, ...hw }) : ''}
+      </div>` : '';
+
+    // Starlink: status nå, historikk, varsler og himmelkart
+    const sl = v.starlink, hs = h.starlink;
+    let slSection = '';
+    if (sl) {
+      const slUp = hs ? (() => { const a = hs.ok.filter((o) => o != null); return a.length ? (100 * a.filter((o) => o === 1).length) / a.length : null; })() : null;
+      slSection = `
+      <h3 class="fd-sec">✦ Starlink${sl.if ? ` <span class="muted">– ${esc(sl.if)}</span>` : ''}</h3>
+      ${sl.ok ? `<div class="fd-kpis">
+        <div class="${sl.level}"><span>Status</span><b class="${sl.level === 'ok' ? '' : sl.level}">${esc(sl.state)}</b><small>${slUp != null ? 'connected ' + fmtPct(slUp, 2) + ' of the period' : 'uptime ' + fmtUptime(sl.uptime)}</small></div>
+        <div><span>Ping to Starlink</span><b>${sl.lat != null ? Math.round(sl.lat) + ' ms' : '–'}</b><small>loss ${fmtPct(sl.drop != null ? sl.drop * 100 : null, 2)}</small></div>
+        <div><span>Obstructed</span><b class="${(sl.obs ?? 0) > 0.01 ? 'wn' : ''}">${fmtPct(sl.obs != null ? sl.obs * 100 : null, 2)}</b><small>${sl.cob ? 'right now' : sl.obs_int ? 'about every ' + Math.round(sl.obs_int / 60) + ' min' : 'of the sky'}</small></div>
+        <div><span>Down / up now</span><b>${fmtBps(sl.down)}</b><small>up ${fmtBps(sl.up)}</small></div>
+        <div><span>GPS</span><b>${sl.gps_sats ?? '–'}</b><small>${sl.gps_ok === false ? 'invalid position' : 'satellites'}</small></div>
+        <div><span>Dish</span><b class="sm mono">${esc((sl.sw || '–').split('.').slice(0, 3).join('.'))}</b><small>${esc(sl.hw || '')}${sl.eth ? ' · ' + sl.eth + ' Mbit/s ethernet' : ''}</small></div>
+      </div>
+      ${sl.alerts?.length || sl.outage ? `<div class="fd-alerts">${sl.outage ? `<span class="tag gone">Out: ${esc(sl.outage.cause)}${sl.outage.dur ? ' · ' + Math.round(sl.outage.dur) + ' s' : ''}</span>` : ''}${(sl.alerts || []).map((a) => `<span class="tag warn">${esc(a)}</span>`).join('')}</div>` : ''}
+      ` : `<p class="fd-note small bad">Cannot reach the dish: ${esc(sl.error || '')}</p>`}
+      <div class="fd-charts">
+        ${hs ? lineChart('Starlink: ping (ms)', s.t, [{ name: 'Ping', cls: 'c-in', v: hs.lat }], 'ms', { ok: hs.ok, ...hw }) : ''}
+        ${hs ? lineChart('Starlink: packet loss and obstruction (%)', s.t, [{ name: 'Loss', cls: 'c-out', v: hs.drop }, { name: 'Obstructed', cls: 'c-mem', v: hs.obs }], 'pct', { ok: hs.ok, ...hw }) : ''}
+        ${hs ? `<div class="fd-wide">${lineChart('Starlink: traffic measured by the dish', s.t, [{ name: 'Down', cls: 'c-in', v: hs.down }, { name: 'Up', cls: 'c-out', v: hs.up }], 'bps', { area: true, ok: hs.ok, ...cw })}</div>` : ''}
+        <div class="chart sky"><div class="ch-head"><b>Sky map (obstructions)</b><span class="ch-legend"><span class="ch-k c-cpu">clear view</span><span class="ch-k c-dn">obstructed</span></span></div>
+          <canvas id="fd-sky" width="240" height="240"></canvas><p class="muted small" id="fd-sky-note">${d.skymap ? 'Seen from above: the centre is straight up, the edge is the horizon. Red areas are where the satellites are blocked.' : 'Fetching sky map …'}</p></div>
+      </div>`;
+    }
+
+    $('fd-body').innerHTML = `
+      <div class="fd-kpis">
+        <div><span>Availability</span><b class="${up != null && up < 99.5 ? 'wn' : ''}">${up == null ? '–' : up.toFixed(up >= 99.95 ? 0 : 2) + ' %'}</b><small>in the period</small></div>
+        <div><span>Traffic in</span><b>${fmtBps(avg(trIn))}</b><small>avg · peak ${fmtBps(peak(trIn))}</small></div>
+        <div><span>Traffic out</span><b>${fmtBps(avg(trOut))}</b><small>avg · peak ${fmtBps(peak(trOut))}</small></div>
+        <div><span>CPU</span><b>${v.cpu ?? '–'} %</b><small>avg ${fmtNum(avg(s.cpu), '%')} · peak ${fmtNum(peak(s.cpu), '%')}</small></div>
+        <div><span>Memory</span><b>${v.mem ?? '–'} %</b><small>${v.mem_mb ? Math.round(v.mem_mb / 1024) + ' GB' : ''}${v.disk != null ? ' · disk ' + v.disk + ' %' : ''}</small></div>
+        <div><span>Uptime</span><b>${fmtUptime(v.uptime)}</b><small>${v.ha_mode > 1 ? `HA ${v.ha_mode === 2 ? 'A-A' : 'A-P'} · ${v.ha.length} members` : 'standalone'}</small></div>
+      </div>
+      ${empty ? `<p class="fd-note muted small">No history yet. The collector stores one point per minute (linkportal-fgt.timer) – the charts fill up over time.</p>` : ''}
+      <div class="fd-charts">
+        <div class="fd-wide">
+          <div class="fd-ifsel">${['', ...ifNames].map((n) => `<button type="button" data-if="${esc(n)}" class="${n === fdIf ? 'on' : ''}">${n ? esc(n) : 'Sum WAN'}</button>`).join('')}</div>
+          ${lineChart('Traffic' + (fdIf ? ' – ' + fdIf : ''), s.t, [{ name: 'In', cls: 'c-in', v: trIn }, { name: 'Out', cls: 'c-out', v: trOut }], 'bps', { area: true, ok: s.ok, ...cw })}
+        </div>
+        ${lineChart('CPU and memory', s.t, [{ name: 'CPU', cls: 'c-cpu', v: s.cpu }, { name: 'Memory', cls: 'c-mem', v: s.mem }], '%', { max: 100, ok: s.ok, ...hw })}
+        ${lineChart('Sessions', s.t, [{ name: 'Sessions', cls: 'c-ses', v: s.ses }], 'n', { area: true, ok: s.ok, ...hw })}
+        ${s.vt.some((x) => x) ? lineChart('VPN tunnels up', s.t, [{ name: 'Up', cls: 'c-vpn', v: s.vu }, { name: 'Total', cls: 'c-tot', v: s.vt }], 'n', { ok: s.ok, ...hw }) : ''}
+        ${lineChart('New sessions per second', s.t, [{ name: 'New/s', cls: 'c-sr', v: s.sr }], 'n', { ok: s.ok, ...hw })}
+      </div>
+      ${slSection}
+      ${slaSection}
+      <div class="fd-grid">
+        <section class="fd-card">
+          <h3>Events <span class="muted">– ${d.events.length}</span></h3>
+          ${d.events.length ? `<ul class="fd-events">${d.events.map((e) => `<li class="ev-${esc(e.l)}"><span class="ev-ico">${evIco[e.l] || 'i'}</span><span class="ev-m">${esc(e.m)}</span><time>${esc(new Date(e.t * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}</time></li>`).join('')}</ul>` : '<p class="muted small">No events in the period.</p>'}
+        </section>
+        <section class="fd-card">
+          <h3>Interfaces <span class="muted">– ${allIfs.filter((i) => i.up).length} of ${allIfs.length} up</span></h3>
+          <table class="fd-table"><thead><tr><th>Name</th><th>Speed</th><th class="r">In</th><th class="r">Out</th></tr></thead><tbody>
+          ${allIfs.map((i) => `<tr class="${i.up ? '' : 'off'}"><td><span class="dot ${i.up ? 'up' : 'down'}"></span> <b>${esc(i.name)}</b>${i.alias ? ` <span class="muted">${esc(i.alias)}</span>` : ''}</td><td class="muted">${i.speed ? (i.speed >= 1000 ? i.speed / 1000 + ' Gbit/s' : i.speed + ' Mbit/s') : '–'}</td><td class="r c-in">${fmtBps(i.in)}</td><td class="r c-out">${fmtBps(i.out)}</td></tr>`).join('')}
+          </tbody></table>
+        </section>
+        ${vpn.length ? `<section class="fd-card"><h3>IPsec tunnels <span class="muted">– ${v.vpn_up} of ${v.vpn_total} up</span></h3>
+          <ul class="fd-vpn">${vpn.map(([n, u]) => `<li class="${u ? '' : 'down'}"><span class="dot ${u ? 'up' : 'down'}"></span>${esc(n)}<span class="muted">${u ? 'up' : 'down'}</span></li>`).join('')}</ul></section>` : ''}
+        ${v.ha_mode > 1 ? `<section class="fd-card"><h3>HA cluster <span class="muted">– ${v.ha_mode === 2 ? 'active-active' : 'active-passive'}</span></h3>
+          <table class="fd-table"><thead><tr><th>Member</th><th>Sync</th><th class="r">CPU</th><th class="r">Memory</th></tr></thead><tbody>
+          ${v.ha.map((m) => `<tr><td><b>${esc(m.name)}</b></td><td>${m.sync ? '<span class="tag new">in sync</span>' : '<span class="tag gone">not in sync</span>'}</td><td class="r">${m.cpu} %</td><td class="r">${m.mem} %</td></tr>`).join('')}
+          </tbody></table></section>` : ''}
+      </div>`;
+    if (fdSky === undefined && d.dev.starlink) fdSky = d.skymap || null;
+    drawSky();
+  }
+  // Himmelkart: SNR per celle sett ovenfra. -1 = ingen data, 0 = hindret, > 0 = fri sikt
+  function drawSky() {
+    const cv = $('fd-sky');
+    if (!cv) return;
+    const note = $('fd-sky-note');
+    if (!fdSky) { if (note) note.textContent = 'The dish returned no sky map (may need newer/older firmware).'; cv.hidden = true; return; }
+    note.textContent = 'Seen from above: the centre is straight up, the edge is the horizon. Red areas are where the satellites are blocked.';
+    const { rows, cols, snr } = fdSky, ctx = cv.getContext('2d'), W = cv.width, cs = W / Math.max(rows, cols);
+    const css = getComputedStyle(document.body);
+    ctx.clearRect(0, 0, W, W);
+    ctx.fillStyle = css.getPropertyValue('--grb').trim() || 'rgba(127,127,127,.15)';
+    ctx.beginPath(); ctx.arc(W / 2, W / 2, W / 2 - 1, 0, Math.PI * 2); ctx.fill();
+    const ok = css.getPropertyValue('--up').trim() || '#22c55e', bad = css.getPropertyValue('--dn').trim() || '#f43f5e';
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+      const v = snr[r * cols + c];
+      if (v < 0) continue;
+      ctx.fillStyle = v === 0 ? bad : ok;
+      ctx.globalAlpha = v === 0 ? 0.95 : 0.35 + 0.5 * Math.min(1, v);
+      ctx.fillRect(c * cs, r * cs, Math.ceil(cs), Math.ceil(cs));
+    }
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = css.getPropertyValue('--line-hi').trim() || '#888';
+    ctx.beginPath(); ctx.arc(W / 2, W / 2, W / 2 - 1, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = css.getPropertyValue('--mut').trim() || '#888'; ctx.font = '11px system-ui'; ctx.textAlign = 'center';
+    ctx.fillText('N', W / 2, 12); ctx.fillText('S', W / 2, W - 4); ctx.fillText('E', W - 8, W / 2 + 4); ctx.fillText('W', 8, W / 2 + 4);
+  }
+  function openFw(id) {
+    fdId = id; fdIf = ''; fdSky = undefined;
+    $('fd-body').innerHTML = '<div class="fw-skel"></div>';
+    if (!fwDlg.open) fwDlg.showModal();
+    loadFwDetail();
+    clearInterval(fdTimer);
+    fdTimer = setInterval(() => { if (fwDlg.open && !document.hidden) loadFwDetail(); }, 60000);
+  }
+  if (fwDlg) {
+    $('groups').addEventListener('click', (e) => {
+      const card = e.target.closest('.fw-card');
+      if (!card || body.classList.contains('dash-edit') || e.target.closest('a,button,.w-ctl')) return;
+      openFw(card.dataset.fw);
+    });
+    $('fd-close').addEventListener('click', () => fwDlg.close());
+    fwDlg.addEventListener('close', () => { clearInterval(fdTimer); fdId = null; });
+    fwDlg.addEventListener('click', (e) => { if (e.target === fwDlg) fwDlg.close(); });
+    $('fd-range').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-r]'); if (!b) return;
+      fdRange = b.dataset.r;
+      $('fd-range').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+      loadFwDetail();
+    });
+    $('fd-body').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-if]'); if (!b) return;
+      fdIf = b.dataset.if; loadFwDetail();
+    });
+  }
+
+  // -------------------------------------------------------------
+  //  Monitor: detaljvindu med svartid og oppetid over tid
+  // -------------------------------------------------------------
+  const monDlg = $('mon-dlg');
+  let mdId = null, mdRange = '24h';
+  async function loadMonDetail() {
+    if (!mdId) return;
+    try {
+      const d = await api({ a: 'mon_hist', id: mdId, range: mdRange });
+      const m = d.check || {}, h = d.hist || { t: [], ms: [], ok: [] };
+      $('md-name').textContent = m.name || '';
+      $('md-sub').textContent = `${m.target || ''} · ${m.type ? m.type.toUpperCase() : ''} · every ${m.interval >= 60 ? m.interval / 60 + ' min' : m.interval + ' s'}`;
+      $('md-dot').className = 'dot ' + (MON_CLS[m.st] || '');
+      const w = Math.max(320, ($('md-body').clientWidth || 760) - 40);
+      const okBin = h.ok.map((v) => (v == null ? null : v < 0.5 ? 0 : 1));
+      const avail = h.ok.map((v) => (v == null ? null : Math.round(v * 1000) / 10));
+      const ev = (d.events || []).map((e) => `<li><span class="muted small nowrap">${esc(new Date(e.t * 1000).toLocaleString('en-GB', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))}</span> <span class="badge ${MON_CLS[e.st] || ''}">${MON_NO[e.st] || esc(e.st)}</span> <span class="small">${esc(e.msg)}</span></li>`).join('');
+      const cert = m.cert_end ? new Date(m.cert_end * 1000).toLocaleDateString('en-GB') : null;
+      $('md-body').innerHTML = `<div class="md-kpis">
+          <div><span>Status</span><b class="${MON_CLS[m.st] || ''}">${MON_NO[m.st] || '–'}</b><small>${m.since ? 'since ' + esc(new Date(m.since * 1000).toLocaleString('en-GB', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })) : ''}</small></div>
+          <div><span>Response now</span><b>${m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</b><small>${esc(m.err || '')}</small></div>
+          <div><span>Uptime 24 h</span><b>${fmtUp(m.up24)}</b></div><div><span>Uptime 7 d</span><b>${fmtUp(m.up7)}</b></div>
+          ${cert ? `<div><span>Certificate</span><b>${esc(cert)}</b><small>expires</small></div>` : ''}
+        </div>
+        ${h.t.length > 1 ? lineChart('Response time', h.t, [{ name: 'Response time', cls: 'c-in', v: h.ms }], 'ms', { area: true, ok: okBin, w, range: mdRange })
+                         + lineChart('Availability', h.t, [{ name: 'Up', cls: 'c-cpu', v: avail }], '%', { max: 100, ok: okBin, w, h: 120, range: mdRange })
+                         : '<p class="muted small">Not enough measurements in the period yet.</p>'}
+        <h3>Events</h3>${ev ? `<ul class="md-events">${ev}</ul>` : '<p class="muted small">No changes recorded.</p>'}`;
+    } catch (e) { $('md-body').innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
+  }
+  if (monDlg) {
+    $('mon').addEventListener('click', (e) => {
+      const tr = e.target.closest('tr[data-mon]');
+      if (!tr || e.target.closest('a')) return;
+      mdId = tr.dataset.mon;
+      $('md-body').innerHTML = '<div class="fw-skel"></div>';
+      if (!monDlg.open) monDlg.showModal();
+      loadMonDetail();
+    });
+    $('mon').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('tr[data-mon]')) e.target.click(); });
+    $('md-close').addEventListener('click', () => monDlg.close());
+    monDlg.addEventListener('click', (e) => { if (e.target === monDlg) monDlg.close(); });
+    monDlg.addEventListener('close', () => { mdId = null; });
+    $('md-range').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-r]'); if (!b) return;
+      mdRange = b.dataset.r;
+      $('md-range').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+      loadMonDetail();
+    });
+    monDlg.addEventListener('mousemove', chartHover);
+    monDlg.addEventListener('mouseleave', () => monDlg.querySelectorAll('.ch-tip').forEach((t) => { t.hidden = true; }));
+  }
+
+  // -------------------------------------------------------------
   //  Oppstart
   // -------------------------------------------------------------
   const [hv, hs] = location.hash.replace(/^#/, '').split('/');
   setView(hv || 'links', hs);
+  window.addEventListener('hashchange', () => { const [v2, s2] = location.hash.replace(/^#/, '').split('/'); setView(v2 || 'links', s2); });
   loadLinks();
 }
 

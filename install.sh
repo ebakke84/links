@@ -33,7 +33,9 @@ readonly OUI=$DATA_DIR/oui.csv
 readonly OUI_URL=https://standards-oui.ieee.org/oui/oui.csv
 SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly SRC_DIR
-readonly APP_FILES=(index.php api.php admin.php lib.php dns.php fortigate.php scanner.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE bin/set-password.php bin/scan.php)
+# Valgfrie filer: signerte agentoppdateringer (lages med bin/sign-agent.sh på en maskin du stoler på)
+readonly OPT_FILES=(agent/signing-pub.pem agent/signing-pub.xml agent/linkportal-agent.sh.sig agent/linkportal-agent.ps1.sig)
+readonly APP_FILES=(index.php api.php admin.php lib.php dns.php fortigate.php scanner.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE bin/set-password.php bin/scan.php bin/fgt-collect.php agent.php agents.php vuln.php starlink.php agent/linkportal-agent.sh agent/linkportal-agent.ps1 security.php sec_core.php sources/net.php sources/agents.php views/sec-net.php views/sec-agents.php bin/sec-maint.php CHANGELOG.md monitor.php bin/mon-check.php)
 # Navn vi bruker i nginx sin felles http-kontekst – må ikke finnes fra før
 readonly NGINX_NAMES='linkportal_(post_key|post|admin|api|ssl|noquery|from_proxy|https)'
 
@@ -42,7 +44,8 @@ readonly CF_FALLBACK="173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0
 
 # ---------- Valg (flagg, spørsmål eller lagret i $CONF_FILE) ----------
 DOMAIN=""
-TLS=""                 # letsencrypt | custom | none
+TLS=""                 # letsencrypt | custom | selfsigned | none
+TLS_SAN=""             # ekstra navn/IP-er i det selvsignerte sertifikatet
 EMAIL=""
 CERT="" KEY=""
 PROXY=""               # none | cloudflare | other
@@ -50,6 +53,7 @@ TRUSTED_PROXIES=""     # for PROXY=other
 ORIGIN_LOCK=yes        # bak proxy: avvis trafikk som ikke kommer fra proxyen
 SITE_ALLOW=""
 ADMIN_ALLOW=""
+AGENT_ALLOW=""          # nett agentene kan rapportere fra (tom = som resten av nettstedet)
 BASIC_AUTH=yes         # basic auth foran HELE siden (portalen har ingen egen innlogging)
 BASIC_USER=admin
 SITE_OPEN=no           # tillat siden uten basic auth og uten IP-begrensning (frarådes)
@@ -96,6 +100,9 @@ Generelt
 Domene og SSL
   --domain NAVN            Domenet siden skal ligge på
   --tls letsencrypt        Sertifikat fra Let's Encrypt (standard)
+  --tls selfsigned         Eget sertifikat laget av portalens egen CA (internt nett uten offentlig DNS).
+                           Agentene sjekker sertifikatet mot CA-en; importer CA-en i nettleseren for grønn hengelås.
+  --tls-san LISTE          Ekstra navn/IP-er i det selvsignerte sertifikatet (kommaseparert)
   --tls custom --cert F --key F
                            Eget sertifikat, f.eks. Cloudflare Origin Certificate eller wildcard
   --tls none               Ingen SSL på serveren (kun port 80) – for bruk bak Cloudflare/proxy
@@ -112,7 +119,10 @@ Tilgang (portalen har portskanner og ping fra serveren – den skal ikke stå å
   --site-allow LISTE       Begrens HELE nettstedet til IP-nett, kommaseparert
   --no-basic-auth          Ingen basic auth foran siden (krever --site-allow)
   --basic-auth-user NAVN   Brukernavn for basic auth (standard: admin)
-  --admin-allow LISTE      Begrens admin.php i tillegg til IP-nett
+  --admin-allow LISTE      Begrens admin.php og security.php i tillegg til IP-nett
+  --agent-allow LISTE      Slipp agentnett gjennom nginx til agent.php (trengs bare med --site-allow).
+                           Hvilke nett som godtas, styres ellers i Security → Agents → Allowed networks.
+                           Tom = samme regel som resten av nettstedet
   --site-open              Tillat siden uten basic auth og IP-begrensning (frarådes)
   --insecure-http          Tillat HTTP uten SSL og uten proxy (kun for test)
 
@@ -147,6 +157,7 @@ parse_args() {
             --domain)           DOMAIN=${2:?}; SET[DOMAIN]=1; shift ;;
             --tls)              TLS=${2:?}; SET[TLS]=1; shift ;;
             --email)            EMAIL=${2:?}; SET[EMAIL]=1; shift ;;
+            --tls-san)          TLS_SAN=${2-}; SET[TLS_SAN]=1; shift ;;
             --cert)             CERT=${2:?}; SET[CERT]=1; shift ;;
             --key)              KEY=${2:?}; SET[KEY]=1; shift ;;
             --proxy)            PROXY=${2:?}; SET[PROXY]=1; shift ;;
@@ -154,6 +165,7 @@ parse_args() {
             --no-origin-lock)   ORIGIN_LOCK=no; SET[ORIGIN_LOCK]=1 ;;
             --site-allow)       SITE_ALLOW=${2-}; SET[SITE_ALLOW]=1; shift ;;
             --admin-allow)      ADMIN_ALLOW=${2-}; SET[ADMIN_ALLOW]=1; shift ;;
+            --agent-allow)      AGENT_ALLOW=${2-}; SET[AGENT_ALLOW]=1; shift ;;
             --no-basic-auth)    BASIC_AUTH=no; SET[BASIC_AUTH]=1 ;;
             --basic-auth-user)  BASIC_USER=${2:?}; SET[BASIC_USER]=1; shift ;;
             --site-open)        SITE_OPEN=yes; SET[SITE_OPEN]=1 ;;
@@ -238,7 +250,7 @@ confirm() {
 }
 
 # ---------- Lagrede valg ----------
-readonly SAVED_VARS=(DOMAIN TLS EMAIL CERT KEY PROXY TRUSTED_PROXIES ORIGIN_LOCK SITE_ALLOW ADMIN_ALLOW BASIC_AUTH BASIC_USER SITE_OPEN INSECURE_HTTP PHPV DNS DNS_LISTEN DNS_ALLOW DNS_FORWARD DNS_ZONE SCANNER)
+readonly SAVED_VARS=(DOMAIN TLS TLS_SAN EMAIL CERT KEY PROXY TRUSTED_PROXIES ORIGIN_LOCK SITE_ALLOW ADMIN_ALLOW AGENT_ALLOW BASIC_AUTH BASIC_USER SITE_OPEN INSECURE_HTTP PHPV DNS DNS_LISTEN DNS_ALLOW DNS_FORWARD DNS_ZONE SCANNER)
 load_conf() {
     [[ -f $CONF_FILE ]] || return 0
     INSTALLED=yes
@@ -477,7 +489,11 @@ configure() {
 
         if [[ -z ${SET[TLS]+x} ]]; then
             if ask_yn "Skal serveren ha eget SSL-sertifikat? (n = Cloudflare/proxy tar seg av SSL)" "$([[ $TLS == none ]] && echo n || echo j)"; then
-                ask_choice TLS "Type sertifikat" "$([[ $TLS == custom ]] && echo custom || echo letsencrypt)" letsencrypt custom
+                echo "    letsencrypt = gratis offentlig sertifikat (krever offentlig DNS og port 80 inn)"
+                echo "    selfsigned  = portalens egen CA, for interne nett (agentene sjekker mot CA-en)"
+                echo "    custom      = eget sertifikat du allerede har (f.eks. wildcard eller Cloudflare Origin)"
+                ask_choice TLS "Type sertifikat" "${TLS:-letsencrypt}" letsencrypt selfsigned custom
+                [[ $TLS == none ]] && TLS=letsencrypt
             else
                 TLS=none
             fi
@@ -485,6 +501,9 @@ configure() {
         if [[ $TLS == custom && -z ${SET[CERT]+x} ]]; then
             ask CERT "Sti til sertifikat (fullchain, PEM)" "$CERT"
             ask KEY  "Sti til privat nøkkel (PEM)" "$KEY"
+        fi
+        if [[ $TLS == selfsigned && -z ${SET[TLS_SAN]+x} ]]; then
+            ask TLS_SAN "Ekstra navn/IP-er i sertifikatet (kommaseparert, tom = bare $DOMAIN og serverens IP-er)" "$TLS_SAN"
         fi
         if [[ $TLS == letsencrypt && -z ${SET[EMAIL]+x} ]]; then ask EMAIL "E-post til Let's Encrypt (tom = ingen)" "$EMAIL"; fi
 
@@ -519,10 +538,12 @@ configure() {
 validate() {
     [[ -n $DOMAIN ]]                 || die "domene mangler (--domain)"
     valid_domain "$DOMAIN"           || die "ugyldig domene: $DOMAIN"
-    [[ $TLS =~ ^(letsencrypt|custom|none)$ ]]   || die "--tls må være letsencrypt, custom eller none"
+    [[ $TLS =~ ^(letsencrypt|custom|selfsigned|none)$ ]] || die "--tls må være letsencrypt, custom, selfsigned eller none"
+    local x; for x in ${TLS_SAN//,/ }; do valid_domain "$x" || valid_cidr "$x" || [[ $x =~ ^[A-Za-z0-9-]{1,63}$ ]] || die "ugyldig navn/IP i --tls-san: $x"; done
     [[ $PROXY =~ ^(none|cloudflare|other)$ ]]   || die "--proxy må være none, cloudflare eller other"
     valid_cidr_list "$SITE_ALLOW"      || die "ugyldig IP-liste (site-allow): $SITE_ALLOW"
     valid_cidr_list "$ADMIN_ALLOW"     || die "ugyldig IP-liste (admin-allow): $ADMIN_ALLOW"
+    valid_cidr_list "$AGENT_ALLOW"     || die "ugyldig IP-liste (agent-allow): $AGENT_ALLOW"
     valid_cidr_list "$TRUSTED_PROXIES" || die "ugyldig IP-liste (trusted-proxies): $TRUSTED_PROXIES"
     [[ $BASIC_USER =~ ^[A-Za-z0-9._-]{1,32}$ ]] || die "ugyldig brukernavn for basic auth"
     if [[ -n $EMAIL && ! $EMAIL =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]]; then die "ugyldig e-post: $EMAIL"; fi
@@ -587,6 +608,7 @@ show_plan() {
     case $TLS in
         letsencrypt) info "SSL        : Let's Encrypt (fornyes automatisk)" ;;
         custom)      info "SSL        : eget sertifikat $CERT" ;;
+        selfsigned)  info "SSL        : selvsignert – portalens egen CA i $TLS_DIR (fornyes automatisk)" ;;
         none)        info "SSL        : ingen på serveren (kun port 80)" ;;
     esac
     case $PROXY in
@@ -672,16 +694,38 @@ create_user_dirs() {
     ok "$DATA_DIR og $LOG_DIR (750, $APP_USER)"
 }
 
+# Én linje i portalens systemlogg om installasjonen/oppdateringen
+log_install() {
+    local ver hash="" dir=$DATA_DIR/log f
+    ver=$(sed -n 's/^## \([0-9][0-9A-Za-z.-]*\).*/\1/p' "$SRC_DIR/CHANGELOG.md" 2>/dev/null | head -1)
+    [[ -d $SRC_DIR/.git ]] && command -v git >/dev/null && hash=$(git -C "$SRC_DIR" rev-parse --short HEAD 2>/dev/null || true)
+    [[ -d $DATA_DIR ]] || return 0
+    install -d -o "$APP_USER" -g "$APP_USER" -m 750 "$dir"
+    f=$dir/$(date +%Y%m%d).jsonl
+    printf '{"t":%s,"lvl":"ok","src":"system","msg":"Installert/oppdatert til versjon %s%s","ctx":{"gren":"%s"}}\n' \
+        "$(date +%s)" "${ver:-?}" "${hash:+ ($hash)}" "$(git -C "$SRC_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null | tr -cd 'A-Za-z0-9._/-')" >>"$f"
+    chown "$APP_USER:$APP_USER" "$f"; chmod 640 "$f"
+}
+
 deploy_code() {
     step "Kode → $APP_DIR"
     local new=$APP_DIR.new old=$APP_DIR.old f
     rm -rf "$new" "$old"
-    install -d -o root -g root -m 755 "$new" "$new/bin" "$new/vendor"
+    install -d -o root -g root -m 755 "$new" "$new/bin" "$new/vendor" "$new/agent" "$new/sources" "$new/views"
     for f in "${APP_FILES[@]}"; do install -o root -g root -m 644 "$SRC_DIR/$f" "$new/$f"; done
+    local nopt=0
+    for f in "${OPT_FILES[@]}"; do [[ -f $SRC_DIR/$f ]] && { install -o root -g root -m 644 "$SRC_DIR/$f" "$new/$f"; nopt=$((nopt + 1)); }; done
     [[ -d $APP_DIR ]] && mv "$APP_DIR" "$old"
     mv "$new" "$APP_DIR"
     rm -rf "$old"
     ok "${#APP_FILES[@]} appfiler, root-eid og skrivebeskyttet"
+    if [[ -f $APP_DIR/agent/signing-pub.pem ]]; then
+        if command -v openssl >/dev/null && ( for f in linkportal-agent.sh linkportal-agent.ps1; do
+               openssl base64 -d -A -in "$APP_DIR/agent/$f.sig" 2>/dev/null | openssl dgst -sha256 -verify "$APP_DIR/agent/signing-pub.pem" -signature /dev/stdin "$APP_DIR/agent/$f" >/dev/null 2>&1 || exit 1
+           done ); then ok "agentoppdateringer er signert ($nopt filer)"
+        else warn "signaturene på agentene stemmer ikke – agentene får ikke tilbud om oppdatering. Signer på nytt med bin/sign-agent.sh"; fi
+    fi
+    log_install
     if [[ -d $SRC_DIR/.git ]] && command -v git >/dev/null; then ok "versjon $(git -C "$SRC_DIR" rev-parse --short HEAD 2>/dev/null || echo ?)"; fi
     return 0
 }
@@ -746,7 +790,8 @@ app_server_body() {
     echo "    server_tokens off;"
     echo "    client_max_body_size 2m;   # hele lenkelisten sendes ved lagring/import (samme grense som api.php)"
     echo
-    [[ $TLS != none ]] && echo '    add_header Strict-Transport-Security "max-age=31536000" always;'
+    # Ikke HSTS med selvsignert sertifikat: da kan nettleseren ikke slippe deg forbi før CA-en er importert
+    [[ $TLS == letsencrypt || $TLS == custom ]] && echo '    add_header Strict-Transport-Security "max-age=31536000" always;'
     echo '    add_header X-Content-Type-Options "nosniff" always;'
     echo '    add_header X-Frame-Options "DENY" always;'
     echo '    add_header Referrer-Policy "same-origin" always;'
@@ -783,7 +828,7 @@ app_server_body() {
     echo "        fastcgi_pass unix:$FPM_SOCK;"
     echo "    }"
     echo
-    echo "    location = /admin.php {"
+    echo "    location ~ ^/(admin|security)\\.php\$ {"
     if [[ -n $ADMIN_ALLOW ]]; then allow_lines "$ADMIN_ALLOW" "        "
     elif [[ -n $SITE_ALLOW ]]; then echo "        # (arver IP-begrensningen for nettstedet)"; fi
     echo
@@ -795,6 +840,34 @@ app_server_body() {
     [[ -n $https_param ]] && echo "$https_param"
     echo "        fastcgi_read_timeout 120s;"
     echo "        fastcgi_pass unix:$FPM_SOCK;"
+    echo "    }"
+    echo
+    echo "    # Agenter (Linux/Windows): egne tokens, derfor utenfor basic auth"
+    echo "    location = /agent.php {"
+    echo "        auth_basic off;"
+    if [[ -n $AGENT_ALLOW ]]; then allow_lines "$AGENT_ALLOW" "        "
+    elif [[ -n $SITE_ALLOW ]]; then echo "        # (arver IP-begrensningen for nettstedet)"; fi
+    echo "        client_max_body_size 8m;   # pakkeliste fra agenten"
+    echo "        limit_req zone=linkportal_api burst=60 nodelay;"
+    echo "        limit_req_status 429;"
+    echo "        include snippets/fastcgi-php.conf;"
+    [[ -n $https_param ]] && echo "$https_param"
+    echo "        fastcgi_read_timeout 130s;"
+    echo "        fastcgi_pass unix:$FPM_SOCK;"
+    echo "    }"
+    if [[ $TLS == selfsigned ]]; then
+        echo "    # Portalens CA (offentlig del) – til agenter og nettlesere"
+        echo "    location = /agent/linkportal-ca.crt {"
+        echo "        auth_basic off;"
+        if [[ -n $AGENT_ALLOW ]]; then allow_lines "$AGENT_ALLOW" "        "; fi
+        echo "        default_type application/x-x509-ca-cert;"
+        echo "    }"
+    fi
+    echo "    location ~ ^/agent/(linkportal-agent\\.(sh|ps1)(\\.sig)?|signing-pub\\.(pem|xml))\$ {"
+    echo "        auth_basic off;"
+    if [[ -n $AGENT_ALLOW ]]; then allow_lines "$AGENT_ALLOW" "        "; fi
+    echo "        default_type text/plain;"
+    echo "        charset utf-8;"
     echo "    }"
     echo
     echo "    location = /style.css          { expires 1h; }"
@@ -906,17 +979,180 @@ write_nginx() { # write_nginx full|bootstrap
     return 0
 }
 
+# ============================================================
+#  SELVSIGNERT: portalens egen CA + serversertifikat
+#  CA-en er navnebegrenset (nameConstraints) til portalens navn og IP-er, så selv om
+#  noen stoler på den, kan den ikke brukes til å lage sertifikater for andre nettsteder.
+# ============================================================
+readonly TLS_DIR=$CONF_DIR/tls
+readonly TLS_RENEW_BIN=/usr/local/sbin/linkportal-tls-renew
+readonly TLS_RENEW_UNIT=/etc/systemd/system/linkportal-tls-renew.service
+readonly TLS_RENEW_TIMER=/etc/systemd/system/linkportal-tls-renew.timer
+
+# Navnene sertifikatet skal gjelde for: domenet, serverens IPv4-adresser og --tls-san
+tls_san_list() {
+    local x out=("DNS:$DOMAIN")
+    for x in $(hostname -I 2>/dev/null); do [[ $x =~ ^[0-9.]+$ ]] && out+=("IP:$x"); done
+    for x in ${TLS_SAN//,/ }; do
+        if [[ $x =~ ^[0-9.]+$ ]]; then out+=("IP:$x"); else out+=("DNS:$x"); fi
+    done
+    printf '%s\n' "${out[@]}" | awk '!seen[$0]++'
+}
+
+setup_selfsigned() {
+    install -d -o root -g root -m 700 "$TLS_DIR"
+    local sans; mapfile -t sans < <(tls_san_list)
+    local want; want=$(printf '%s\n' "${sans[@]}" | sort)
+
+    # CA: lages én gang. Ny bare hvis den mangler eller ikke dekker et nytt navn/IP (navnebegrensningen).
+    local newca=no
+    if [[ ! -s $TLS_DIR/ca.key || ! -s $TLS_DIR/ca.crt ]]; then newca=yes
+    elif [[ -n $(comm -23 <(echo "$want") <(sort "$TLS_DIR/ca.names" 2>/dev/null)) ]]; then
+        warn "nye navn/IP-er som CA-en ikke dekker: $(comm -23 <(echo "$want") <(sort "$TLS_DIR/ca.names") | tr '\n' ' ')– lager ny CA"
+        warn "agenter og nettlesere som stoler på den gamle CA-en, må få den nye (kjør installasjonskommandoen fra «Legg til agent» på nytt)"
+        newca=yes
+    fi
+    if [[ $newca == yes ]]; then
+        local nc="" x
+        for x in "${sans[@]}"; do
+            case $x in DNS:*) nc+="permitted;$x," ;; IP:*) nc+="permitted;$x/255.255.255.255," ;; esac
+        done
+        cat >"$TLS_DIR/ca.cnf" <<CNF
+[req]
+distinguished_name = dn
+prompt = no
+x509_extensions = v3_ca
+[dn]
+CN = Link Portal CA ($DOMAIN)
+O = Link Portal
+[v3_ca]
+basicConstraints = critical, CA:TRUE, pathlen:0
+keyUsage = critical, keyCertSign, cRLSign
+subjectKeyIdentifier = hash
+nameConstraints = critical, ${nc%,}
+CNF
+        openssl ecparam -name prime256v1 -genkey -noout -out "$TLS_DIR/ca.key.new" 2>/dev/null
+        openssl req -new -x509 -key "$TLS_DIR/ca.key.new" -sha256 -days 3650 -config "$TLS_DIR/ca.cnf" -out "$TLS_DIR/ca.crt.new" \
+            || die "kunne ikke lage CA"
+        chmod 600 "$TLS_DIR/ca.key.new"
+        mv "$TLS_DIR/ca.key.new" "$TLS_DIR/ca.key"; mv "$TLS_DIR/ca.crt.new" "$TLS_DIR/ca.crt"
+        echo "$want" >"$TLS_DIR/ca.names"
+        rm -f "$TLS_DIR/server.crt"
+        ok "ny CA: $(openssl x509 -in "$TLS_DIR/ca.crt" -noout -subject | sed 's/^subject=//') (10 år)"
+    fi
+
+    # Serversertifikat: 825 dager (grensen Apple godtar), fornyes automatisk 60 dager før
+    { echo "[req]"; echo "distinguished_name = dn"; echo "prompt = no"; echo "[dn]"; echo "CN = $DOMAIN"
+      echo "[v3]"; echo "basicConstraints = critical, CA:FALSE"; echo "keyUsage = critical, digitalSignature, keyEncipherment"
+      echo "extendedKeyUsage = serverAuth"; echo "authorityKeyIdentifier = keyid"; echo "subjectAltName = $(IFS=,; echo "${sans[*]}")"
+    } >"$TLS_DIR/server.cnf"
+    local have=""
+    [[ -s $TLS_DIR/server.crt ]] && have=$(openssl x509 -in "$TLS_DIR/server.crt" -noout -ext subjectAltName 2>/dev/null | tail -n +2 | tr -d ' ' | tr ',' '\n' | sed 's/^IPAddress:/IP:/' | sort)
+    if [[ ! -s $TLS_DIR/server.crt || $have != "$want" ]] || ! openssl x509 -in "$TLS_DIR/server.crt" -noout -checkend $((60*86400)) >/dev/null; then
+        [[ -s $TLS_DIR/server.key ]] || { openssl ecparam -name prime256v1 -genkey -noout -out "$TLS_DIR/server.key" 2>/dev/null; chmod 600 "$TLS_DIR/server.key"; }
+        openssl req -new -key "$TLS_DIR/server.key" -config "$TLS_DIR/server.cnf" \
+          | openssl x509 -req -CA "$TLS_DIR/ca.crt" -CAkey "$TLS_DIR/ca.key" -CAcreateserial -sha256 -days 825 \
+              -extfile "$TLS_DIR/server.cnf" -extensions v3 -out "$TLS_DIR/server.crt.new" 2>/dev/null || die "kunne ikke lage serversertifikat"
+        mv "$TLS_DIR/server.crt.new" "$TLS_DIR/server.crt"
+        ok "serversertifikat for $(printf '%s ' "${sans[@]}")(gyldig til $(openssl x509 -in "$TLS_DIR/server.crt" -noout -enddate | cut -d= -f2))"
+    else
+        ok "serversertifikatet er gyldig til $(openssl x509 -in "$TLS_DIR/server.crt" -noout -enddate | cut -d= -f2)"
+    fi
+    # nginx leser hele kjeden (server + CA) – nøkkelen bare root
+    cat "$TLS_DIR/server.crt" "$TLS_DIR/ca.crt" >"$TLS_DIR/fullchain.pem"
+    SSL_CERT=$TLS_DIR/fullchain.pem SSL_KEY=$TLS_DIR/server.key
+    write_tls_info
+    setup_tls_renew
+}
+
+# Hva portalen trenger å vite om SSL (vises i «Legg til agent»): modus og CA-ens fingeravtrykk
+write_tls_info() {
+    [[ -d $DATA_DIR ]] || return 0
+    local fp="" ca_end="" end=""
+    if [[ $TLS == selfsigned ]]; then
+        fp=$(openssl x509 -in "$TLS_DIR/ca.crt" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':')
+        ca_end=$(date -d "$(openssl x509 -in "$TLS_DIR/ca.crt" -noout -enddate | cut -d= -f2)" +%s)
+        end=$(date -d "$(openssl x509 -in "$TLS_DIR/server.crt" -noout -enddate | cut -d= -f2)" +%s)
+        install -o root -g root -m 644 "$TLS_DIR/ca.crt" "$APP_DIR/agent/linkportal-ca.crt"
+    else
+        rm -f "$APP_DIR/agent/linkportal-ca.crt"
+    fi
+    printf '{"mode":"%s","proxy":"%s","ca_sha256":"%s","ca_not_after":%s,"cert_not_after":%s}\n' \
+        "$TLS" "$PROXY" "$fp" "${ca_end:-0}" "${end:-0}" >"$DATA_DIR/tls.json"
+    chown "$APP_USER:$APP_USER" "$DATA_DIR/tls.json"; chmod 640 "$DATA_DIR/tls.json"
+}
+
+# Månedlig sjekk: nytt serversertifikat 60 dager før det går ut (samme CA – agentene merker ingenting)
+setup_tls_renew() {
+    local f
+    for f in "$TLS_RENEW_BIN" "$TLS_RENEW_UNIT" "$TLS_RENEW_TIMER"; do
+        [[ -e $f ]] && ! has_marker "$f" && die "$f finnes og er ikke laget av dette skriptet"
+    done
+    write_file "$TLS_RENEW_BIN" root:root 755 <<SCRIPT
+#!/usr/bin/env bash
+# $MARKER
+# Fornyer portalens selvsignerte serversertifikat 60 dager før det utløper.
+set -euo pipefail
+d=$TLS_DIR
+openssl x509 -in "\$d/server.crt" -noout -checkend \$((60*86400)) >/dev/null && exit 0
+openssl req -new -key "\$d/server.key" -config "\$d/server.cnf" \\
+  | openssl x509 -req -CA "\$d/ca.crt" -CAkey "\$d/ca.key" -CAcreateserial -sha256 -days 825 -extfile "\$d/server.cnf" -extensions v3 -out "\$d/server.crt.new"
+mv "\$d/server.crt.new" "\$d/server.crt"
+cat "\$d/server.crt" "\$d/ca.crt" >"\$d/fullchain.pem"
+nginx -t -q && systemctl reload nginx
+end=\$(date -d "\$(openssl x509 -in "\$d/server.crt" -noout -enddate | cut -d= -f2)" +%s)
+sed -i "s/\"cert_not_after\":[0-9]*/\"cert_not_after\":\$end/" $DATA_DIR/tls.json
+printf '{"t":%s,"lvl":"ok","src":"system","msg":"Selvsignert sertifikat fornyet (gyldig til %s)"}\n' "\$(date +%s)" "\$(date -d @\$end +%d.%m.%Y)" >>$DATA_DIR/log/\$(date +%Y%m%d).jsonl
+SCRIPT
+    write_file "$TLS_RENEW_UNIT" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – forny selvsignert sertifikat ved behov
+
+[Service]
+Type=oneshot
+ExecStart=$TLS_RENEW_BIN
+UNIT
+    write_file "$TLS_RENEW_TIMER" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – sjekk selvsignert sertifikat hver uke
+
+[Timer]
+OnCalendar=weekly
+Persistent=true
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable --quiet --now linkportal-tls-renew.timer
+    ok "linkportal-tls-renew.timer: fornyer serversertifikatet automatisk"
+}
+
+remove_tls_renew() {
+    has_marker "$TLS_RENEW_TIMER" || return 0
+    systemctl disable --now --quiet linkportal-tls-renew.timer 2>/dev/null || true
+    local f; for f in "$TLS_RENEW_TIMER" "$TLS_RENEW_UNIT" "$TLS_RENEW_BIN"; do has_marker "$f" && rm -f "$f"; done
+    systemctl daemon-reload
+}
+
 setup_tls() {
     step "SSL"
+    [[ $TLS == selfsigned ]] || remove_tls_renew
     case $TLS in
         none)
+            write_tls_info
             ok "ingen sertifikat på serveren – $([[ $PROXY == none ]] && echo "ren HTTP (--insecure-http)" || echo "proxyen terminerer SSL")"; return 0 ;;
         custom)
-            SSL_CERT=$CERT SSL_KEY=$KEY; ok "eget sertifikat $CERT"; return 0 ;;
+            SSL_CERT=$CERT SSL_KEY=$KEY; ok "eget sertifikat $CERT"; write_tls_info; return 0 ;;
+        selfsigned)
+            setup_selfsigned; return 0 ;;
     esac
     SSL_CERT=/etc/letsencrypt/live/$DOMAIN/fullchain.pem
     SSL_KEY=/etc/letsencrypt/live/$DOMAIN/privkey.pem
-    if [[ -f $SSL_CERT ]]; then ok "Let's Encrypt-sertifikat finnes for $DOMAIN"; return 0; fi
+    if [[ -f $SSL_CERT ]]; then ok "Let's Encrypt-sertifikat finnes for $DOMAIN"; write_tls_info; return 0; fi
     write_nginx bootstrap
     local mail=(--register-unsafely-without-email); [[ -n $EMAIL ]] && mail=(--email "$EMAIL")
     info "henter sertifikat for $DOMAIN (DNS må peke hit og port 80 være åpen inn)…"
@@ -927,6 +1163,7 @@ setup_tls() {
     fi
     [[ -f $SSL_CERT ]] || die "certbot fullførte, men $SSL_CERT finnes ikke"
     ok "sertifikat hentet (fornyes automatisk av certbot)"
+    write_tls_info
 }
 
 setup_basic_auth() {
@@ -991,9 +1228,10 @@ verify() {
     local -a k=()
     [[ $TLS == none ]] && { scheme=http; port=80; }
     [[ $TLS == custom ]] && k=(-k)
+    [[ $TLS == selfsigned ]] && k=(--cacert "$TLS_DIR/ca.crt")
     local base="$scheme://$DOMAIN"
     _get() { curl -s "${k[@]}" --resolve "$DOMAIN:$port:127.0.0.1" -o /dev/null -w '%{http_code}' --max-time 10 "$base/$1" 2>/dev/null || true; }
-    for f in lib.php config.php bin/set-password.php .git/config README.md install.sh deploy/php-fpm-linkportal.conf links.json settings.json dns.json dns.php fortigate.php fortigate.json scanner.php scan.json bin/scan.php; do
+    for f in lib.php config.php bin/set-password.php .git/config README.md install.sh deploy/php-fpm-linkportal.conf links.json settings.json dns.json dns.php fortigate.php fortigate.json scanner.php scan.json bin/scan.php agents.php agents.json accepted.json vuln.php bin/fgt-collect.php starlink.php sec_core.php sources/net.php views/sec-net.php bin/sec-maint.php sec-findings.json monitor.php monitors.json bin/mon-check.php; do
         code=$(_get "$f"); if [[ $code == 200 ]]; then warn "/$f svarer 200 – skal ikke være tilgjengelig!"; bad=1; fi
     done
     (( bad == 0 )) && ok "interne filer er ikke tilgjengelige"
@@ -1022,6 +1260,7 @@ summary() {
     local scheme=https g w
     [[ $TLS == none && $PROXY == none ]] && scheme=http
     info "Portal    : $scheme://$DOMAIN/"
+    info "Sikkerhet : $scheme://$DOMAIN/security.php (sårbarheter, enheter, skann og agenter)"
     info "Admin     : $scheme://$DOMAIN/admin.php (tekster, innstillinger, import/backup, FortiGate$([[ $DNS == yes ]] && echo ", DNS")$([[ $SCANNER == yes ]] && echo ", sårbarheter"))"
     [[ $BASIC_AUTH == yes ]] && info "            basic auth ('$BASIC_USER') for hele siden, deretter appens admin-passord i admin"
     info "Data      : $DATA_DIR (lenker, innstillinger, backup – ingen cron-jobber trengs)"
@@ -1031,7 +1270,7 @@ summary() {
         info "            Kjør skriptet av og til for å oppdatere Cloudflare sine IP-nett."
     fi
     if [[ $SCANNER == yes ]]; then
-        info "Skanner   : velg nett og tidsplan i Admin → Sårbarheter (malene oppdateres før hver skanning)"
+        info "Skanner   : velg nett og tidsplan i Security → Network scan (malene oppdateres før hver skanning)"
         info "            ny Nuclei-versjon: kjør install.sh på nytt"
     fi
     if [[ $DNS == yes ]]; then
@@ -1476,6 +1715,186 @@ verify_dns() {
 }
 
 # ============================================================
+#  FORTIGATE-HISTORIKK: et punkt i minuttet (7 dager) – systemd-timer, ingen cron
+# ============================================================
+readonly FGT_UNIT=/etc/systemd/system/linkportal-fgt.service
+readonly FGT_TIMER=/etc/systemd/system/linkportal-fgt.timer
+
+setup_fgt_collector() {
+    step "FortiGate-historikk"
+    local f
+    for f in "$FGT_UNIT" "$FGT_TIMER"; do
+        [[ -e $f ]] && ! has_marker "$f" && die "$f finnes og er ikke laget av dette skriptet"
+    done
+    write_file "$FGT_UNIT" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – logg FortiGate-data (SNMPv3)
+
+[Service]
+Type=oneshot
+User=$APP_USER
+Group=$APP_USER
+Environment=LINKPORTAL_DATA=$DATA_DIR
+ExecStart=/usr/bin/php$PHPV $APP_DIR/bin/fgt-collect.php
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=$DATA_DIR
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+Nice=5
+TimeoutStartSec=55
+UNIT
+    write_file "$FGT_TIMER" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – FortiGate-historikk hvert minutt
+
+[Timer]
+OnCalendar=*:*:00
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable --quiet --now linkportal-fgt.timer
+    ok "linkportal-fgt.timer: et punkt i minuttet, 7 dager i $DATA_DIR/fgt-hist (gjør ingenting uten FortiGate i admin)"
+}
+
+# ============================================================
+#  SIKKERHET: synk, CISA KEV/EPSS, frister og varsler – hver time (systemd-timer)
+# ============================================================
+readonly SEC_UNIT=/etc/systemd/system/linkportal-sec.service
+readonly SEC_TIMER=/etc/systemd/system/linkportal-sec.timer
+
+setup_sec_maint() {
+    step "Sikkerhet: vedlikehold hver time"
+    local f
+    for f in "$SEC_UNIT" "$SEC_TIMER"; do
+        [[ -e $f ]] && ! has_marker "$f" && die "$f finnes og er ikke laget av dette skriptet"
+    done
+    write_file "$SEC_UNIT" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – sikkerhet: synk, KEV/EPSS, frister og varsler
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=$APP_USER
+Group=$APP_USER
+Environment=LINKPORTAL_DATA=$DATA_DIR
+ExecStart=/usr/bin/php$PHPV $APP_DIR/bin/sec-maint.php
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=$DATA_DIR
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+Nice=10
+TimeoutStartSec=600
+UNIT
+    write_file "$SEC_TIMER" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – sikkerhet hver time
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=120
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable --quiet --now linkportal-sec.timer
+    systemctl start --no-block linkportal-sec.service 2>/dev/null || true   # første kjøring med en gang (synk etter oppgradering)
+    ok "linkportal-sec.timer: hver time (henter CISA KEV fra cisa.gov og EPSS fra api.first.org – kan slås av i Security › Settings)"
+}
+
+remove_sec_maint() {
+    has_marker "$SEC_UNIT" || return 0
+    systemctl disable --now --quiet linkportal-sec.timer 2>/dev/null || true
+    local f; for f in "$SEC_TIMER" "$SEC_UNIT"; do has_marker "$f" && rm -f "$f"; done
+    systemctl daemon-reload
+}
+
+# ============================================================
+#  OVERVÅKING: sjekker hvert minutt (ping, TCP, HTTP/HTTPS) – systemd-timer, ingen cron
+# ============================================================
+readonly MON_UNIT=/etc/systemd/system/linkportal-mon.service
+readonly MON_TIMER=/etc/systemd/system/linkportal-mon.timer
+
+setup_monitor() {
+    step "Overvåking"
+    local f
+    for f in "$MON_UNIT" "$MON_TIMER"; do
+        [[ -e $f ]] && ! has_marker "$f" && die "$f finnes og er ikke laget av dette skriptet"
+    done
+    write_file "$MON_UNIT" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – overvåking av tjenester (ping, TCP, HTTP/HTTPS)
+
+[Service]
+Type=oneshot
+User=$APP_USER
+Group=$APP_USER
+Environment=LINKPORTAL_DATA=$DATA_DIR
+ExecStart=/usr/bin/php$PHPV $APP_DIR/bin/mon-check.php
+UMask=0027
+# ping trenger CAP_NET_RAW – bare den, og bare for denne tjenesten
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=$DATA_DIR
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+Nice=5
+TimeoutStartSec=58
+UNIT
+    write_file "$MON_TIMER" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – overvåking hvert minutt
+
+[Timer]
+OnCalendar=*:*:05
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable --quiet --now linkportal-mon.timer
+    ok "linkportal-mon.timer: sjekker hvert minutt (lenker med IP + det du velger i Admin → Monitoring)"
+}
+
+remove_monitor() {
+    has_marker "$MON_UNIT" || return 0
+    systemctl disable --now --quiet linkportal-mon.timer 2>/dev/null || true
+    local f; for f in "$MON_TIMER" "$MON_UNIT"; do has_marker "$f" && rm -f "$f"; done
+    systemctl daemon-reload
+}
+
+remove_fgt_collector() {
+    has_marker "$FGT_UNIT" || return 0
+    systemctl disable --now --quiet linkportal-fgt.timer 2>/dev/null || true
+    local f; for f in "$FGT_TIMER" "$FGT_UNIT"; do has_marker "$f" && rm -f "$f"; done
+    systemctl daemon-reload
+}
+
+# ============================================================
 #  SÅRBARHETSSKANNER (valgfritt): nmap + Nuclei
 #   - Kjører som egen systembruker (linkportal-scan) via systemd, aldri i PHP-FPM
 #   - CAP_NET_RAW/CAP_NET_ADMIN bare for skanne-tjenesten (SYN-skann), ingen setuid
@@ -1489,6 +1908,9 @@ readonly SCAN_NUCLEI=$SCAN_BIN_DIR/nuclei
 readonly SCAN_UNIT=/etc/systemd/system/linkportal-scan.service
 readonly SCAN_TIMER=/etc/systemd/system/linkportal-scan.timer
 readonly SCAN_PATH=/etc/systemd/system/linkportal-scan-now.path
+readonly SCAN_STOP_PATH=/etc/systemd/system/linkportal-scan-stop.path
+readonly SCAN_STOP_UNIT=/etc/systemd/system/linkportal-scan-stop.service
+readonly SCAN_STOP_TRIGGER=$DATA_DIR/scan-stop.trigger
 readonly SCAN_APP_CONF=$DATA_DIR/scanner.json
 readonly SCAN_TRIGGER=$DATA_DIR/scan-now.trigger
 SCAN_ARCH=""
@@ -1511,7 +1933,7 @@ check_scanner() {
         die "brukeren $SCAN_USER finnes allerede, men er ikke laget av dette skriptet"
     fi
     local f
-    for f in "$SCAN_UNIT" "$SCAN_TIMER" "$SCAN_PATH"; do
+    for f in "$SCAN_UNIT" "$SCAN_TIMER" "$SCAN_PATH" "$SCAN_STOP_PATH" "$SCAN_STOP_UNIT"; do
         [[ -e $f ]] && ! has_marker "$f" && die "$f finnes og er ikke laget av dette skriptet"
     done
     command -v nmap >/dev/null || { PKGS+=(nmap); plan "installere nmap"; }
@@ -1583,6 +2005,9 @@ Environment=HOME=$SCAN_DIR
 Environment=LINKPORTAL_DATA=$DATA_DIR
 WorkingDirectory=$SCAN_DIR
 ExecStart=/usr/bin/php$PHPV $APP_DIR/bin/scan.php
+# Rydder status hvis skanningen ble stoppet («Stopp» i admin) eller krasjet
+ExecStopPost=/usr/bin/php$PHPV $APP_DIR/bin/scan.php --cleanup
+KillMode=control-group
 UMask=0027
 # Bare rå nettverkspakker (SYN-skann) – ingen andre rettigheter
 AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
@@ -1630,16 +2055,53 @@ UNIT
     printf '{"dir":"%s","nmap":"%s","nuclei":"%s"}\n' "$SCAN_DIR" "$(command -v nmap)" "$SCAN_NUCLEI" \
         | write_file "$SCAN_APP_CONF" "$APP_USER:$APP_USER" 640
     systemctl daemon-reload
-    systemctl enable --quiet --now linkportal-scan.timer linkportal-scan-now.path
-    ok "tjenester aktivert – velg nett og tidsplan i Admin → Sårbarheter"
+    # «Stopp» i admin skriver en trigger-fil; root stopper da hele skanne-tjenesten (nmap og Nuclei med)
+    write_file "$SCAN_STOP_UNIT" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – stopp sårbarhetsskanning («Stopp» i admin)
+
+[Service]
+Type=oneshot
+ExecStart=/bin/systemctl stop --no-block linkportal-scan.service
+UNIT
+    write_file "$SCAN_STOP_PATH" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – «Stopp» fra admin
+
+[Path]
+PathChanged=$SCAN_STOP_TRIGGER
+Unit=linkportal-scan-stop.service
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable --quiet --now linkportal-scan.timer linkportal-scan-now.path linkportal-scan-stop.path
+    # Står status som «kjører» uten at tjenesten går (f.eks. stoppet før ExecStopPost fantes), ryddes den
+    systemctl is-active --quiet linkportal-scan.service \
+        || runuser -u "$SCAN_USER" -- env LINKPORTAL_DATA="$DATA_DIR" /usr/bin/php$PHPV "$APP_DIR/bin/scan.php" --cleanup >/dev/null 2>&1 || true
+    ok "tjenester aktivert – velg nett og tidsplan i Security → Network scan"
+    # Last ned malene allerede nå, så feil (f.eks. ingen tilgang til github.com) synes ved installasjon
+    local tpl=$SCAN_DIR/nuclei-templates
+    if ! find "$tpl" -name '*.yaml' -print -quit 2>/dev/null | grep -q .; then
+        info "laster ned Nuclei-maler (første gang, 1–3 min) …"
+        if timeout 900 runuser -u "$SCAN_USER" -- env HOME="$SCAN_DIR" "$SCAN_NUCLEI" -update-templates -update-template-dir "$tpl" -nc >/dev/null 2>&1 \
+           && find "$tpl" -name '*.yaml' -print -quit | grep -q .; then
+            ok "Nuclei-maler lastet ned til $tpl ($(find "$tpl" -name '*.yaml' | wc -l) maler)"
+        else
+            warn "fikk ikke lastet ned Nuclei-maler – sjekk at serveren når github.com (prøves igjen ved hver skanning)"
+        fi
+    fi
 }
 
 remove_scanner() {
     has_marker "$SCAN_UNIT" || return 0
     step "Fjerner sårbarhetsskanneren"
-    systemctl disable --now --quiet linkportal-scan-now.path linkportal-scan.timer 2>/dev/null || true
+    systemctl disable --now --quiet linkportal-scan-stop.path linkportal-scan-now.path linkportal-scan.timer 2>/dev/null || true
     systemctl stop linkportal-scan.service 2>/dev/null || true
-    local f; for f in "$SCAN_PATH" "$SCAN_TIMER" "$SCAN_UNIT"; do has_marker "$f" && rm -f "$f"; done
+    local f; for f in "$SCAN_STOP_PATH" "$SCAN_STOP_UNIT" "$SCAN_PATH" "$SCAN_TIMER" "$SCAN_UNIT"; do has_marker "$f" && rm -f "$f"; done
     rm -f "$SCAN_APP_CONF" "$SCAN_TRIGGER"
     systemctl daemon-reload
     if [[ $PURGE == yes ]]; then
@@ -1685,6 +2147,10 @@ uninstall() {
     if has_marker "$LOGROTATE"; then rm -f "$LOGROTATE"; fi
     remove_dns
     remove_scanner
+    remove_fgt_collector
+    remove_sec_maint
+    remove_monitor
+    remove_tls_renew
     rm -rf "$APP_DIR" "$CONF_DIR"
     ok "kode og lagrede valg fjernet"
     if [[ $PURGE == yes ]]; then
@@ -1743,10 +2209,16 @@ main() {
     download_oui
     if [[ $DNS == yes ]]; then setup_dns; else remove_dns; fi
     if [[ $SCANNER == yes ]]; then setup_scanner; else remove_scanner; fi
+    setup_fgt_collector
+    setup_sec_maint
+    setup_monitor
     save_conf
     verify
     verify_dns
     verify_scanner
+    systemctl is-active --quiet linkportal-fgt.timer && ok "FortiGate-historikk logges hvert minutt" || warn "linkportal-fgt.timer er ikke aktiv"
+    systemctl is-active --quiet linkportal-sec.timer && ok "Sikkerhet synkes hver time"
+    systemctl is-active --quiet linkportal-mon.timer && ok "Overvåkingen kjører hvert minutt" || warn "linkportal-mon.timer er ikke aktiv" || warn "linkportal-sec.timer er ikke aktiv"
     summary
 }
 

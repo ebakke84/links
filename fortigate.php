@@ -3,6 +3,7 @@
 // Enhetene og påloggingen lagres i datamappen (fortigate.json, bare lesbar for appen).
 // Målingene caches per enhet, så flere faner/brukere ikke spør brannmuren oftere enn nødvendig.
 declare(strict_types=1);
+require_once __DIR__ . '/starlink.php';
 
 const FGT_CACHE_SECONDS = 8;     // nye målinger hentes maks så ofte
 const FGT_HISTORY       = 60;    // antall punkter i trafikkgrafen
@@ -34,6 +35,14 @@ const OID_IF_IN     = '1.3.6.1.2.1.31.1.1.1.6';            // ifHCInOctets
 const OID_IF_OUT    = '1.3.6.1.2.1.31.1.1.1.10';           // ifHCOutOctets
 const OID_IF_SPEED  = '1.3.6.1.2.1.31.1.1.1.15';           // ifHighSpeed (Mbit/s)
 const OID_IF_OPER   = '1.3.6.1.2.1.2.2.1.8';               // 1 up, 2 down
+// SD-WAN-helsesjekker (fgVWLHealthCheckLinkTable) – én rad per sjekk × medlem
+const OID_SLA       = '1.3.6.1.4.1.12356.101.4.9.2.1';
+const OID_SLA_NAME  = OID_SLA . '.2';    // navn på helsesjekken
+const OID_SLA_STATE = OID_SLA . '.4';    // 0 = oppe, 1 = nede
+const OID_SLA_LAT   = OID_SLA . '.5';    // ms (tekst)
+const OID_SLA_JIT   = OID_SLA . '.6';    // ms (tekst)
+const OID_SLA_LOSS  = OID_SLA . '.9';    // % (tekst)
+const OID_SLA_IF    = OID_SLA . '.14';   // grensesnitt
 
 function fgt_devices(): array {
     $d = read_json('fortigate.json', []);
@@ -44,7 +53,12 @@ function fgt_save_devices(array $devices): void {
     @chmod(data_file('fortigate.json'), 0600);   // SNMP-passord: bare portalens egen bruker
 }
 function fgt_public(array $d): array {   // uten passord
-    return array_intersect_key($d, array_flip(['id', 'name', 'host', 'port', 'user', 'auth_proto', 'priv_proto', 'interfaces']));
+    return array_intersect_key($d, array_flip(['id', 'name', 'host', 'port', 'user', 'auth_proto', 'priv_proto', 'interfaces', 'sl']));
+}
+/** Starlink-oppsett for enheten, eller null */
+function fgt_starlink(array $d): ?array {
+    $sl = $d['sl'] ?? null;
+    return is_array($sl) && !empty($sl['on']) ? ['host' => $sl['host'] ?: $d['host'], 'port' => (int)($sl['port'] ?: 9201), 'if' => (string)($sl['if'] ?? '')] : null;
 }
 
 /** Validerer og rydder en enhet fra skjema. Tomme passord betyr «behold eksisterende». */
@@ -61,16 +75,20 @@ function fgt_clean(array $in, ?array $old): array {
         'priv_proto' => strtoupper($s('priv_proto', 10)),
         'priv_pass'  => (string)($in['priv_pass'] ?? '') !== '' ? (string)$in['priv_pass'] : (string)($old['priv_pass'] ?? ''),
         'interfaces' => implode(',', array_filter(array_map('trim', preg_split('/[\s,]+/', $s('interfaces', 300)) ?: []))),
+        'sl'         => ['on' => !empty($in['sl_on']), 'host' => strtolower($s('sl_host', 253)), 'port' => (int)($in['sl_port'] ?? 9201) ?: 9201, 'if' => $s('sl_if', 30)],
     ];
+    if ($d['sl']['host'] !== '' && !filter_var($d['sl']['host'], FILTER_VALIDATE_IP) && !preg_match('/^[a-z0-9.-]+$/', $d['sl']['host'])) throw new RuntimeException('Invalid Starlink address.');
+    if ($d['sl']['port'] < 1 || $d['sl']['port'] > 65535) throw new RuntimeException('Invalid Starlink port.');
+    if ($d['sl']['if'] !== '' && !preg_match('/^[\w.-]+$/', $d['sl']['if'])) throw new RuntimeException('Invalid interface name for Starlink.');
     if ($d['name'] === '') $d['name'] = $d['host'];
     if (!filter_var($d['host'], FILTER_VALIDATE_IP) && !preg_match('/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/', $d['host'])) {
-        throw new RuntimeException('Ugyldig adresse til FortiGate.');
+        throw new RuntimeException('Invalid FortiGate address.');
     }
-    if ($d['port'] < 1 || $d['port'] > 65535) throw new RuntimeException('Ugyldig port.');
-    if ($d['user'] === '' || !preg_match('/^[\w.@-]+$/', $d['user'])) throw new RuntimeException('Ugyldig SNMPv3-brukernavn.');
-    if (!in_array($d['auth_proto'], FGT_AUTH_PROTOS, true)) throw new RuntimeException('Ukjent autentiseringsprotokoll.');
-    if (!in_array($d['priv_proto'], FGT_PRIV_PROTOS, true)) throw new RuntimeException('Ukjent krypteringsprotokoll.');
-    if (strlen($d['auth_pass']) < 8 || strlen($d['priv_pass']) < 8) throw new RuntimeException('Passord for autentisering og kryptering må ha minst 8 tegn (krav i SNMPv3).');
+    if ($d['port'] < 1 || $d['port'] > 65535) throw new RuntimeException('Invalid port.');
+    if ($d['user'] === '' || !preg_match('/^[\w.@-]+$/', $d['user'])) throw new RuntimeException('Invalid SNMPv3 user name.');
+    if (!in_array($d['auth_proto'], FGT_AUTH_PROTOS, true)) throw new RuntimeException('Unknown authentication protocol.');
+    if (!in_array($d['priv_proto'], FGT_PRIV_PROTOS, true)) throw new RuntimeException('Unknown encryption protocol.');
+    if (strlen($d['auth_pass']) < 8 || strlen($d['priv_pass']) < 8) throw new RuntimeException('The authentication and encryption passwords must be at least 8 characters (SNMPv3 requirement).');
     return $d;
 }
 
@@ -82,7 +100,7 @@ function fgt_clean(array $in, ?array $old): array {
 function fgt_mock(): bool { return getenv('LINKPORTAL_FGT_MOCK') === '1'; }
 
 function fgt_session(array $d) {
-    if (!class_exists('SNMP')) throw new RuntimeException('PHP-utvidelsen snmp mangler (php-snmp). Kjør install.sh på nytt.');
+    if (!class_exists('SNMP')) throw new RuntimeException('The PHP extension snmp is missing (php-snmp). Run install.sh again.');
     $host = (strpos($d['host'], ':') !== false ? '[' . $d['host'] . ']' : $d['host']) . ':' . (int)$d['port'];
     $s = new SNMP(SNMP::VERSION_3, $host, $d['user'], 1000000, 1);   // 1 s timeout, 1 nytt forsøk
     $s->setSecurity('authPriv', $d['auth_proto'], $d['auth_pass'], $d['priv_proto'], $d['priv_pass']);
@@ -96,7 +114,7 @@ function fgt_session(array $d) {
 /** Hent skalarer: [oid => verdi] (manglende OID-er blir null) */
 function fgt_get($s, array $oids): array {
     $r = @$s->get($oids);
-    if ($r === false) throw new RuntimeException('Ingen svar: ' . ($s->getError() ?: 'sjekk adresse, SNMPv3-bruker og at SNMP er tillatt på grensesnittet'));
+    if ($r === false) throw new RuntimeException('No response: ' . ($s->getError() ?: 'check the address, the SNMPv3 user and that SNMP is allowed on the interface'));
     $out = [];
     foreach ((array)$r as $k => $v) $out[ltrim((string)$k, '.')] = $v;
     $res = [];
@@ -161,6 +179,18 @@ function fgt_poll(array $d): array {
         }
     }
     $m['ifs'] = $ifs;
+    // SD-WAN-helsesjekker (tom hvis SD-WAN ikke er i bruk)
+    $m['sla'] = [];
+    $sn = fgt_walk($s, OID_SLA_NAME);
+    if ($sn) {
+        $st = fgt_walk($s, OID_SLA_STATE); $lat = fgt_walk($s, OID_SLA_LAT); $jit = fgt_walk($s, OID_SLA_JIT);
+        $loss = fgt_walk($s, OID_SLA_LOSS); $sif = fgt_walk($s, OID_SLA_IF);
+        foreach ($sn as $i => $n) {
+            $m['sla'][] = ['check' => (string)$n, 'if' => (string)($sif[$i] ?? ''), 'up' => (int)($st[$i] ?? 1) === 0,
+                           'lat' => is_numeric($lat[$i] ?? null) ? round((float)$lat[$i], 1) : null, 'jit' => is_numeric($jit[$i] ?? null) ? round((float)$jit[$i], 1) : null,
+                           'loss' => is_numeric($loss[$i] ?? null) ? round((float)$loss[$i], 2) : null];
+        }
+    }
     return $m;
 }
 
@@ -179,8 +209,12 @@ function fgt_mock_poll(array $d): array {
         'vpn' => ['Site-Oslo' => true, 'Site-Bergen' => true, 'Azure' => $seed % 2 === 0, 'Advania' => true],
         'ifs' => [
             'wan1' => ['alias' => 'Telia 1G', 'in' => $ctr(6e6, 4e6, 9), 'out' => $ctr(1.5e6, 1e6, 13), 'speed' => 1000, 'up' => true],
-            'wan2' => ['alias' => 'Telenor 4G', 'in' => $ctr(4e4, 3e4, 5), 'out' => $ctr(2e4, 1e4, 7), 'speed' => 100, 'up' => true],
+            'wan2' => ['alias' => 'Starlink', 'in' => $ctr(4e4, 3e4, 5), 'out' => $ctr(2e4, 1e4, 7), 'speed' => 1000, 'up' => true],
             'internal' => ['alias' => 'LAN', 'in' => $ctr(8e6, 1e6, 11), 'out' => $ctr(7e6, 1e6, 11), 'speed' => 1000, 'up' => true],
+        ],
+        'sla' => [
+            ['check' => 'ping-google', 'if' => 'wan1', 'up' => true, 'lat' => round(4 + $wave(13, 3), 1), 'jit' => round(0.3 + $wave(7, 0.5), 1), 'loss' => 0.0],
+            ['check' => 'ping-google', 'if' => 'wan2', 'up' => true, 'lat' => round(27 + $wave(19, 25), 1), 'jit' => round(2 + $wave(5, 6), 1), 'loss' => round($wave(29, 3) > 2.6 ? $wave(3, 4) : 0, 2)],
         ],
     ];
 }
@@ -224,6 +258,13 @@ function fgt_status(array $d): array {
                 if ($in !== null || $out !== null) { $haveRate = true; $totIn += (int)$in; $totOut += (int)$out; }
                 $ifs[] = ['name' => $n, 'alias' => $i['alias'], 'up' => $i['up'], 'speed' => $i['speed'], 'in' => $in, 'out' => $out];
             }
+            // Alle grensesnitt med rate – til detaljvinduet og historikken (ikke sendt til forsiden hvert 10. s)
+            $all = [];
+            foreach ($m['ifs'] as $n => $i) {
+                $ok = isset($prevIfs[$n]) && $dt < 300;
+                $all[] = ['name' => (string)$n, 'alias' => $i['alias'], 'up' => $i['up'], 'speed' => $i['speed'],
+                          'in' => $ok ? fgt_rate($i['in'], $prevIfs[$n]['in'], $dt) : null, 'out' => $ok ? fgt_rate($i['out'], $prevIfs[$n]['out'], $dt) : null];
+            }
             $hist = $c['hist'] ?? [];
             if ($haveRate) { $hist[] = [(int)$now, $totIn, $totOut]; $hist = array_slice($hist, -FGT_HISTORY); }
             $vpnUp = count(array_filter($m['vpn'])); $vpnDown = array_keys(array_filter($m['vpn'], fn($u) => !$u));
@@ -233,9 +274,14 @@ function fgt_status(array $d): array {
                 'sessions' => $m['sessions'], 'ses_rate' => $m['ses_rate'],
                 'ha_mode' => $m['ha_mode'], 'ha' => $m['ha'],
                 'vpn_up' => $vpnUp, 'vpn_total' => count($m['vpn']), 'vpn_down' => $vpnDown,
-                'ifs' => $ifs, 'hist' => $hist,
+                'ifs' => $ifs, 'hist' => $hist, 'sla' => $m['sla'] ?? [],
             ]);
-            $c = ['ts' => $now, 'raw_ts' => $now, 'raw' => ['ifs' => array_map(fn($i) => ['in' => $i['in'], 'out' => $i['out']], $m['ifs'])], 'hist' => $hist, 'view' => $view];
+            if ($slc = fgt_starlink($d)) {
+                try { $view['starlink'] = sl_status($slc) + ['if' => $slc['if']]; }
+                catch (Throwable $e) { $view['starlink'] = ['ok' => false, 'error' => $e->getMessage(), 'if' => $slc['if'], 'state' => 'No contact', 'level' => 'dn']; }
+            }
+            $c = ['ts' => $now, 'raw_ts' => $now, 'raw' => ['ifs' => array_map(fn($i) => ['in' => $i['in'], 'out' => $i['out']], $m['ifs'])], 'hist' => $hist, 'view' => $view,
+                  'detail' => ['ifs' => $all, 'vpn' => $m['vpn'], 'mem_mb' => $m['mem_mb']]];
         } catch (Throwable $e) {
             $view['error'] = $e->getMessage();
             $c['ts'] = $now; $c['view'] = $view;            // feil caches også, så en død enhet ikke bremser hver forespørsel
@@ -248,8 +294,215 @@ function fgt_status(array $d): array {
     }
 }
 
+/** Siste fulle måling (alle grensesnitt og tunneler) fra cachen */
+function fgt_detail_cached(array $d): array {
+    $file = data_file('fgt-cache-' . preg_replace('/[^a-z0-9]/', '', $d['id']) . '.json');
+    $c = is_file($file) ? (json_decode((string)file_get_contents($file), true) ?: []) : [];
+    return (array)($c['detail'] ?? []);
+}
+
+// =====================================================================
+//  Historikk (7 dager, ett punkt i minuttet) og hendelser
+//  Skrives av bin/fgt-collect.php (systemd-timer), leses av detaljvinduet.
+// =====================================================================
+const FGT_HIST_DAYS = 7;
+function fgt_hist_dir(string $id): string {
+    $dir = data_file('fgt-hist/' . preg_replace('/[^a-z0-9]/', '', $id));
+    if (!is_dir($dir)) @mkdir($dir, 0750, true);
+    return $dir;
+}
+
+/** Les historikk for et tidsrom og slå sammen til maks $points punkter (snitt per bøtte) */
+function fgt_history(string $id, int $seconds, int $points = 360): array {
+    $dir = fgt_hist_dir($id);
+    $now = time(); $from = $now - $seconds;
+    $rows = [];
+    for ($day = strtotime('today', $from); $day <= $now; $day += 86400) {
+        $f = $dir . '/' . date('Ymd', $day) . '.jsonl';
+        if (!is_file($f)) continue;
+        foreach (file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {
+            $r = json_decode($line, true);
+            if (is_array($r) && ($r['t'] ?? 0) >= $from) $rows[] = $r;
+        }
+    }
+    $step = max(60, (int)ceil($seconds / $points / 60) * 60);
+    $keys = ['cpu', 'mem', 'ses', 'sr', 'in', 'out', 'vu', 'vt'];
+    $b = [];
+    foreach ($rows as $r) {
+        $k = intdiv((int)$r['t'], $step) * $step;
+        $x = &$b[$k];
+        $x['n'] = ($x['n'] ?? 0) + 1;
+        $x['ok'] = min($x['ok'] ?? 1, (int)($r['ok'] ?? 0));
+        foreach ($keys as $kk) if (isset($r[$kk]) && $r[$kk] !== null) { $x[$kk][0] = ($x[$kk][0] ?? 0) + $r[$kk]; $x[$kk][1] = ($x[$kk][1] ?? 0) + 1; }
+        foreach ((array)($r['sla'] ?? []) as $n => $q) {
+            foreach ([0 => 'lat', 1 => 'jit', 2 => 'loss'] as $qi => $qk) if ($q[$qi] !== null) { $x['sla'][$n][$qk][0] = ($x['sla'][$n][$qk][0] ?? 0) + $q[$qi]; $x['sla'][$n][$qk][1] = ($x['sla'][$n][$qk][1] ?? 0) + 1; }
+            $x['sla'][$n]['dn'] = max($x['sla'][$n]['dn'] ?? 0, $q[3] ? 0 : 1);
+        }
+        if (isset($r['sl'])) {
+            $x['sl']['ok'] = min($x['sl']['ok'] ?? 1, (int)($r['sl']['ok'] ?? 0) && !($r['sl']['out'] ?? 0) ? 1 : 0);
+            foreach (['lat', 'drop', 'down', 'up', 'obs'] as $qk) if (isset($r['sl'][$qk])) { $x['sl'][$qk][0] = ($x['sl'][$qk][0] ?? 0) + $r['sl'][$qk]; $x['sl'][$qk][1] = ($x['sl'][$qk][1] ?? 0) + 1; }
+        }
+        foreach ((array)($r['if'] ?? []) as $n => $io) {
+            if ($io[0] !== null) { $x['if'][$n][0] = ($x['if'][$n][0] ?? 0) + $io[0]; $x['if'][$n][2] = ($x['if'][$n][2] ?? 0) + 1; }
+            if ($io[1] !== null) { $x['if'][$n][1] = ($x['if'][$n][1] ?? 0) + $io[1]; }
+        }
+        unset($x);
+    }
+    ksort($b);
+    // Fyll hull med null, så grafene viser brudd når enheten ikke svarte eller innsamleren sto
+    $out = ['t' => [], 'ok' => []] + array_fill_keys($keys, []);
+    $ifs = [];
+    foreach ($b as $x) foreach (array_keys($x['if'] ?? []) as $n) $ifs[$n] = true;
+    $ifOut = array_fill_keys(array_keys($ifs), ['in' => [], 'out' => []]);
+    $slaKeys = [];
+    foreach ($b as $x) foreach (array_keys($x['sla'] ?? []) as $n) $slaKeys[$n] = true;
+    $slaOut = array_fill_keys(array_keys($slaKeys), ['lat' => [], 'jit' => [], 'loss' => [], 'dn' => []]);
+    $hasSl = (bool)array_filter($b, fn($x) => isset($x['sl']));
+    $slOut = $hasSl ? ['ok' => [], 'lat' => [], 'drop' => [], 'down' => [], 'up' => [], 'obs' => []] : null;
+    $start = intdiv($from, $step) * $step + $step;
+    for ($t = $start; $t <= $now; $t += $step) {
+        $x = $b[$t] ?? null;
+        $out['t'][] = $t;
+        $out['ok'][] = $x ? $x['ok'] : null;
+        foreach ($keys as $kk) $out[$kk][] = isset($x[$kk]) ? round($x[$kk][0] / $x[$kk][1], $kk === 'cpu' || $kk === 'mem' ? 1 : 0) : null;
+        foreach ($slaOut as $n => $_) {
+            $q = $x['sla'][$n] ?? null;
+            foreach (['lat', 'jit', 'loss'] as $qk) $slaOut[$n][$qk][] = isset($q[$qk]) ? round($q[$qk][0] / $q[$qk][1], 2) : null;
+            $slaOut[$n]['dn'][] = $q ? $q['dn'] : null;
+        }
+        if ($slOut !== null) {
+            $q = $x['sl'] ?? null;
+            $slOut['ok'][] = $q ? $q['ok'] : null;
+            foreach (['lat', 'drop', 'down', 'up', 'obs'] as $qk) $slOut[$qk][] = isset($q[$qk]) ? round($q[$qk][0] / $q[$qk][1], 2) : null;
+        }
+        foreach ($ifOut as $n => $_) {
+            $io = $x['if'][$n] ?? null;
+            $ifOut[$n]['in'][] = $io && ($io[2] ?? 0) ? (int)round($io[0] / $io[2]) : null;
+            $ifOut[$n]['out'][] = $io && ($io[2] ?? 0) ? (int)round(($io[1] ?? 0) / $io[2]) : null;
+        }
+    }
+    return ['step' => $step, 'series' => $out, 'ifs' => $ifOut, 'sla' => $slaOut, 'starlink' => $slOut, 'samples' => count($rows)];
+}
+
+function fgt_events(string $id, int $since, int $max = 300): array {
+    $f = fgt_hist_dir($id) . '/events.jsonl';
+    if (!is_file($f)) return [];
+    $out = [];
+    foreach (array_reverse(file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: []) as $line) {
+        $e = json_decode($line, true);
+        if (!is_array($e) || ($e['t'] ?? 0) < $since) break;
+        $out[] = $e;
+        if (count($out) >= $max) break;
+    }
+    return $out;
+}
+
+/** Én måling: lagre punkt, sammenlign med forrige tilstand og logg hendelser */
+function fgt_collect(array $d): array {
+    $v = fgt_status($d);
+    $det = fgt_detail_cached($d);
+    $dir = fgt_hist_dir($d['id']);
+    $now = time();
+    $row = ['t' => $now, 'ok' => $v['ok'] ? 1 : 0];
+    if ($v['ok']) {
+        $in = 0; $out = 0; $have = false;
+        foreach ($v['ifs'] as $i) if ($i['in'] !== null) { $have = true; $in += $i['in']; $out += (int)$i['out']; }
+        $row += ['cpu' => $v['cpu'], 'mem' => $v['mem'], 'disk' => $v['disk'], 'ses' => $v['sessions'], 'sr' => $v['ses_rate'],
+                 'in' => $have ? $in : null, 'out' => $have ? $out : null, 'vu' => $v['vpn_up'], 'vt' => $v['vpn_total']];
+        $ifs = [];
+        $ranked = $det['ifs'] ?? [];
+        usort($ranked, fn($a, $b) => ((int)$b['in'] + (int)$b['out']) <=> ((int)$a['in'] + (int)$a['out']));
+        $picked = array_column($v['ifs'], 'name');
+        foreach ($ranked as $i) {
+            if ($i['in'] === null) continue;
+            if (count($ifs) >= 16 && !in_array($i['name'], $picked, true)) continue;
+            $ifs[$i['name']] = [$i['in'], $i['out']];
+        }
+        if ($ifs) $row['if'] = $ifs;
+        foreach ($v['sla'] ?? [] as $x) $row['sla'][$x['if'] . '|' . $x['check']] = [$x['lat'], $x['jit'], $x['loss'], $x['up'] ? 1 : 0];
+        if (!empty($v['starlink'])) {
+            $sl = $v['starlink'];
+            $row['sl'] = $sl['ok'] ? ['ok' => 1, 'lat' => $sl['lat'] !== null ? round($sl['lat'], 1) : null, 'drop' => $sl['drop'] !== null ? round($sl['drop'] * 100, 2) : null,
+                'down' => $sl['down'] !== null ? (int)$sl['down'] : null, 'up' => $sl['up'] !== null ? (int)$sl['up'] : null,
+                'obs' => $sl['obs'] !== null ? round($sl['obs'] * 100, 2) : null, 'cob' => $sl['cob'] ? 1 : 0, 'out' => $sl['outage'] ? 1 : 0] : ['ok' => 0];
+        }
+    }
+    file_put_contents($dir . '/' . date('Ymd', $now) . '.jsonl', json_encode($row) . "\n", FILE_APPEND | LOCK_EX);
+
+    // --- Hendelser ---
+    $sf = $dir . '/state.json';
+    $old = is_file($sf) ? (json_decode((string)file_get_contents($sf), true) ?: []) : [];
+    $new = ['ok' => $v['ok']];
+    $ev = [];
+    $log = function (string $level, string $text) use (&$ev, $now) { $ev[] = ['t' => $now, 'l' => $level, 'm' => $text]; };
+    if ($old && ($old['ok'] ?? null) !== $v['ok']) $log($v['ok'] ? 'ok' : 'dn', $v['ok'] ? 'Responding to SNMP again' : 'Not responding to SNMP: ' . ($v['error'] ?? ''));
+    if ($v['ok']) {
+        $new += ['vpn' => $det['vpn'] ?? [], 'ifs' => array_column($det['ifs'] ?? [], 'up', 'name'), 'uptime' => $v['uptime'], 'version' => $v['version'],
+                 'ha_sync' => $v['ha_mode'] > 1 ? count(array_filter($v['ha'], fn($m) => $m['sync'])) : null, 'ha_n' => count($v['ha']),
+                 'cpu_high' => ($old['cpu_high'] ?? false) ? (int)$v['cpu'] >= 80 : (int)$v['cpu'] >= 90];
+        if (isset($old['vpn'])) {
+            foreach ($new['vpn'] as $n => $up) if (isset($old['vpn'][$n]) && $old['vpn'][$n] !== $up) $log($up ? 'ok' : 'dn', "VPN “{$n}” " . ($up ? 'is up' : 'went down'));
+            foreach (array_diff_key($old['vpn'], $new['vpn']) as $n => $_) $log('info', "VPN “{$n}” was removed");
+            foreach (array_diff_key($new['vpn'], $old['vpn']) as $n => $up) $log('info', "New VPN tunnel “{$n}”");
+        }
+        if (isset($old['ifs'])) foreach ($new['ifs'] as $n => $up) if (isset($old['ifs'][$n]) && $old['ifs'][$n] !== $up) $log($up ? 'ok' : 'wn', "Interface {$n} " . ($up ? 'is up' : 'went down'));
+        if (isset($old['uptime']) && $v['uptime'] + 120 < $old['uptime']) $log('wn', 'The device has restarted');
+        if (!empty($old['version']) && $old['version'] !== $v['version']) $log('info', 'New FortiOS version: ' . $v['version']);
+        if (isset($old['ha_sync']) && $new['ha_sync'] !== null && $new['ha_sync'] < $new['ha_n'] && ($old['ha_sync'] ?? 0) >= ($old['ha_n'] ?? 0)) $log('dn', 'HA is not in sync');
+        if (isset($old['ha_sync']) && $new['ha_sync'] !== null && $new['ha_sync'] >= $new['ha_n'] && ($old['ha_sync'] ?? 0) < ($old['ha_n'] ?? 0)) $log('ok', 'HA is in sync again');
+        if (isset($old['ha_n']) && $old['ha_n'] !== $new['ha_n']) $log('wn', "Number of HA members changed: {$old['ha_n']} → {$new['ha_n']}");
+        // SD-WAN-medlemmer: nede/oppe og pakketap
+        $new['sla'] = [];
+        foreach ($v['sla'] ?? [] as $x) {
+            $k = $x['if'] . '|' . $x['check'];
+            $lossHigh = ($old['sla'][$k]['loss_high'] ?? false) ? ($x['loss'] ?? 0) >= 2 : ($x['loss'] ?? 0) >= 5;
+            $new['sla'][$k] = ['up' => $x['up'], 'loss_high' => $lossHigh];
+            $o = $old['sla'][$k] ?? null;
+            if ($o && $o['up'] !== $x['up']) $log($x['up'] ? 'ok' : 'dn', "SD-WAN: {$x['if']} " . ($x['up'] ? 'is up again' : 'is down') . " (health check {$x['check']})");
+            if ($o && $o['loss_high'] !== $lossHigh) $log($lossHigh ? 'wn' : 'ok', "SD-WAN: {$x['if']} " . ($lossHigh ? "packet loss {$x['loss']} %" : 'packet loss normal again'));
+        }
+        // Starlink
+        if (!empty($v['starlink'])) {
+            $sl = $v['starlink'];
+            $new['sl'] = $sl['ok'] ? ['ok' => true, 'out' => $sl['outage']['cause'] ?? null, 'cob' => $sl['cob'], 'alerts' => $sl['alerts'], 'sw' => $sl['sw'], 'up' => $sl['uptime']] : ['ok' => false];
+            $o = $old['sl'] ?? null;
+            if ($o) {
+                if ($o['ok'] !== $new['sl']['ok']) $log($new['sl']['ok'] ? 'ok' : 'dn', $new['sl']['ok'] ? 'Starlink: responding again' : 'Starlink: no contact (' . ($sl['error'] ?? '') . ')');
+                if ($new['sl']['ok'] && $o['ok']) {
+                    if (($o['out'] ?? null) !== $new['sl']['out']) $log($new['sl']['out'] ? 'dn' : 'ok', $new['sl']['out'] ? "Starlink: outage – {$new['sl']['out']}" : 'Starlink: connected again');
+                    if (($o['cob'] ?? false) !== $new['sl']['cob']) $log($new['sl']['cob'] ? 'wn' : 'ok', $new['sl']['cob'] ? 'Starlink: obstructed (something is in the way)' : 'Starlink: clear view again');
+                    foreach (array_diff($new['sl']['alerts'], (array)($o['alerts'] ?? [])) as $a) $log('wn', "Starlink: $a");
+                    foreach (array_diff((array)($o['alerts'] ?? []), $new['sl']['alerts']) as $a) $log('ok', "Starlink: “{$a}” cleared");
+                    if (!empty($o['sw']) && $o['sw'] !== $new['sl']['sw']) $log('info', "Starlink: new software {$new['sl']['sw']}");
+                    if (isset($o['up']) && $new['sl']['up'] + 120 < $o['up']) $log('wn', 'Starlink: the dish has restarted');
+                }
+            }
+        }
+        if (isset($old['cpu_high']) && $old['cpu_high'] !== $new['cpu_high']) $log($new['cpu_high'] ? 'wn' : 'ok', $new['cpu_high'] ? "High CPU: {$v['cpu']} %" : "CPU normal again: {$v['cpu']} %");
+    } else {
+        $new = array_merge($old, ['ok' => false]);
+    }
+    if (!$old) $log('info', 'History started');
+    if ($ev) file_put_contents($dir . '/events.jsonl', implode("\n", array_map('json_encode', $ev)) . "\n", FILE_APPEND | LOCK_EX);
+    foreach ($ev as $e) lplog('fortigate', ['ok' => 'ok', 'dn' => 'err', 'wn' => 'warn'][$e['l']] ?? 'info', $d['name'] . ': ' . $e['m'], ['device' => $d['id']]);
+    file_put_contents($sf, json_encode($new));
+    return $ev;
+}
+
+/** Slett historikk eldre enn 7 dager */
+function fgt_prune(string $id): void {
+    $dir = fgt_hist_dir($id);
+    $limit = date('Ymd', strtotime('-' . FGT_HIST_DAYS . ' days'));
+    foreach (glob($dir . '/2*.jsonl') ?: [] as $f) if (basename($f, '.jsonl') < $limit) @unlink($f);
+    $ef = $dir . '/events.jsonl';
+    if (is_file($ef) && filesize($ef) > 400000) {
+        $keep = array_filter(file($ef, FILE_IGNORE_NEW_LINES) ?: [], fn($l) => (json_decode($l, true)['t'] ?? 0) > time() - FGT_HIST_DAYS * 86400);
+        file_put_contents($ef, implode("\n", array_slice($keep, -3000)) . "\n", LOCK_EX);
+    }
+}
+
 /** Test fra admin: sysName + versjon */
 function fgt_test(array $d): string {
     $m = fgt_poll($d);
-    return trim(($m['sysname'] ?: 'Ukjent navn') . ' · FortiOS ' . ($m['version'] ?: '?') . ' · ' . count($m['ifs']) . ' grensesnitt · ' . count($m['vpn']) . ' IPsec-tunneler');
+    return trim(($m['sysname'] ?: 'Unknown name') . ' · FortiOS ' . ($m['version'] ?: '?') . ' · ' . count($m['ifs']) . ' interfaces · ' . count($m['vpn']) . ' IPsec tunnels');
 }
