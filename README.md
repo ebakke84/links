@@ -242,7 +242,7 @@ Skriptet har de samme kontrollene som UniFi Spec og stopper med en forklaring **
 | nginx | Egen fil `sites-available/linkportal`. **Bare** `index.php`, `api.php`, `admin.php`, `security.php`, `agent.php` (og agentskriptene og CA-en ved selvsignert), `style.css`, `app.js`, `theme.js` og `vendor/diff.min.js` kan nås, og alt annet gir 404. Sikkerhetsheadere og HSTS (ved SSL), rate limiting på API og admin, og access-logg uten query-string. |
 | Basic auth | `/etc/nginx/linkportal.htpasswd` (SHA-512, root:www-data 640) |
 | Logrotate | `/etc/logrotate.d/linkportal` for PHP-feilloggen |
-| systemd-timere | `linkportal-mon.timer` (overvåking, hvert minutt), `linkportal-fgt.timer` (FortiGate, hvert minutt), `linkportal-sec.timer` (Sikkerhet, hver time), `linkportal-tls-renew.timer` (bare med `--tls selfsigned`, hver uke) og skannerens timere (bare med `--scanner`). Se alle med `systemctl list-timers 'linkportal-*'`. |
+| systemd-timere | `linkportal-mon.timer` (overvåking, hvert minutt), `linkportal-fgt.timer` (FortiGate, hvert minutt), `linkportal-unifi.timer` (UniFi, hvert minutt – henter etter intervallet i Admin → UniFi), `linkportal-backup.timer` (full backup, hver natt), `linkportal-sec.timer` (Sikkerhet, hver time), `linkportal-tls-renew.timer` (bare med `--tls selfsigned`, hver uke) og skannerens timere (bare med `--scanner`). Se alle med `systemctl list-timers 'linkportal-*'`. |
 | Kontroll | Til slutt sjekker skriptet at interne filer og datafiler **ikke** kan nås, og at siden krever innlogging. |
 
 ---
@@ -352,7 +352,7 @@ Klikk på et brannmurkort for detaljvinduet:
 - **Hendelser:** enheten svarer ikke / svarer igjen, VPN-tunnel nede/oppe, grensesnitt nede/oppe, omstart, ny FortiOS-versjon, HA ute av synk og høy CPU (≥ 90 %).
 - Alle grensesnitt med hastighet og trafikk, alle IPsec-tunneler og HA-medlemmer.
 
-Historikken samles av `linkportal-fgt.timer` (systemd, hvert minutt, kjører som portalens bruker) uavhengig av om noen har siden åpen. Den lagres i 7 dager i `/var/lib/linkportal/fgt-hist/` (rundt 1–2 MB per brannmur).
+Historikken samles av `linkportal-fgt.timer` (systemd, hvert minutt, kjører som portalens bruker) uavhengig av om noen har siden åpen. Hver brannmur hentes i sin egen prosess, parallelt (inntil 8 samtidig), så noen få som ikke svarer ikke forsinker de andre. En brannmur som ikke er ferdig etter 48 sekunder, stoppes og logges. Den lagres i 7 dager i `/var/lib/linkportal/fgt-hist/` (rundt 1–2 MB per brannmur).
 
 ### SD-WAN-helsesjekker
 
@@ -672,7 +672,7 @@ Begge kan slås av i **Security → Settings**. Serveren må nå `www.cisa.gov` 
 
 ### FortiOS-sårbarheter (Fortinet PSIRT via NVD)
 
-For hver FortiGate under **Admin → FortiGate** leses FortiOS-versjonen over SNMP. Én gang i døgnet henter portalen **alle** FortiOS-CVE-er fra [NVD](https://nvd.nist.gov/), med versjonsintervallene (hvilke versjoner som er sårbare og fra hvilken versjon det er rettet). Portalen avgjør selv hvilke som gjelder versjonen hver brannmur kjører. Ingenting om brannmurene sendes.
+For hver FortiGate under **Admin → FortiGate** leses FortiOS-versjonen over SNMP. Én gang i døgnet (eller hver 6., 12. eller 48. time – velges under Security → Settings → Vendor vulnerabilities) henter portalen **alle** FortiOS-CVE-er fra [NVD](https://nvd.nist.gov/), med versjonsintervallene (hvilke versjoner som er sårbare og fra hvilken versjon det er rettet). Portalen avgjør selv hvilke som gjelder versjonen hver brannmur kjører. Ingenting om brannmurene sendes.
 
 - En CVE regnes bare med når versjonen ligger innenfor et intervall som er merket sårbart for FortiOS, eller er nevnt eksplisitt. CVE-er der FortiOS bare er plattform (f.eks. FortiAnalyzer), og oppføringer uten versjonsgrenser, tas ikke med.
 - Hver CVE blir et funn på brannmuren, med alvorlighet fra Fortinets CVSS-vurdering, lenke til Fortinet-rådet (`FG-IR-…`) og NVD, og KEV/EPSS som alt annet.
@@ -696,7 +696,7 @@ Oppsett:
 - Lag en API-nøkkel i UniFi Network under **Settings → Control Plane → Integrations** (på HostiFi/frittstående kontroller: **Settings → Integrations**). Krever UniFi Network 9.0 eller nyere.
 - Lim inn navn, adressen du åpner UniFi med (uten sti) og nøkkelen. Både UniFi OS-konsoller (`/proxy/network/integration/v1`) og frittstående kontrollere (`/integration/v1`) støttes – riktig sti finnes automatisk.
 - Portalen bruker den offisielle **Integration API** og bare leser: sites, enheter (navn, modell, MAC, IP, status, fastvare) og antall klienter.
-- `linkportal-unifi.timer` leser kontrollerne hvert 2. minutt (1, 2, 5 eller 10 min kan velges), som brukeren `linkportal`.
+- `linkportal-unifi.timer` leser kontrollerne hvert 2. minutt (1, 2, 5 eller 10 min kan velges), som brukeren `linkportal`. Flere kontrollere hentes parallelt, så en som ikke svarer, ikke holder igjen de andre.
 - Nøklene ligger bare i `unifi.json` (0600) og vises aldri igjen. Bruk `https://`; «Verify the certificate» kan slås av for en konsoll med selvsignert sertifikat på lokalnettet.
 - UniFi-enheter kobles til andre enheter i Sikkerhet bare på **MAC**, ikke IP, fordi samme private IP ofte finnes hos flere kunder.
 

@@ -332,6 +332,47 @@ const LOG_SOURCES = ['admin' => 'Admin', 'sikkerhet' => 'Security', 'skann' => '
                      'fortigate' => 'FortiGate', 'unifi' => 'UniFi', 'monitor' => 'Monitoring', 'dns' => 'DNS', 'system' => 'System'];
 const LOG_LEVELS = ['info' => 'Info', 'ok' => 'OK', 'warn' => 'Warning', 'err' => 'Error'];
 
+/**
+ * Kjør kommandoer parallelt som egne prosesser (bare CLI – PHP-FPM har proc_open slått av).
+ * $jobs: [nøkkel => argv-liste]. Maks $max samtidig; det som ikke er ferdig innen $deadline sekunder, avsluttes.
+ * Returnerer [nøkkel => ['code' => int|null, 'out' => string, 'err' => string, 'ms' => int, 'killed' => bool]].
+ */
+function run_parallel(array $jobs, int $max = 8, int $deadline = 50): array {
+    $res = []; $run = []; $queue = $jobs; $end = microtime(true) + $deadline;
+    $start = function ($key, array $cmd) use (&$run, &$res) {
+        $p = @proc_open($cmd, [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        if (!is_resource($p)) { $res[$key] = ['code' => null, 'out' => '', 'err' => 'could not start', 'ms' => 0, 'killed' => false]; return; }
+        stream_set_blocking($pipes[1], false); stream_set_blocking($pipes[2], false);
+        $run[$key] = ['p' => $p, 'pipes' => $pipes, 'out' => '', 'err' => '', 't' => microtime(true)];
+    };
+    while ($queue || $run) {
+        while ($queue && count($run) < $max) { $k = array_key_first($queue); $start($k, $queue[$k]); unset($queue[$k]); }
+        if (!$run) break;
+        $r = [];
+        foreach ($run as $j) { $r[] = $j['pipes'][1]; $r[] = $j['pipes'][2]; }
+        $w = $e = null;
+        @stream_select($r, $w, $e, 0, 200000);
+        foreach ($run as $k => &$j) {
+            $j['out'] .= (string)stream_get_contents($j['pipes'][1]);
+            $j['err'] .= (string)stream_get_contents($j['pipes'][2]);
+            $st = proc_get_status($j['p']);
+            $late = microtime(true) > $end;
+            if ($st['running'] && !$late) continue;
+            if ($st['running']) { proc_terminate($j['p'], 15); usleep(200000); if (proc_get_status($j['p'])['running']) proc_terminate($j['p'], 9); }
+            $j['out'] .= (string)stream_get_contents($j['pipes'][1]);
+            $j['err'] .= (string)stream_get_contents($j['pipes'][2]);
+            fclose($j['pipes'][1]); fclose($j['pipes'][2]);
+            proc_close($j['p']);
+            $res[$k] = ['code' => $st['running'] ? null : (int)$st['exitcode'], 'out' => substr($j['out'], 0, 65536), 'err' => substr($j['err'], 0, 65536),
+                        'ms' => (int)((microtime(true) - $j['t']) * 1000), 'killed' => $st['running']];
+            unset($run[$k]);
+        }
+        unset($j);
+        if (microtime(true) > $end) foreach ($queue as $k => $_) { $res[$k] = ['code' => null, 'out' => '', 'err' => 'not started – out of time', 'ms' => 0, 'killed' => true]; unset($queue[$k]); }
+    }
+    return $res;
+}
+
 /** Skriv en linje til systemloggen. Kaster aldri – logging skal ikke kunne stoppe noe. */
 function lplog(string $src, string $lvl, string $msg, array $ctx = [], ?string $dir = null): void {
     try {

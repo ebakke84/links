@@ -227,7 +227,8 @@ if ($a !== '') {
                 break;
             case 'vendor_save':
                 require_once __DIR__ . '/fgt_vulns.php';
-                sec_save_settings(['feeds' => ['fortios' => isset($_POST['fortios']), 'unifi' => isset($_POST['unifi'])] + sec_settings()['feeds']]);
+                $nh = (int)($_POST['nvd_hours'] ?? 24);
+                sec_save_settings(['feeds' => ['fortios' => isset($_POST['fortios']), 'unifi' => isset($_POST['unifi']), 'nvd_hours' => in_array($nh, FGTV_TTLS, true) ? $nh : 24] + sec_settings()['feeds']]);
                 if (isset($_POST['nvd_clear'])) nvd_key_save('');
                 elseif (trim((string)($_POST['nvd_key'] ?? '')) !== '') nvd_key_save(trim((string)$_POST['nvd_key']));
                 lplog('sikkerhet', 'info', 'Vendor vulnerability settings saved');
@@ -859,7 +860,7 @@ elseif ($t === 'innst'):
   <?php require_once __DIR__ . '/fgt_vulns.php'; $fgDevs = fgtv_devices(); ?>
   <div class="card" id="vendor">
     <h2>Vendor vulnerabilities <?= help('Finds known vulnerabilities in the firmware of network equipment you already monitor. FortiOS: the version is read over SNMP (Admin → FortiGate) and looked up in NIST NVD once a day per version – only the version number is sent. Findings get KEV/EPSS, deadlines and notifications like everything else. Fetched by the hourly job.') ?></h2>
-    <form method="post" class="grid"><?= csrf_field() ?><input type="hidden" name="a" value="vendor_save"><input type="hidden" name="t" value="innst">
+    <form method="post" class="grid c2"><?= csrf_field() ?><input type="hidden" name="a" value="vendor_save"><input type="hidden" name="t" value="innst">
       <label class="check wide"><input type="checkbox" name="fortios" <?= $ss['feeds']['fortios'] ? 'checked' : '' ?>> <span><strong>FortiOS (Fortinet PSIRT via NVD)</strong> – CVEs that affect the FortiOS version on each FortiGate.
         <span class="muted small">Status: <?php
           if (!$fgDevs) echo 'no FortiGates set up (Admin → FortiGate)';
@@ -871,7 +872,8 @@ elseif ($t === 'innst'):
       <?php require_once __DIR__ . '/unifi.php'; ?>
       <label class="check wide"><input type="checkbox" name="unifi" <?= $ss['feeds']['unifi'] ? 'checked' : '' ?>> <span><strong>UniFi</strong> – devices with a firmware update available, from the controllers under <a href="admin.php?p=unifi">Admin → UniFi</a>.
         <span class="muted small">Status: <?= unifi_vendor_status() ?></span></span></label>
-      <label class="wide">NVD API key (optional)<input name="nvd_key" class="mono" autocomplete="off" placeholder="<?= nvd_key() !== '' ? 'Saved – leave blank to keep it' : 'Not set – works without, just slower' ?>"></label>
+      <label>Check FortiOS against NVD every<select name="nvd_hours"><?php foreach (FGTV_TTLS as $hh): ?><option value="<?= $hh ?>" <?= (int)($ss['feeds']['nvd_hours'] ?? 24) === $hh ? 'selected' : '' ?>><?= $hh ?> hours</option><?php endforeach; ?></select></label>
+      <label>NVD API key (optional)<input name="nvd_key" class="mono" autocomplete="off" placeholder="<?= nvd_key() !== '' ? 'Saved – leave blank to keep it' : 'Not set – works without, just slower' ?>"></label>
       <?php if (nvd_key() !== ''): ?><label class="check wide"><input type="checkbox" name="nvd_clear"> Remove the saved API key</label><?php endif; ?>
       <div class="wide form-actions"><button class="btn primary">Save</button> <button class="btn small" form="f-vendor-now">Check now</button>
         <?= help('Without a key NVD allows 5 requests per 30 seconds, which is plenty for a few FortiOS versions. A free key is available from nvd.nist.gov/developers/request-an-api-key. The key is stored only on the server.') ?></div>

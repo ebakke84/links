@@ -10,7 +10,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/fortigate.php';
 
 const FGTV_FILE   = 'fgt-vulns.json';
-const FGTV_TTL    = 86400;          // hent hver versjon på nytt etter et døgn
+const FGTV_TTLS   = [6, 12, 24, 48];   // valg i Security → Settings (timer), standard 24
 const FGTV_API    = 'https://services.nvd.nist.gov/rest/json/cves/2.0';
 const FGTV_PAUSE  = 6;              // sekunder mellom kall uten API-nøkkel (NVD: 5 kall per 30 s)
 
@@ -47,6 +47,12 @@ function nvd_key_save(?string $key): void {
 }
 
 const FGTV_FMT = 2;   // 1 = gammelt format med svar per versjon (matchet for bredt)
+
+/** Hvor ofte CVE-listen hentes fra NVD (sekunder) */
+function fgtv_ttl(): int {
+    $h = function_exists('sec_settings') ? (int)(sec_settings()['feeds']['nvd_hours'] ?? 24) : 24;
+    return (in_array($h, FGTV_TTLS, true) ? $h : 24) * 3600;
+}
 
 function fgtv_data(bool $reload = false): array {
     static $c = null;
@@ -94,7 +100,9 @@ function fgtv_refresh(bool $force = false): string {
     $devs = fgtv_devices();
     if (!array_filter(array_column($devs, 'version'))) return 'no FortiGates with a known version';
     $d = fgtv_data();
-    if (!$force && ($d['fetched'] ?? 0) > time() - FGTV_TTL && empty($d['error'])) return 'fresh';
+    // Etter en feil: prøv igjen etter en time, ikke vent et helt intervall
+    if (!$force && empty($d['error']) && ($d['fetched'] ?? 0) > time() - fgtv_ttl() + 300) return 'fresh';
+    if (!$force && !empty($d['error']) && ($d['error_at'] ?? 0) > time() - 3600) return 'waiting after error';
     $raw = (array)read_json(FGTV_FILE, []);
     $oldFmt = $raw && (int)($raw['fmt'] ?? 1) !== FGTV_FMT;
     try {
