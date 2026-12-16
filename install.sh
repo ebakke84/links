@@ -1884,7 +1884,7 @@ setup_backup() {
     [[ -f $BK_PASS ]] && passenv="Environment=LINKPORTAL_BACKUP_PASS_FILE=$BK_PASS"
     # Portalen leser backup.json for å vise backupene i Admin → Data
     printf '{"enabled":true,"dir":"%s","keep":%d,"encrypted":%s,"pass_file":"%s"}\n' "$BACKUP_DIR" "$BACKUP_KEEP" "$([[ -f $BK_PASS ]] && echo true || echo false)" "$([[ -f $BK_PASS ]] && echo "$BK_PASS")" \
-        | install -o "$APP_USER" -g "$APP_USER" -m 640 /dev/stdin "$DATA_DIR/backup.json"
+        | write_file "$DATA_DIR/backup.json" "$APP_USER:$APP_USER" 640
     write_file "$BK_UNIT" root:root 644 <<UNIT
 # $MARKER
 [Unit]
@@ -1933,7 +1933,7 @@ remove_backup() {
     systemctl disable --now --quiet linkportal-backup.timer 2>/dev/null || true
     local f; for f in "$BK_TIMER" "$BK_UNIT"; do has_marker "$f" && rm -f "$f"; done
     systemctl daemon-reload
-    printf '{"enabled":false}\n' | install -o "$APP_USER" -g "$APP_USER" -m 640 /dev/stdin "$DATA_DIR/backup.json"
+    printf '{"enabled":false}\n' | write_file "$DATA_DIR/backup.json" "$APP_USER:$APP_USER" 640
     ok "automatiske backuper er slått av (eksisterende filer i $BACKUP_DIR er beholdt)"
 }
 
