@@ -65,6 +65,8 @@ Kalkulatorene og verktøyene har hver sin undermeny, slik at bare ett verktøy v
 
 ### Tilpasse forsiden
 
+**Utseende:** «Obsidian Slate» – rolig mørk og lys modus med frosta kort, hårfine rammer, svakt fargetonede nøkkeltall og myke kurver (monoton kubisk interpolasjon, som aldri går under 0 eller lager falske topper). Alt er ren CSS og SVG/canvas uten inline-stil eller eksterne biblioteker, så den strenge CSP-en gjelder fortsatt. Bytt modus med knappen øverst til høyre.
+
 Lås opp (hengelåsen) og trykk **Tilpass**:
 
 - **Flytt:** dra et kort dit du vil ha det, eller bruk pilene ‹ › (fungerer også på mobil).
@@ -373,6 +375,8 @@ Huk av **Starlink bak denne brannmuren** på enheten i **Admin → FortiGate**. 
 - **Varsler:** varme, snøsmelting, motorer, mast ikke i lodd, treg ethernet, roaming og mer.
 - **GPS:** gyldig posisjon og antall satellitter.
 - **Hendelser:** ute/tilkoblet igjen, hindret/fri sikt, nye og borte varsler, ny programvare og omstart av parabolen.
+
+**På forsiden** får brannmurkortet et Starlink-panel: status, ping, blokkert andel, ned/opp, GPS-satellitter, failover (de andre SD-WAN-medlemmene, f.eks. fiber eller 4G, og om de er oppe) og et lite himmelkart. Kartet hentes fra parabolen høyst hvert 10. minutt, nedskaleres til 32×32 og lagres i `sl-map-<id>.json`, så forsidens oppdatering hvert 10. sekund forblir lett. Panelet skjules når kortet er i kompakt modus. I detaljvinduet viser det store himmelkartet høydegrader (75°, 45°, 30°, 15°), kompass, blokkerte felt i rødt og hvor stor del av himmelen som er klar.
 
 **Oppsett på FortiGate:** alle paraboler har adressen 192.168.100.1. Portalen når derfor parabolen via en port på brannmuren: en VIP på `internal` port 9201 → 192.168.100.1:9201, og en regel som bare slipper portalserveren gjennom til wan2. Ferdige kommandoer står i Admin → FortiGate. Standard er gRPC-web på port 9201. Port 9200 (gRPC over HTTP/2) kan også brukes.
 

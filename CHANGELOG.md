@@ -2,6 +2,15 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.20.0 – 2026-12-16
+
+- **New look – “Obsidian Slate”:** a calmer dark and light theme with frosted cards, hairline borders, a soft indigo/cyan glow at the top, gently tinted KPI tiles (green, red, amber, cyan), thinner glowing CPU/memory rings and more room in cards and link rows.
+- **Smoother charts:** all curves (FortiGate details, front-page traffic, sparklines, Security trend) are drawn as smooth curves that never dip below zero, with dashed guide lines and soft gradient fills. Long periods are averaged so the lines are calm. The front-page traffic graph shows the current in/out values as small pills at the end of the curves.
+- **Time cursor:** a clear cyan line with a dot on each series and a clean value box, synchronised across all charts in a dialog.
+- **Starlink panel on the FortiGate card:** status, ping, obstruction, down/up, GPS satellites, failover status of the other WAN links and a small sky map. The sky map in the details now has elevation rings, a compass, red obstruction areas and the share of clear sky.
+- **Security overview:** the grade is shown as a ring with the score in the middle; “Fix first” rows get an icon per kind of finding and a short action; severity tiles with no findings stay neutral; thin gradient bars for open findings per source.
+- **Monitor:** rounded uptime bars with clearer hatching for maintenance.
+
 ## 1.19.0 – 2026-12-16
 
 - **End of life from endoflife.date:** support dates are fetched weekly for the operating systems the agents report (Ubuntu, Debian, RHEL, Rocky, Alma, Windows, Windows Server) and for the FortiOS branch on each FortiGate. Support ended = high, ends within 90 days = medium, within 180 days = low. Ubuntu findings also say when Ubuntu Pro (ESM) ends. Without data the built-in table is used as before. Under Security → Settings → Vendor vulnerabilities.
