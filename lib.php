@@ -383,6 +383,7 @@ function lplog(string $src, string $lvl, string $msg, array $ctx = [], ?string $
         $ctx = array_filter($ctx, fn($v) => $v !== null && $v !== '' && $v !== []);
         if ($ctx) $e['ctx'] = array_map(fn($v) => is_scalar($v) ? str_cut((string)$v, 300) : $v, $ctx);
         if (PHP_SAPI !== 'cli' && isset($_SERVER['REMOTE_ADDR'])) $e['ip'] = (string)$_SERVER['REMOTE_ADDR'];
+        if (($u = web_user()) !== '') $e['user'] = $u;
         $f = $dir . '/' . date('Ymd') . '.jsonl';
         $new = !is_file($f);
         @file_put_contents($f, json_encode($e, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n", FILE_APPEND | LOCK_EX);
@@ -487,7 +488,8 @@ function log_filter_from(array $g): array {
 function log_row_json(array $r): array {
     $ctx = [];
     foreach ((array)($r['ctx'] ?? []) as $k => $v) $ctx[] = $k . '=' . (is_scalar($v) ? $v : json_encode($v, JSON_UNESCAPED_UNICODE));
-    if (!empty($r['ip']) && ($r['src'] ?? '') === 'admin') $ctx[] = 'from ' . $r['ip'];
+    if (!empty($r['user'])) $ctx[] = 'by ' . $r['user'] . (!empty($r['ip']) ? ' (' . $r['ip'] . ')' : '');
+    elseif (!empty($r['ip']) && ($r['src'] ?? '') === 'admin') $ctx[] = 'from ' . $r['ip'];
     return ['t' => (int)$r['t'], 'time' => date('d.m H:i:s', (int)$r['t']), 'lvl' => (string)$r['lvl'], 'lvl_no' => LOG_LEVELS[$r['lvl']] ?? $r['lvl'],
             'src_no' => LOG_SOURCES[$r['src']] ?? (string)$r['src'], 'msg' => (string)$r['msg'], 'ctx' => implode(' · ', $ctx)];
 }
@@ -537,6 +539,15 @@ function md_lite(string $md): string {
 }
 
 function client_ip(): string { return (string)($_SERVER['REMOTE_ADDR'] ?? '0'); }
+/**
+ * Brukernavnet fra nginx basic auth (REMOTE_USER – nginx sender det til PHP), eller ''.
+ * Bare til logging: sier hvem som gjorde en endring når flere har hver sin bruker.
+ */
+function web_user(): string {
+    if (PHP_SAPI === 'cli') return '';
+    $u = (string)($_SERVER['REMOTE_USER'] ?? $_SERVER['PHP_AUTH_USER'] ?? '');
+    return preg_match('/^[\w.@+\-]{1,64}$/u', $u) ? $u : '';
+}
 function login_attempts(): array {
     $now = time();
     return array_values(array_filter(read_json('login_attempts.json', []), fn($a) => is_array($a) && ($a['ts'] ?? 0) > $now - LOGIN_WINDOW));

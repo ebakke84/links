@@ -554,15 +554,15 @@ elseif ($t === 'funn' && preg_match('/^[a-f0-9]{16}$/', (string)($_GET['f'] ?? '
     <form method="post" class="accept-form"><?= csrf_field() ?><input type="hidden" name="a" value="f_bulk"><input type="hidden" name="t" value="funn"><input type="hidden" name="fid" value="<?= h($fid) ?>"><input type="hidden" name="fids[]" value="<?= h($fid) ?>">
       <?= accept_fields() ?><button class="btn small"><?= icon('check') ?> Accept</button></form>
     <?php elseif ($x['status'] === 'accepted'): ?>
-    <p class="small">Accepted <?= h(date('d.m.Y', (int)$x['acc']['at'])) ?> – <?= h(SEC_REASONS[$x['acc']['reason']] ?? '') ?><?= $x['acc']['note'] !== '' ? ': «' . h($x['acc']['note']) . '»' : '' ?><?= !empty($x['acc']['until']) ? ' · valid until ' . h(date('d.m.Y', (int)$x['acc']['until'])) : ' · no expiry' ?></p>
+    <p class="small">Accepted <?= h(date('d.m.Y', (int)$x['acc']['at'])) ?><?= !empty($x['acc']['by']) ? ' by ' . h($x['acc']['by']) : '' ?> – <?= h(SEC_REASONS[$x['acc']['reason']] ?? '') ?><?= $x['acc']['note'] !== '' ? ': «' . h($x['acc']['note']) . '»' : '' ?><?= !empty($x['acc']['until']) ? ' · valid until ' . h(date('d.m.Y', (int)$x['acc']['until'])) : ' · no expiry' ?></p>
     <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="f_bulk"><input type="hidden" name="op" value="reopen"><input type="hidden" name="t" value="funn"><input type="hidden" name="fid" value="<?= h($fid) ?>"><input type="hidden" name="fids[]" value="<?= h($fid) ?>"><button class="btn small">Undo acceptance</button></form>
     <?php endif; ?>
   </div>
   <div class="card">
     <h2>History</h2>
     <ul class="sec-events">
-      <?php foreach (array_reverse($x['hist']) as [$ts, $what, $txt]): ?>
-      <li><span class="muted small nowrap"><?= h(date('d.m.Y H:i', (int)$ts)) ?></span> <span class="ev-<?= h($what) ?>"><?= h(SEC_EVENT_EN[$what] ?? $what) ?></span> <span class="small"><?= h($txt) ?></span></li>
+      <?php foreach (array_reverse($x['hist']) as $hh): [$ts, $what, $txt] = $hh; $who = (string)($hh[3] ?? ''); ?>
+      <li><span class="muted small nowrap"><?= h(date('d.m.Y H:i', (int)$ts)) ?></span> <span class="ev-<?= h($what) ?>"><?= h(SEC_EVENT_EN[$what] ?? $what) ?></span> <span class="small"><?= h($txt) ?></span><?= $who !== '' ? ' <span class="muted small">by ' . h($who) . '</span>' : '' ?></li>
       <?php endforeach; ?>
     </ul>
   </div>
@@ -841,7 +841,7 @@ elseif ($t === 'rapport'):
   <table class="list admin"><thead><tr><th>Finding</th><th>Device</th><th>Reason</th><th>Valid until</th></tr></thead><tbody>
   <?php foreach ($accd as $x): ?>
     <tr><td class="small"><?= $sevPill($x['severity']) ?> <?= h($x['title']) ?></td><td class="small"><?= h($x['asset_name']) ?></td>
-      <td class="small"><?= h(SEC_REASONS[$x['acc']['reason'] ?? 'risk'] ?? '') ?><?= ($x['acc']['note'] ?? '') !== '' ? ': ' . h($x['acc']['note']) : '' ?></td>
+      <td class="small"><?= h(SEC_REASONS[$x['acc']['reason'] ?? 'risk'] ?? '') ?><?= ($x['acc']['note'] ?? '') !== '' ? ': ' . h($x['acc']['note']) : '' ?><?= !empty($x['acc']['by']) ? ' <span class="muted">· ' . h($x['acc']['by']) . '</span>' : '' ?></td>
       <td class="small nowrap"><?= !empty($x['acc']['until']) ? h(date('d.m.Y', (int)$x['acc']['until'])) : 'no expiry' ?></td></tr>
   <?php endforeach; ?>
   </tbody></table>
