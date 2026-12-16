@@ -45,7 +45,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 
 ## Funksjoner
 
-Forsiden (Links, Monitor, Tools) og Admin er **bare på engelsk**. Sikkerhet er foreløpig på norsk. «Hva er nytt» (CHANGELOG.md) er også på engelsk.
+Hele portalen – forsiden (Links, Monitor, Tools), Admin og Security – er **bare på engelsk**, og det samme er agentene (v8) og «What's new» (CHANGELOG.md). Denne README-en er fortsatt på norsk, men knapper og menyer står med de engelske navnene.
 
 | Fane | Innhold |
 |---|---|
@@ -71,7 +71,7 @@ Kortene pakkes som murstein, så korte kort fyller hullene under lange. Brannmur
 
 ### Lås
 
-Hengelåsen øverst bestemmer om lenkene kan endres. Er den låst, vises verken **Ny lenke**, **Rediger** eller **Slett**. Kopiering virker alltid. Låsen er en sperre mot uhell, ikke tilgangskontroll. Tilgangen styres av basic auth og IP-begrensning i nginx (se under). Om siden skal være låst når den åpnes, velger du i **Admin → Innstillinger**.
+Hengelåsen øverst bestemmer om lenkene kan endres. Er den låst, vises verken **Ny lenke**, **Rediger** eller **Slett**. Kopiering virker alltid. Låsen er en sperre mot uhell, ikke tilgangskontroll. Tilgangen styres av basic auth og IP-begrensning i nginx (se under). Om siden skal være låst når den åpnes, velger du i **Admin → Settings**.
 
 ### Admin
 
@@ -161,7 +161,7 @@ For en portal på et internt nett der Let's Encrypt ikke kommer til. `install.sh
 
 - **En egen CA** for portalen (`/etc/linkportal/tls/ca.crt` og `ca.key`, bare root, 10 år). CA-en er **navnebegrenset** (X.509 Name Constraints) til portalens domene og IP-er. Selv om en maskin stoler på den, kan den ikke brukes til å utgi seg for andre nettsteder.
 - **Et serversertifikat** for domenet, serverens IPv4-adresser og navnene i `--tls-san` (825 dager). `linkportal-tls-renew.timer` sjekker hver uke og fornyer 60 dager før utløp, med samme CA, så agentene merker ingenting.
-- Den offentlige delen av CA-en ligger på `https://PORTAL/agent/linkportal-ca.crt`, og fingeravtrykket vises i **Sikkerhet → Agenter → Legg til agent**.
+- Den offentlige delen av CA-en ligger på `https://PORTAL/agent/linkportal-ca.crt`, og fingeravtrykket vises i **Security → Agents → Legg til agent**.
 
 ```bash
 sudo ./install.sh --tls selfsigned                              # domenet + serverens IP-er
@@ -171,7 +171,7 @@ sudo ./install.sh --tls selfsigned --tls-san "portal,10.20.0.5"  # flere navn/IP
 - **Agenter:** installasjonskommandoene henter CA-en, sjekker fingeravtrykket og bruker den til å sjekke sertifikatet, uten `--insecure`.
   - Linux lagrer CA-en bare for agenten (`/etc/linkportal-agent-ca.crt`).
   - Windows legger den i «Klarerte rotsertifiseringsinstanser», fordi PowerShell 5.1 ikke kan bruke en egen CA på annen måte. Navnebegrensningen gjør dette trygt.
-- **Nettleseren:** last ned CA-en fra «Legg til agent» og importer den, så får du grønn hengelås. Hvordan står i ?-hjelpen ved lenken. Med selvsignert settes ikke HSTS, så du kan klikke deg forbi advarselen før CA-en er importert.
+- **Nettleseren:** last ned CA-en fra «Add agent» og importer den, så får du grønn hengelås. Hvordan står i ?-hjelpen ved lenken. Med selvsignert settes ikke HSTS, så du kan klikke deg forbi advarselen før CA-en er importert.
 - **Nytt navn eller ny IP senere:** kjør `install.sh --tls selfsigned --tls-san …` på nytt. Dekker den gamle CA-en ikke det nye navnet, lages en ny CA, og agentene må installeres på nytt med den nye kommandoen.
 
 ### Alle flagg
@@ -197,7 +197,7 @@ sudo ./install.sh --tls selfsigned --tls-san "portal,10.20.0.5"  # flere navn/IP
 | `--import-links FIL` | Importer `links.json` fra den gamle portalen ved første installasjon |
 | `--no-oui` | Ikke last ned MAC-produsentlisten |
 | `--scanner` / `--no-scanner` | Installer / fjern sårbarhetsskanneren |
-| `--agent-allow LISTE` | Ekstra IP-begrensning i nginx for agent-endepunktet. Vanligvis styrer du dette i **Sikkerhet → Agenter → Tillatte nett** i stedet (se [Agenter](#agenter)) |
+| `--agent-allow LISTE` | Ekstra IP-begrensning i nginx for agent-endepunktet. Vanligvis styrer du dette i **Security → Agents → Tillatte nett** i stedet (se [Agenter](#agenter)) |
 | `--reconfigure` | Endre lagrede valg |
 | `--reset-passwords` | Sett nytt basic auth- og admin-passord |
 | `--uninstall [--purge]` | Fjern appen (`--purge`: også lenker/data, logger, systembruker) |
@@ -408,7 +408,7 @@ Mens skanningen går, viser siden fase, prosent, ca. gjenstående tid og hvor ma
 | `/var/lib/linkportal-scan` | resultater (`latest.json`, de 20 siste kjøringene i `runs/`), Nuclei-maler og logg. Portalen leser via gruppa `linkportal` |
 | `linkportal-scan.service` | kjører `bin/scan.php` med `ProtectSystem=strict`, `NoNewPrivileges` og egen `/tmp` |
 | `linkportal-scan.timer` | hvert 15. min: skanner bare hvis tidsplanen sier det. Ingen cron |
-| `linkportal-scan-now.path` | «Skann nå» i admin skriver en trigger-fil som starter skanningen |
+| `linkportal-scan-now.path` | «Scan now» i admin skriver en trigger-fil som starter skanningen |
 
 PHP-FPM får aldri kjøre nmap eller Nuclei. Portalen leser bare resultatfilene. Resultatene vises bare i admin. Forsiden viser kun antall funn.
 
@@ -440,7 +440,7 @@ Portalen varsler også når et OS ikke lenger får sikkerhetsoppdateringer, elle
 
 ### Installere
 
-Trykk **Legg til agent** i **Sikkerhet → Agenter**. Der ligger kommandoene ferdig utfylt med URL og registreringsnøkkel, og der stiller du inn tillatte nett. Oversikten viser bare maskinene.
+Trykk **Legg til agent** i **Security → Agents**. Der ligger kommandoene ferdig utfylt med URL og registreringsnøkkel, og der stiller du inn tillatte nett. Oversikten viser bare maskinene.
 
 ```bash
 # Linux (root)
@@ -457,7 +457,7 @@ powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url https:/
 
 ### Feilsøking
 
-En agent regnes som **på nett** når portalen har hørt fra den de siste 10 minuttene. Agenten spør hvert minutt (Windows: annethvert) og sender samtidig versjon, når maskinen startet, siste rapport og siste feil. Full rapport sendes hver time. Omstarter, feil agenten melder og når kontakten kommer tilbake, havner i systemloggen (**Admin → Systemlogg**, kilde «Agenter»). Detaljsiden for agenten viser «sist kontakt», «sist rapport», når maskinen startet og siste feil.
+En agent regnes som **på nett** når portalen har hørt fra den de siste 10 minuttene. Agenten spør hvert minutt (Windows: annethvert) og sender samtidig versjon, når maskinen startet, siste rapport og siste feil. Full rapport sendes hver time. Omstarter, feil agenten melder og når kontakten kommer tilbake, havner i systemloggen (**Admin → System log**, kilde «Agenter»). Detaljsiden for agenten viser «sist kontakt», «sist rapport», når maskinen startet og siste feil.
 
 **Start alltid med `--status` på maskinen.** Den viser det meste i én oversikt:
 
@@ -466,27 +466,27 @@ sudo /usr/local/sbin/linkportal-agent --status
 ```
 
 ```
-Agent      : v7, portal https://portal.example.no (https-pinned)
-Timer      : enabled / active
-Neste      : Tue 2026-12-15 07:31:00 CET
-Siste kjøring: Tue 2026-12-15 07:30:04 CET (status 0)
-Siste rapport: 15.12.2026 07:05:41
-Siste steg  : 15.12 07:05:12 – sender rapport til https://portal.example.no
-Kontakt nå : HTTP 200 OK
+Agent        : v8, portal https://portal.example.no (https-pinned)
+Timer        : enabled / active
+Next         : Tue 2026-12-15 07:31:00 CET
+Last run     : Tue 2026-12-15 07:30:04 CET (status 0)
+Last report  : 15.12.2026 07:05:41
+Last step    : 15.12 07:05:12 – sending report to https://portal.example.no
+Contact now  : HTTP 200 OK
 ```
 
 | Ser du dette | Betyr | Gjør dette |
 |---|---|---|
 | `Timer: disabled` eller `inactive` | Timeren er ikke slått på og starter ikke etter omstart | `sudo systemctl enable --now linkportal-agent.timer` (fra v4 gjør agenten det selv) |
-| `Neste:` er tom, eller `systemctl status linkportal-agent.timer` viser `Trigger: n/a` | En kjøring henger, så timeren starter ikke en ny | Se «Agenten henger» under |
-| `Kontakt nå: HTTP 000` | Får ikke kontakt med portalen: nett, DNS, brannmur eller sertifikat | `curl -v https://portal/agent/linkportal-agent.sh -o /dev/null` viser hvor det stopper. Ved selvsignert portal: legg til `--cacert /etc/linkportal-agent-ca.crt` |
-| `Kontakt nå: HTTP 301/308` | Agenten bruker `http://`, men portalen har fått HTTPS | Kjør installasjonskommandoen fra «Legg til agent» på nytt |
-| `Kontakt nå: HTTP 401` | Agenten er slettet i portalen, eller tokenet er ugyldig | Kjør installasjonskommandoen fra «Legg til agent» på nytt |
-| `Kontakt nå: HTTP 403` | IP-en er ikke blant tillatte nett (f.eks. ny IP etter omstart) | Legg til nettet under **Sikkerhet → Agenter → Legg til agent → Tillatte nett**. Bruker du `--site-allow`, også `install.sh --agent-allow` |
-| `Siste feil: … sertifikat …` / curl-feil 60 | Sertifikatet godtas ikke (ny CA, eller feil navn) | Kjør installasjonskommandoen på nytt, så hentes portalens CA |
-| `Siste rapport` er gammel, men `Kontakt nå` er OK | Rapporten feiler, mens livstegnene kommer frem | `sudo /usr/local/sbin/linkportal-agent --run` viser hvert steg og feilen |
+| `Next:` er tom, eller `systemctl status linkportal-agent.timer` viser `Trigger: n/a` | En kjøring henger, så timeren starter ikke en ny | Se «Agenten henger» under |
+| `Contact now: HTTP 000` | Får ikke kontakt med portalen: nett, DNS, brannmur eller sertifikat | `curl -v https://portal/agent/linkportal-agent.sh -o /dev/null` viser hvor det stopper. Ved selvsignert portal: legg til `--cacert /etc/linkportal-agent-ca.crt` |
+| `Contact now: HTTP 301/308` | Agenten bruker `http://`, men portalen har fått HTTPS | Kjør installasjonskommandoen fra «Add agent» på nytt |
+| `Contact now: HTTP 401` | Agenten er slettet i portalen, eller tokenet er ugyldig | Kjør installasjonskommandoen fra «Add agent» på nytt |
+| `Contact now: HTTP 403` | IP-en er ikke blant tillatte nett (f.eks. ny IP etter omstart) | Legg til nettet under **Security → Agents → Add agent → Allowed networks**. Bruker du `--site-allow`, også `install.sh --agent-allow` |
+| `Last error: … certificate …` / curl-feil 60 | Sertifikatet godtas ikke (ny CA, eller feil navn) | Kjør installasjonskommandoen på nytt, så hentes portalens CA |
+| `Last report` er gammel, men `Contact now` er OK | Rapporten feiler, mens livstegnene kommer frem | `sudo /usr/local/sbin/linkportal-agent --run` viser hvert steg og feilen |
 
-**Agenten henger** («kjører allerede» hver gang): en tidligere kjøring står fast. Fra v6 har alle kommandoene agenten kjører, tidsavbrudd. Fra v7 tar agenten selv over en lås som har stått fast i over 30 minutter. Med eldre agenter, eller for å rydde med en gang:
+**Agenten henger** («already running» hver gang): en tidligere kjøring står fast. Fra v6 har alle kommandoene agenten kjører, tidsavbrudd. Fra v7 tar agenten selv over en lås som har stått fast i over 30 minutter. Med eldre agenter, eller for å rydde med en gang:
 
 ```bash
 sudo systemctl kill --signal=KILL linkportal-agent.service   # dreper alt i tjenesten
@@ -495,7 +495,7 @@ sudo fuser -v /run/linkportal-agent.lock                     # viser om noe fort
 sudo fuser -k -9 /run/linkportal-agent.lock                  # … og stopper det
 sudo systemctl reset-failed linkportal-agent.service
 sudo systemctl --no-block restart linkportal-agent.timer
-sudo /usr/local/sbin/linkportal-agent --run                  # viser hvert steg: maskininfo, pakker, oppdateringer …
+sudo /usr/local/sbin/linkportal-agent --run                  # viser hvert steg: machine info, packages, updates …
 ```
 
 Henger `--run` lenge på samme steg, er det den kommandoen som er treg på maskinen:
@@ -534,7 +534,7 @@ sudo /usr/local/sbin/linkportal-agent --setup && sudo /usr/local/sbin/linkportal
 
 Agenten krever **HTTPS**.
 - **`http://`:** installasjonen stopper med en forklaring, med mindre du legger til `--allow-http` / `-AllowHttp`. Da går token og rapporter i klartekst.
-- **Uten HTTPS:** «Legg til agent» viser en rød advarsel når portalen ikke har HTTPS.
+- **Uten HTTPS:** «Add agent» viser en rød advarsel når portalen ikke har HTTPS.
 - **Selvsignert portal:** kommandoene sjekker sertifikatet mot portalens CA (se [Selvsignert sertifikat](#selvsignert-sertifikat---tls-selfsigned)).
 - **`--insecure` / `-Insecure`:** finnes fortsatt for andre sertifikater maskinen ikke stoler på. Da er trafikken kryptert, men sertifikatet sjekkes ikke.
 
@@ -546,11 +546,11 @@ Agentlisten viser hvordan hver agent snakker med portalen: **HTTP** (rød) eller
 - **Sjekk nå:** knappen på en maskin (eller «Sjekk alle» i oversikten) ber agenten sende ny rapport. Den kommer innen 1–2 minutter (Windows litt lenger, fordi Windows Update-søket tar tid). Siden viser at den venter, og laster på nytt av seg selv når rapporten er behandlet.
 - **Etter apt upgrade/install** (Debian/Ubuntu): apt-hooken sender ny rapport ca. 30 sekunder etter at pakkene er ferdig installert, så du ser resultatet uten å trykke noe.
 - **Selvoppdatering:** portalen forteller agenten hvilken versjon som er nyest. Er agenten eldre, laster den ned ny versjon fra portalen, sjekker den, bytter seg selv ut og oppdaterer timer/oppgave. Agenter fra før denne funksjonen (v1) må installeres på nytt én gang med installasjonskommandoen. Samme vertsnavn gir samme maskin i portalen.
-- Avinstaller med `linkportal-agent --uninstall` eller `-Uninstall`, og slett maskinen i **Sikkerhet → Agenter**.
+- Avinstaller med `linkportal-agent --uninstall` eller `-Uninstall`, og slett maskinen i **Security → Agents**.
 
 ### Tillatte nett
 
-Hvilke IP-adresser som kan registrere seg og sende rapporter, styres i **Sikkerhet → Agenter → Legg til agent → Tillatte nett**. Lenken «Tillatte nett» øverst i oversikten går rett dit.
+Hvilke IP-adresser som kan registrere seg og sende rapporter, styres i **Security → Agents → Add agent → Allowed networks**. Lenken «Tillatte nett» øverst i oversikten går rett dit.
 
 - **Tom liste:** alle maskiner som når `agent.php`, slipper til, men de må ha gyldig token.
 - **Med nett** (f.eks. `10.20.0.0/16`, `172.16.5.0/24`, `192.168.10.15`, også IPv6): bare disse slipper til. Andre får 403 med en melding om hvorfor.
@@ -586,17 +586,17 @@ Monitor-fanen viser overvåking som kjøres **fra serveren** av `linkportal-mon.
 | TCP-port | at porten er åpen | tilkoblingen godtas |
 | HTTP / HTTPS | at webserveren svarer | alle svar, eller bare under 400 (valg). For HTTPS sjekkes også når sertifikatet utløper (advarsel 14 dager før). |
 
-**Hva som overvåkes** (Admin → Overvåking):
+**Hva som overvåkes** (Admin → Monitoring):
 - **Alle lenker**, automatisk, både IP-adresser og vertsnavn (også eksterne som `www.google.com`). Tjenesten i adressen sjekkes (https://, ssh:// …), og ping brukes når adressen bare er et navn eller en IP. De kan slås av hver for seg, eller samlet.
-- **Fra nettverksskannet:** hver vert med tjenestene skannet fant, med forslag til type (ping, HTTP/HTTPS for webporter, TCP for resten). Huk av og trykk «Overvåk valgte».
-  - Lenken «Overvåk →» i Sikkerhet → Nettverksskann og på en enhet går rett til den verten.
+- **Fra nettverksskannet:** hver vert med tjenestene skannet fant, med forslag til type (ping, HTTP/HTTPS for webporter, TCP for resten). Huk av og trykk «Monitor selected».
+  - Lenken «Monitor →» i Sikkerhet → Nettverksskann og på en enhet går rett til den verten.
 - **Egne sjekker** med vert, type, port, sti og intervall (30 s, 1, 2 eller 5 min).
 
 **I Monitor-fanen:** sjekkene er gruppert per enhet, med status, svartid og sparkline, oppetid 24 t og 7 d, og hvor lenge statusen har vart. Klikk en rad for graf over svartid og tilgjengelighet (1 t, 6 t, 24 t eller 7 d) og hendelsene.
 
 **Nede og varsling:**
 - En tjeneste regnes som nede etter et valgt antall feilede sjekker på rad (standard 2), så enkeltstående tap ikke gir alarm.
-- Endringer logges i systemloggen og sendes med en gang til webhooken under Sikkerhet → Innstillinger → Varsling (kan slås av).
+- Endringer logges i systemloggen og sendes med en gang til webhooken under Security → Settings → Varsling (kan slås av).
 
 **Lagring og tilgang:**
 - Data lagres i `/var/lib/linkportal`: `monitors.json`, `mon-state.json`, `mon-hist/` (14 dager) og `mon-events.jsonl`.
@@ -606,17 +606,17 @@ Monitor-fanen viser overvåking som kjøres **fra serveren** av `linkportal-mon.
 
 ## Sikkerhet-siden
 
-`security.php` (Portal · **Sikkerhet** · Admin i toppmenyen) samler alt om sårbarheter på ett sted og krever admin-innlogging. Forsiden viser bare antall og karakter.
+`security.php` (Portal · **Security** · Admin i toppmenyen) samler alt om sårbarheter på ett sted og krever admin-innlogging. Forsiden viser bare antall og karakter.
 
 | Fane | Innhold |
 |---|---|
-| **Oversikt** | Sikkerhetsscore (0–100, karakter A–E), åpne funn per alvorlighet, aktivt utnyttede (KEV), over frist, «Prioriter først», trend siste 90 dager, mest utsatte enheter, dekning (maskiner uten agent, agenter som er borte), per kunde og siste hendelser |
-| **Funn** | Alle funn fra alle kilder i én liste. Filtrer på status, alvorlighet, kilde, kunde, lokasjon, KEV, over frist og fritekst/CVE. Velg flere og godkjenn eller gjenåpne på én gang. CSV-eksport. Hvert funn har egen side med detaljer, ansvarlig, notat og historikk |
-| **Enheter** | Én enhet per maskin, satt sammen fra skann og agenter. Navn, hvor kritisk den er, lokasjon, merker og notat. Viser porter sett utenfra og porter som lytter på maskinen – og hvilke som lytter men ikke nås av skannet |
-| **Nettverksskann** | Som før (status live, Skann nå/Stopp, mål, tidsplan), nå med kolonnen **Enhet**: har IP-en en agent, vises det med lenke og antall sikkerhetsoppdateringer; ser maskinen ut som en server/PC (SSH, RDP, SMB) uten agent, står det «ingen agent». Pluss **Sammenlign skanninger** mellom to lagrede kjøringer |
-| **Agenter** | Som før, med lenke til enheten (alle funn, også fra skann) |
-| **Rapport** | Utskriftsvennlig rapport (Skriv ut / PDF) for en periode og eventuelt én kunde: score, sammendrag, nye og løste funn, viktigste åpne funn, enheter og akseptert risiko |
-| **Innstillinger** | Frister, varsling, KEV/EPSS, kunder og lokasjoner, og hvilke kilder som er i bruk |
+| **Overview** | Sikkerhetsscore (0–100, karakter A–E), åpne funn per alvorlighet, aktivt utnyttede (KEV), over frist, «Prioriter først», trend siste 90 dager, mest utsatte enheter, dekning (maskiner uten agent, agenter som er borte), per kunde og siste hendelser |
+| **Findings** | Alle funn fra alle kilder i én liste. Filtrer på status, alvorlighet, kilde, kunde, lokasjon, KEV, over frist og fritekst/CVE. Velg flere og godkjenn eller gjenåpne på én gang. CSV-eksport. Hvert funn har egen side med detaljer, ansvarlig, notat og historikk |
+| **Devices** | Én enhet per maskin, satt sammen fra skann og agenter. Navn, hvor kritisk den er, lokasjon, merker og notat. Viser porter sett utenfra og porter som lytter på maskinen – og hvilke som lytter men ikke nås av skannet |
+| **Network scan** | Som før (status live, Skann nå/Stopp, mål, tidsplan), nå med kolonnen **Enhet**: har IP-en en agent, vises det med lenke og antall sikkerhetsoppdateringer; ser maskinen ut som en server/PC (SSH, RDP, SMB) uten agent, står det «ingen agent». Pluss **Sammenlign skanninger** mellom to lagrede kjøringer |
+| **Agents** | Som før, med lenke til enheten (alle funn, også fra skann) |
+| **Report** | Utskriftsvennlig rapport (Skriv ut / PDF) for en periode og eventuelt én kunde: score, sammendrag, nye og løste funn, viktigste åpne funn, enheter og akseptert risiko |
+| **Settings** | Frister, varsling, KEV/EPSS, kunder og lokasjoner, og hvilke kilder som er i bruk |
 
 **Sortering og filter:** klikk på en kolonneoverskrift for å sortere (▲/▼). IP-adresser sorteres som tall og datoer etter tid. Lengre lister har et søkefelt rett over tabellen, som filtrerer mens du skriver. Funn og Enheter har i tillegg filtre øverst, som går på hele databasen: status, alvorlighet, kilde, kunde, lokasjon, KEV, over frist, og med eller uten agent eller åpne funn.
 
@@ -635,7 +635,7 @@ Hvert funn har status **åpen**, **godkjent** eller **løst**, med først sett, 
 - **[EPSS](https://www.first.org/epss/)** – sannsynligheten for at en CVE utnyttes de neste 30 dagene. Bare CVE-numrene du har, sendes til api.first.org.
 - **Risiko (0–10)** = alvorlighet + KEV + EPSS + over frist, justert for hvor kritisk enheten er. Listene sorteres på dette, så det viktigste kommer først selv med mange funn.
 
-Begge kan slås av i **Sikkerhet → Innstillinger**. Serveren må nå `www.cisa.gov` og `api.first.org` (HTTPS ut).
+Begge kan slås av i **Security → Settings**. Serveren må nå `www.cisa.gov` og `api.first.org` (HTTPS ut).
 
 ### Varsling
 
@@ -716,21 +716,28 @@ sudo ./install.sh
 
 Data i `/var/lib/linkportal` (lenker, innstillinger, oppsett, historikk) røres ikke av `git checkout` eller `install.sh`. Det er bare koden i `/var/www/linkportal` som byttes ut. Ny data som en nyere versjon har laget (f.eks. `agents.json` eller `fgt-hist/`), blir bare liggende ubrukt i en eldre versjon.
 
+### Oppgradere til 1.15 (engelsk Security og agent v8)
+
+`git pull && sudo ./install.sh`. Security-siden blir engelsk, og agentene oppdaterer seg selv til v8 (engelske meldinger og `--status`) i løpet av et par minutter.
+- Første kjøring av `linkportal-sec.service` (startes av install.sh) regner ut agentfunnene på nytt fra rapportene som er lagret, så titler og tiltak blir engelske med en gang. Funn fra nettverksskannet får engelske titler ved neste synk.
+- Det som allerede er lagret som historikk – hendelser, gamle løste funn, notater og «Last run»-meldingen fra forrige skanning – beholder teksten det ble skrevet med.
+- Detaljene i Hardening-tabellen (f.eks. «ufw is active») kommer fra agenten selv og blir engelske når agenten har oppdatert seg til v8 og sendt en ny rapport. Trykk **Check all** under Security → Agents for å ta det med en gang.
+
 ### Oppgradere til 1.14 (engelsk admin)
 
 Ingen ekstra steg: `git pull && sudo ./install.sh`. Admin blir engelsk. Linjer som allerede står i systemloggen, beholder teksten de ble skrevet med, og meldinger fra Sikkerhet, skann og agenter er fortsatt norske til Sikkerhet er oversatt.
 
 ### Oppgradere til 1.13 (engelsk forside)
 
-Ingen ekstra steg: `git pull && sudo ./install.sh`. Forsiden blir engelsk. Egne tekster du har lagret under Admin → Tekster vinner fortsatt over standardteksten, så tøm dem hvis noe står igjen på norsk. Hendelser som allerede er lagret (FortiGate- og overvåkingshistorikk) beholder teksten de ble lagret med; nye hendelser skrives på engelsk.
+Ingen ekstra steg: `git pull && sudo ./install.sh`. Forsiden blir engelsk. Egne tekster du har lagret under Admin → Texts vinner fortsatt over standardteksten, så tøm dem hvis noe står igjen på norsk. Hendelser som allerede er lagret (FortiGate- og overvåkingshistorikk) beholder teksten de ble lagret med; nye hendelser skrives på engelsk.
 
 ### Oppgradere til 1.10 (agenter etter omstart)
 
-`sudo ./install.sh` på portalen. Agenter som har kontakt, oppdaterer seg selv til v7 i løpet av et par minutter. En Linux-agent som henger («kjører allerede») og ikke har vært på nett siden en omstart, klarer ikke å oppdatere seg selv. Rydd og legg inn nyeste agent for hånd, som beskrevet under [Feilsøking](#feilsøking).
+`sudo ./install.sh` på portalen. Agenter som har kontakt, oppdaterer seg selv til v7 i løpet av et par minutter. En Linux-agent som henger («already running») og ikke har vært på nett siden en omstart, klarer ikke å oppdatere seg selv. Rydd og legg inn nyeste agent for hånd, som beskrevet under [Feilsøking](#feilsøking).
 
 ### Oppgradere til 1.9 (overvåking fra serveren)
 
-Ingen manuelle steg. `sudo ./install.sh` legger inn `monitor.php` og `bin/mon-check.php`, og starter `linkportal-mon.timer`. Alle lenker overvåkes automatisk fra første minutt. Tjenester fra nettverksskannet legger du til under **Admin → Overvåking**. Sjekk at timeren går med `systemctl status linkportal-mon.timer`.
+Ingen manuelle steg. `sudo ./install.sh` legger inn `monitor.php` og `bin/mon-check.php`, og starter `linkportal-mon.timer`. Alle lenker overvåkes automatisk fra første minutt. Tjenester fra nettverksskannet legger du til under **Admin → Monitoring**. Sjekk at timeren går med `systemctl status linkportal-mon.timer`.
 
 ### Oppgradere til 1.7 (systemlogg, hjelp og Hva er nytt)
 
@@ -756,7 +763,7 @@ Ingen manuelle steg. `sudo ./install.sh` gjør dette:
 - legger til `agent.php` og agentskriptene i nginx-filen for portalen, utenfor basic auth. De andre nettstedene røres ikke.
 - oppretter og starter `linkportal-fgt.timer`, som logger FortiGate hvert minutt. Den gjør ingenting hvis du ikke har lagt inn noen FortiGate.
 
-Dette beholdes uendret: lenker, innstillinger, forsideoppsettet, FortiGate-enhetene, skanneresultater og DNS. Historikken i FortiGate-vinduet starter når timeren kommer i gang, og bygger seg opp over 7 dager. Agenter blir det først når du installerer dem på maskinene (Sikkerhet → Agenter).
+Dette beholdes uendret: lenker, innstillinger, forsideoppsettet, FortiGate-enhetene, skanneresultater og DNS. Historikken i FortiGate-vinduet starter når timeren kommer i gang, og bygger seg opp over 7 dager. Agenter blir det først når du installerer dem på maskinene (Security → Agents).
 
 ## Data og backup
 

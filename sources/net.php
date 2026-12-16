@@ -5,24 +5,24 @@ require_once __DIR__ . '/../scanner.php';
 
 /** Åpne porter som i seg selv er et funn (klartekst/fjernstyring uten kryptering) */
 const NET_RISKY_PORTS = [
-    23 => ['high', 'Telnet er åpent', 'Telnet sender passord i klartekst. Slå det av og bruk SSH.'],
-    21 => ['medium', 'FTP er åpent', 'FTP sender passord i klartekst. Bruk SFTP/FTPS.'],
-    512 => ['high', 'rexec er åpent', 'Gammel tjeneste uten kryptering. Slå den av.'],
-    513 => ['high', 'rlogin er åpent', 'Gammel tjeneste uten kryptering. Slå den av.'],
-    514 => ['medium', 'rsh/syslog er åpent', 'Sjekk om rsh kjører – i så fall slå det av.'],
-    5900 => ['medium', 'VNC er åpent', 'VNC bør bare nås via VPN og med sterkt passord.'],
-    161 => ['low', 'SNMP svarer', 'Bruk SNMPv3 og begrens hvem som kan spørre.'],
-    1900 => ['low', 'UPnP/SSDP er åpent', 'UPnP bør være av på servere og nettverksutstyr.'],
+    23 => ['high', 'Telnet is open', 'Telnet sends passwords in clear text. Turn it off and use SSH.'],
+    21 => ['medium', 'FTP is open', 'FTP sends passwords in clear text. Use SFTP/FTPS.'],
+    512 => ['high', 'rexec is open', 'Old service without encryption. Turn it off.'],
+    513 => ['high', 'rlogin is open', 'Old service without encryption. Turn it off.'],
+    514 => ['medium', 'rsh/syslog is open', 'Check whether rsh is running – if so, turn it off.'],
+    5900 => ['medium', 'VNC is open', 'VNC should only be reachable via VPN and with a strong password.'],
+    161 => ['low', 'SNMP responds', 'Use SNMPv3 and restrict who can query.'],
+    1900 => ['low', 'UPnP/SSDP is open', 'UPnP should be off on servers and network equipment.'],
 ];
 
 sec_register_source([
-    'id' => 'net', 'label' => 'Nettverksskann', 'icon' => 'pulse',
+    'id' => 'net', 'label' => 'Network scan', 'icon' => 'pulse',
     'enabled' => fn() => scan_enabled(),
     'version' => fn() => (int)@filemtime(scan_dir() . '/latest.json'),
     'status' => function () {
         $s = scan_summary();
         if (!$s) return [];
-        return ['text' => $s['running'] ? 'Skanner nå' : ($s['finished'] ? 'Sist ' . scan_fmt_time($s['finished']) . ' · ' . (int)$s['hosts'] . ' verter' : 'Ikke skannet ennå'),
+        return ['text' => $s['running'] ? 'Scanning now' : ($s['finished'] ? 'Last ' . scan_fmt_time($s['finished']) . ' · ' . (int)$s['hosts'] . ' hosts' : 'Not scanned yet'),
                 'level' => $s['running'] ? 'wn' : ($s['finished'] && $s['finished'] > time() - 3 * 86400 ? 'ok' : 'wn'), 'link' => 'security.php?t=net'];
     },
     'collect' => function (?string $only) {

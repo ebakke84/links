@@ -4,7 +4,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/../agents.php';
 
 sec_register_source([
-    'id' => 'agent', 'label' => 'Agenter', 'icon' => 'shield',
+    'id' => 'agent', 'label' => 'Agents', 'icon' => 'shield',
     'enabled' => fn() => (bool)agents_conf()['agents'],
     // Synkes per agent rett etter hver rapport (agent_process); full synk når noe er endret
     'version' => function () {
@@ -15,7 +15,7 @@ sec_register_source([
     'status' => function () {
         $s = agents_summary();
         if (!$s) return [];
-        return ['text' => ($s['total'] - $s['offline']) . ' av ' . $s['total'] . ' på nett' . ($s['security_updates'] ? ' · ' . $s['security_updates'] . ' sikkerhetsoppdatering' . ($s['security_updates'] === 1 ? '' : 'er') : ''),
+        return ['text' => ($s['total'] - $s['offline']) . ' of ' . $s['total'] . ' online' . ($s['security_updates'] ? ' · ' . $s['security_updates'] . ' security update' . ($s['security_updates'] === 1 ? '' : 's') : ''),
                 'level' => $s['offline'] ? 'wn' : 'ok', 'link' => 'security.php?t=agents'];
     },
     'collect' => function (?string $only) {

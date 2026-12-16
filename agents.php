@@ -8,7 +8,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/vuln.php';
 
 const AGENT_VERSION_MIN   = 1;
-const AGENT_LATEST        = 7;                 // agentene oppdaterer seg selv når portalen har en nyere versjon
+const AGENT_LATEST        = 8;                 // agentene oppdaterer seg selv når portalen har en nyere versjon
 const AGENT_ONLINE_SEC    = 3 * 3600;          // rapporterer hver time – borte etter 3 t uten rapport (agenter før v2)
 const AGENT_CONTACT_SEC   = 10 * 60;           // spør hvert minutt – borte etter 10 min uten kontakt
 const AGENT_MAX_REPORT    = 8 * 1024 * 1024;
@@ -18,30 +18,30 @@ const OSV_MAX_FETCH       = 1500;              // maks nye sårbarhetsdetaljer p
 
 /** Herdingssjekker: tittel, alvorlighet per OS (null = bare info, aldri et funn) og tiltak */
 const AGENT_CHECKS = [
-    'firewall'          => ['Vertsbrannmuren er ikke aktiv', ['linux' => 'medium', 'windows' => 'high'],
-                            'Linux: slå på ufw/nftables. Windows: slå på Windows-brannmuren for alle profiler.'],
-    'ssh_root'          => ['SSH tillater innlogging som root med passord', 'high', 'Sett «PermitRootLogin prohibit-password» eller «no» i sshd_config.'],
-    'ssh_password'      => ['SSH tillater innlogging med passord', 'medium', 'Bruk nøkler og sett «PasswordAuthentication no».'],
-    'auto_updates'      => ['Automatiske sikkerhetsoppdateringer er av', 'low', 'Installer og aktiver unattended-upgrades (Debian/Ubuntu) eller dnf-automatic.'],
-    'uid0'              => ['Flere kontoer med full root-tilgang (UID 0)', 'critical', 'Bare «root» skal ha UID 0. Fjern eller endre de andre kontoene.'],
-    'empty_password'    => ['Kontoer uten passord', 'critical', 'Sett passord eller lås kontoene (passwd -l).'],
-    'insecure_services' => ['Usikre tjenester lytter (telnet, FTP, rsh)', 'high', 'Slå av tjenestene og bruk SSH/SFTP.'],
-    'disk_encryption'   => ['Disken er ikke kryptert', null, ''],
-    'smb1'              => ['SMBv1 er slått på', 'high', 'Slå av SMBv1: Set-SmbServerConfiguration -EnableSMB1Protocol $false'],
-    'rdp_nla'           => ['Fjernskrivebord er på uten NLA', 'high', 'Krev nettverksgodkjenning (NLA) for Fjernskrivebord.'],
-    'bitlocker'         => ['Systemdisken er ikke kryptert med BitLocker', 'medium', 'Slå på BitLocker for systemdisken.'],
-    'antivirus'         => ['Antivirus / sanntidsbeskyttelse er av', 'critical', 'Slå på Microsoft Defender eller sørg for at annet antivirus kjører.'],
-    'av_signatures'     => ['Antivirus-definisjonene er utdatert', 'medium', 'Sjekk at Defender får oppdateringer (Update-MpSignature).'],
-    'uac'               => ['UAC (brukerkontokontroll) er slått av', 'high', 'Sett EnableLUA = 1 og start på nytt.'],
-    'guest'             => ['Gjestekontoen er aktivert', 'medium', 'Deaktiver gjestekontoen.'],
+    'firewall'          => ['The host firewall is not active', ['linux' => 'medium', 'windows' => 'high'],
+                            'Linux: enable ufw/nftables. Windows: enable Windows Firewall for all profiles.'],
+    'ssh_root'          => ['SSH allows root login with a password', 'high', 'Set “PermitRootLogin prohibit-password” or “no” in sshd_config.'],
+    'ssh_password'      => ['SSH allows password login', 'medium', 'Use keys and set “PasswordAuthentication no”.'],
+    'auto_updates'      => ['Automatic security updates are off', 'low', 'Install and enable unattended-upgrades (Debian/Ubuntu) or dnf-automatic.'],
+    'uid0'              => ['Several accounts with full root access (UID 0)', 'critical', 'Only “root” should have UID 0. Remove or change the other accounts.'],
+    'empty_password'    => ['Accounts without a password', 'critical', 'Set a password or lock the accounts (passwd -l).'],
+    'insecure_services' => ['Insecure services listening (telnet, FTP, rsh)', 'high', 'Turn off the services and use SSH/SFTP.'],
+    'disk_encryption'   => ['The disk is not encrypted', null, ''],
+    'smb1'              => ['SMBv1 is enabled', 'high', 'Disable SMBv1: Set-SmbServerConfiguration -EnableSMB1Protocol $false'],
+    'rdp_nla'           => ['Remote Desktop is on without NLA', 'high', 'Require Network Level Authentication (NLA) for Remote Desktop.'],
+    'bitlocker'         => ['The system disk is not encrypted with BitLocker', 'medium', 'Enable BitLocker for the system disk.'],
+    'antivirus'         => ['Antivirus / real-time protection is off', 'critical', 'Enable Microsoft Defender or make sure another antivirus is running.'],
+    'av_signatures'     => ['Antivirus definitions are out of date', 'medium', 'Check that Defender gets updates (Update-MpSignature).'],
+    'uac'               => ['UAC (User Account Control) is disabled', 'high', 'Set EnableLUA = 1 and restart.'],
+    'guest'             => ['The guest account is enabled', 'medium', 'Disable the guest account.'],
 ];
 
 /** Korte navn til tabellen over sjekker */
 const AGENT_CHECK_LABEL = [
-    'firewall' => 'Vertsbrannmur', 'ssh_root' => 'SSH: root-innlogging', 'ssh_password' => 'SSH: passordinnlogging',
-    'auto_updates' => 'Automatiske sikkerhetsoppdateringer', 'uid0' => 'Kontoer med UID 0', 'empty_password' => 'Kontoer uten passord',
-    'insecure_services' => 'Usikre tjenester', 'disk_encryption' => 'Diskkryptering', 'smb1' => 'SMBv1', 'rdp_nla' => 'Fjernskrivebord (NLA)',
-    'bitlocker' => 'BitLocker', 'antivirus' => 'Antivirus', 'av_signatures' => 'Antivirus-definisjoner', 'uac' => 'UAC', 'guest' => 'Gjestekonto',
+    'firewall' => 'Host firewall', 'ssh_root' => 'SSH: root login', 'ssh_password' => 'SSH: password login',
+    'auto_updates' => 'Automatic security updates', 'uid0' => 'Accounts with UID 0', 'empty_password' => 'Accounts without a password',
+    'insecure_services' => 'Insecure services', 'disk_encryption' => 'Disk encryption', 'smb1' => 'SMBv1', 'rdp_nla' => 'Remote Desktop (NLA)',
+    'bitlocker' => 'BitLocker', 'antivirus' => 'Antivirus', 'av_signatures' => 'Antivirus definitions', 'uac' => 'UAC', 'guest' => 'Guest account',
 ];
 
 /** Slutt på sikkerhetsoppdateringer (standard støtte). Windows: byggnummer. */
@@ -82,10 +82,10 @@ function agents_clean_allow(string $in): array {
         [$net, $bits] = array_pad(explode('/', $x, 2), 2, null);
         $bin = @inet_pton($net);
         $max = $bin === false ? 0 : strlen($bin) * 8;
-        if ($bin === false || ($bits !== null && (!ctype_digit($bits) || (int)$bits > $max))) throw new RuntimeException("Ugyldig nett: $x");
+        if ($bin === false || ($bits !== null && (!ctype_digit($bits) || (int)$bits > $max))) throw new RuntimeException("Invalid network: $x");
         $out[] = $bits === null ? $net : $net . '/' . (int)$bits;
     }
-    if (count($out) > 100) throw new RuntimeException('Maks 100 nett.');
+    if (count($out) > 100) throw new RuntimeException('Max 100 networks.');
     return array_values(array_unique($out));
 }
 function agents_set_allow(array $list): void {
@@ -116,9 +116,9 @@ function agent_contact_save(array $a, string $raw, string $ip): void {
     $c = ['t' => time(), 'ip' => $ip, 'version' => (int)($in['version'] ?? 0), 'boot' => (int)($in['boot'] ?? 0),
           'last_run' => (int)($in['last_run'] ?? 0), 'error' => (string)($in['error'] ?? ''), 'transport' => (string)($in['transport'] ?? '')];
     $name = agent_display($a);
-    if ($old && $c['boot'] && $old['boot'] && abs($c['boot'] - $old['boot']) > 120) lplog('agent', 'info', "$name har startet på nytt", ['id' => $id]);
-    if ($old && $old['t'] < time() - AGENT_CONTACT_SEC) lplog('agent', 'ok', "$name har kontakt igjen etter " . round((time() - $old['t']) / 60) . ' min', ['id' => $id]);
-    if ($c['error'] !== '' && $c['error'] !== ($old['error'] ?? '')) lplog('agent', 'warn', "$name meldte feil: " . preg_replace('/^\d+ /', '', $c['error']), ['id' => $id]);
+    if ($old && $c['boot'] && $old['boot'] && abs($c['boot'] - $old['boot']) > 120) lplog('agent', 'info', "$name has restarted", ['id' => $id]);
+    if ($old && $old['t'] < time() - AGENT_CONTACT_SEC) lplog('agent', 'ok', "$name is in contact again after " . round((time() - $old['t']) / 60) . ' min', ['id' => $id]);
+    if ($c['error'] !== '' && $c['error'] !== ($old['error'] ?? '')) lplog('agent', 'warn', "$name reported an error: " . preg_replace('/^\d+ /', '', $c['error']), ['id' => $id]);
     @file_put_contents(data_file('agents/' . $id . '.contact.json'), json_encode($c, JSON_UNESCAPED_UNICODE), LOCK_EX);
 }
 function agent_contact(string $id): ?array {
@@ -151,14 +151,14 @@ function agent_clean_meta(array $m): array {
 /** Første kontakt: gyldig nøkkel gir egen token. Samme vertsnavn + OS gjenbruker agenten (reinstallasjon). */
 function agent_enroll(string $key, array $meta, string $ip): array {
     $c = agents_conf();
-    if ($c['key'] === '' || !hash_equals($c['key'], $key)) throw new RuntimeException('Ugyldig registreringsnøkkel', 403);
+    if ($c['key'] === '' || !hash_equals($c['key'], $key)) throw new RuntimeException('Invalid enrolment key', 403);
     $meta = agent_clean_meta($meta);
     $host = strtolower($meta['hostname'] ?? '');
-    if ($host === '' || !preg_match('/^[a-z0-9._-]{1,100}$/', $host)) throw new RuntimeException('Mangler gyldig vertsnavn', 400);
+    if ($host === '' || !preg_match('/^[a-z0-9._-]{1,100}$/', $host)) throw new RuntimeException('Missing valid hostname', 400);
     $token = bin2hex(random_bytes(32));
     $id = null;
     agents_update(function ($d) use ($host, $meta, $ip, $token, &$id) {
-        if (count($d['agents']) >= 2000) throw new RuntimeException('For mange agenter', 409);
+        if (count($d['agents']) >= 2000) throw new RuntimeException('Too many agents', 409);
         foreach ($d['agents'] as $aid => $a) {
             if (($a['hostname'] ?? '') === $host && ($a['os_family'] ?? '') === ($meta['os_family'] ?? '')) { $id = (string)$aid; break; }
         }
@@ -179,7 +179,7 @@ function agent_by_token(string $token): ?array {
 }
 
 function agent_file(string $id): string {
-    if (!preg_match('/^[a-f0-9]{12}$/', $id)) throw new RuntimeException('Ugyldig agent-id');
+    if (!preg_match('/^[a-f0-9]{12}$/', $id)) throw new RuntimeException('Invalid agent id');
     return 'agents/' . $id . '.json';
 }
 function agent_data(string $id): ?array {
@@ -220,7 +220,7 @@ function agent_display(array $a): string { return ($a['name'] ?? '') !== '' ? $a
 // =====================================================================
 function agent_parse_report(string $raw): array {
     $raw = str_replace("\r", '', $raw);
-    if (!str_starts_with($raw, 'LPAGENT ')) throw new RuntimeException('Ukjent rapportformat', 400);
+    if (!str_starts_with($raw, 'LPAGENT ')) throw new RuntimeException('Unknown report format', 400);
     $limits = ['packages' => 30000, 'updates' => 3000, 'ports' => 3000, 'users' => 2000, 'checks' => 200, 'meta' => 200];
     $cols = ['packages' => ['name', 'version', 'source', 'source_version', 'extra'],
              'updates'  => ['id', 'current', 'new', 'security', 'severity', 'title', 'cves'],
@@ -246,7 +246,7 @@ function agent_parse_report(string $raw): array {
         $r[$sec][] = $row;
     }
     $r['meta'] = agent_clean_meta($r['meta']);
-    if (($r['meta']['hostname'] ?? '') === '') throw new RuntimeException('Rapporten mangler vertsnavn', 400);
+    if (($r['meta']['hostname'] ?? '') === '') throw new RuntimeException('The report has no hostname', 400);
     return $r;
 }
 
@@ -277,10 +277,10 @@ function agent_transport(array $meta): string {
     return in_array($t, ['https', 'https-pinned', 'https-unverified'], true) ? $t : ($tls ? 'https' : 'http');
 }
 const AGENT_TRANSPORT = [
-    'http'             => ['gone', 'HTTP', 'Ukryptert: token og rapporter går i klartekst. Installer agenten på nytt med https://.'],
-    'https-unverified' => ['warn', 'Ikke verifisert', 'Kryptert, men agenten sjekker ikke sertifikatet (--insecure). Installer på nytt med kommandoen under «Legg til agent», så sjekkes det mot portalens CA.'],
-    'https-pinned'     => ['ok',   'Portalens CA', 'Kryptert, og sertifikatet sjekkes mot portalens egen CA.'],
-    'https'            => ['ok',   'HTTPS', 'Kryptert og sertifikatet er sjekket.'],
+    'http'             => ['gone', 'HTTP', 'Unencrypted: token and reports travel in clear text. Reinstall the agent with https://.'],
+    'https-unverified' => ['warn', 'Not verified', 'Encrypted, but the agent does not verify the certificate (--insecure). Reinstall with the command under “Add agent”, and it is verified against the portal CA.'],
+    'https-pinned'     => ['ok',   'Portal CA', 'Encrypted, and the certificate is verified against the portal’s own CA.'],
+    'https'            => ['ok',   'HTTPS', 'Encrypted and the certificate is verified.'],
 ];
 /** SSL-oppsettet fra install.sh (tls.json) */
 function portal_tls(): array {
@@ -337,9 +337,9 @@ function osv_http(string $method, string $path, ?array $body = null): array {
     if ($body !== null) curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($body));
     $res = curl_exec($ch);
     $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-    if ($res === false || $code !== 200) throw new RuntimeException('OSV svarte ikke (' . ($res === false ? curl_error($ch) : "HTTP $code") . ')');
+    if ($res === false || $code !== 200) throw new RuntimeException('OSV did not respond (' . ($res === false ? curl_error($ch) : "HTTP $code") . ')');
     $j = json_decode((string)$res, true);
-    if (!is_array($j)) throw new RuntimeException('Ugyldig svar fra OSV');
+    if (!is_array($j)) throw new RuntimeException('Invalid response from OSV');
     return $j;
 }
 
@@ -456,7 +456,7 @@ function agent_process(string $id): void {
     };
 
     // --- Kjente sårbarheter i pakker (OSV) ---
-    $osv = ['status' => 'ikke støttet for dette OS-et', 'unfixed' => 0, 'vulns' => 0];
+    $osv = ['status' => 'not supported for this OS', 'unfixed' => 0, 'vulns' => 0];
     $covered = [];
     $eco = $fam === 'linux' ? osv_ecosystem($m) : null;
     if ($eco) {
@@ -490,13 +490,13 @@ function agent_process(string $id): void {
                 $covered[$pkg] = true;
                 $lines = [];
                 foreach (array_slice($byCve, 0, 12, true) as $c => $x) $lines[] = $c . ' (' . (VULN_SEV_NO[$x['sev']] ?? $x['sev']) . ($x['score'] ? ' ' . $x['score'] : '') . ')' . ($x['sum'] ? ': ' . $x['sum'] : '');
-                if (count($byCve) > 12) $lines[] = '… og ' . (count($byCve) - 12) . ' til';
-                $add("pkg:$pkg@$fix", $sev, "$pkg {$src[$pkg]} – " . count($byCve) . ' kjent' . (count($byCve) === 1 ? '' : 'e') . ' sårbarhet' . (count($byCve) === 1 ? '' : 'er'),
-                    implode("\n", $lines), "Oppdater til $fix eller nyere (apt upgrade).", array_keys($byCve), 'cve');
+                if (count($byCve) > 12) $lines[] = '… and ' . (count($byCve) - 12) . ' more';
+                $add("pkg:$pkg@$fix", $sev, "$pkg {$src[$pkg]} – " . count($byCve) . ' known vulnerabilit' . (count($byCve) === 1 ? 'y' : 'ies'),
+                    implode("\n", $lines), "Update to $fix or newer (apt upgrade).", array_keys($byCve), 'cve');
             }
             $osv['status'] = 'ok';
         } catch (Throwable $e) {
-            $osv['status'] = 'feil: ' . $e->getMessage();
+            $osv['status'] = 'error: ' . $e->getMessage();
         }
     }
 
@@ -511,8 +511,8 @@ function agent_process(string $id): void {
         if ($fam === 'windows') {
             $sev = $msrc[strtolower($u['severity'])] ?? 'medium';
             $cves = array_values(array_filter(array_map('trim', explode(',', $u['cves']))));
-            $add('kb:' . $u['id'], $sev, $u['title'] !== '' ? $u['title'] : 'Sikkerhetsoppdatering ' . $u['id'],
-                $cves ? 'Retter ' . implode(', ', array_slice($cves, 0, 15)) . (count($cves) > 15 ? ' …' : '') : '', 'Installer via Windows Update.', $cves, 'update');
+            $add('kb:' . $u['id'], $sev, $u['title'] !== '' ? $u['title'] : 'Security update ' . $u['id'],
+                $cves ? 'Fixes ' . implode(', ', array_slice($cves, 0, 15)) . (count($cves) > 15 ? ' …' : '') : '', 'Install via Windows Update.', $cves, 'update');
         } else {
             $src = $srcOf[$u['id']] ?? $u['id'];
             if (!isset($covered[$src])) $bySrc[$src][] = $u;      // samles per kildepakke (som distroens sikkerhetsvarsler)
@@ -521,18 +521,18 @@ function agent_process(string $id): void {
     foreach ($bySrc as $src => $us) {
         $new = max(array_column($us, 'new'));
         $names = array_column($us, 'id');
-        $add("upd:$src@$new", 'medium', 'Sikkerhetsoppdatering venter: ' . $src . (count($us) > 1 ? ' (' . count($us) . ' pakker)' : ''),
-            implode(', ', array_slice($names, 0, 20)) . (count($names) > 20 ? ' …' : '') . "\n{$us[0]['current']} → $new", 'Kjør apt upgrade / dnf upgrade.', [], 'update');
+        $add("upd:$src@$new", 'medium', 'Security update pending: ' . $src . (count($us) > 1 ? ' (' . count($us) . ' packages)' : ''),
+            implode(', ', array_slice($names, 0, 20)) . (count($names) > 20 ? ' …' : '') . "\n{$us[0]['current']} → $new", 'Run apt upgrade / dnf upgrade.', [], 'update');
     }
     if (($m['reboot_required'] ?? '0') === '1') {
-        $add('reboot', 'medium', 'Venter på omstart for å fullføre oppdateringer', $m['reboot_reason'] ?? '', 'Start maskinen på nytt i et passende vindu.');
+        $add('reboot', 'medium', 'Reboot pending to complete updates', $m['reboot_reason'] ?? '', 'Restart the machine in a suitable window.');
     }
 
     // --- OS uten støtte ---
     if ($eol = agent_eol($m)) {
         $left = (int)floor(($eol['ts'] - time()) / 86400);
-        if ($left < 0) $add('eol', 'high', 'Operativsystemet får ikke lenger sikkerhetsoppdateringer', ($m['os_name'] ?? '') . ' – støtte sluttet ' . date('d.m.Y', $eol['ts']) . '.', 'Oppgrader til en støttet versjon (eller kjøp utvidet støtte, f.eks. Ubuntu Pro/ESU).', [], 'eol');
-        elseif ($left < 120) $add('eol-soon', 'low', 'Støtten for operativsystemet slutter om ' . $left . ' dager', ($m['os_name'] ?? '') . ' – ' . date('d.m.Y', $eol['ts']) . '.', 'Planlegg oppgradering.', [], 'eol');
+        if ($left < 0) $add('eol', 'high', 'The operating system no longer gets security updates', ($m['os_name'] ?? '') . ' – support ended ' . date('d.m.Y', $eol['ts']) . '.', 'Upgrade to a supported version (or buy extended support, e.g. Ubuntu Pro/ESU).', [], 'eol');
+        elseif ($left < 120) $add('eol-soon', 'low', 'Support for the operating system ends in ' . $left . ' days', ($m['os_name'] ?? '') . ' – ' . date('d.m.Y', $eol['ts']) . '.', 'Plan an upgrade.', [], 'eol');
     }
 
     // --- Herding ---
@@ -567,10 +567,10 @@ function agent_process(string $id): void {
     ]);
     $ag = agents_conf()['agents'][$id] ?? ['hostname' => $id];
     $sevc = array_count_values(array_column($find, 'severity'));
-    lplog('agent', str_starts_with((string)$osv['status'], 'feil') ? 'warn' : 'info',
-        'Rapport fra ' . agent_display($ag) . ': ' . count($find) . ' funn' . ($sevc ? ' (' . implode(', ', array_map(fn($k) => $sevc[$k] . ' ' . mb_strtolower(VULN_SEV_NO[$k]), array_keys(array_intersect_key(array_flip(VULN_SEVERITIES), $sevc)))) . ')' : '')
-        . ", $secUpd sikkerhetsoppdateringer" . (str_starts_with((string)$osv['status'], 'feil') ? ' – CVE-oppslag ' . $osv['status'] : ''),
-        ['id' => $id, 'pakker' => count($r['packages'] ?? []), 'agent' => 'v' . ($m['agent_version'] ?? '?')]);
+    lplog('agent', str_starts_with((string)$osv['status'], 'error') ? 'warn' : 'info',
+        'Report from ' . agent_display($ag) . ': ' . count($find) . ' findings' . ($sevc ? ' (' . implode(', ', array_map(fn($k) => $sevc[$k] . ' ' . mb_strtolower(VULN_SEV_NO[$k]), array_keys(array_intersect_key(array_flip(VULN_SEVERITIES), $sevc)))) . ')' : '')
+        . ", $secUpd security updates" . (str_starts_with((string)$osv['status'], 'error') ? ' – CVE lookup ' . $osv['status'] : ''),
+        ['id' => $id, 'packages' => count($r['packages'] ?? []), 'agent' => 'v' . ($m['agent_version'] ?? '?')]);
     agent_sec_sync($id);
 }
 /** Oppdater sikkerhetsoversikten (funndatabasen og enhetene) for denne agenten */

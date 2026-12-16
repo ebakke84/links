@@ -12,7 +12,7 @@ if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) exit(0);
 $start = time();
 $all = in_array('--all', $argv, true);
 $n = mon_tick($all);
-if (in_array('-v', $argv, true)) echo "$n sjekker kjørt\n";
+if (in_array('-v', $argv, true)) echo "$n checks run\n";
 
 // Halvminutt-runde for sjekker med 30 s intervall
 if (!$all && array_filter(mon_all(false), fn($m) => (int)$m['interval'] === 30)) {

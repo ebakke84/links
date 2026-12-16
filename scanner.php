@@ -8,8 +8,8 @@ require_once __DIR__ . '/vuln.php';
 const SCAN_SEVERITIES  = ['critical', 'high', 'medium', 'low'];
 const SCAN_MAX_ADDRS   = 4096;      // største mål: /20
 const SCAN_KEEP_RUNS   = 20;
-const SCAN_SEV_NO      = ['critical' => 'Kritisk', 'high' => 'Høy', 'medium' => 'Middels', 'low' => 'Lav'];
-const SCAN_WEEKDAYS    = [1 => 'mandag', 2 => 'tirsdag', 3 => 'onsdag', 4 => 'torsdag', 5 => 'fredag', 6 => 'lørdag', 7 => 'søndag'];
+const SCAN_SEV_NO      = ['critical' => 'Critical', 'high' => 'High', 'medium' => 'Medium', 'low' => 'Low', 'info' => 'Info'];
+const SCAN_WEEKDAYS    = [1 => 'Monday', 2 => 'Tuesday', 3 => 'Wednesday', 4 => 'Thursday', 5 => 'Friday', 6 => 'Saturday', 7 => 'Sunday'];
 
 /** Oppsett skrevet av install.sh (finnes bare når skanneren er installert) */
 function scan_install(): ?array {
@@ -42,9 +42,9 @@ function scan_stop(): void {
     @chmod($f, 0640);
 }
 const SCAN_SCOPES = [
-    'known' => ['Kjente sårbarheter (anbefalt)', 'CVE-er, CISA KEV, sårbarheter, eksponerte filer og feilkonfigurasjon. Typisk 5–20 min.'],
-    'smart' => ['Smart (raskest)', 'Finner teknologien på hver webport og kjører bare maler for den (Nuclei -as). Ofte under 5 min, men sjekker færre ting.'],
-    'all'   => ['Alt (grundig)', 'Alle maler fra lav alvorlighet og opp. Kan ta flere timer på mange porter.'],
+    'known' => ['Known vulnerabilities (recommended)', 'CVEs, CISA KEV, vulnerabilities, exposed files and misconfiguration. Typically 5–20 min.'],
+    'smart' => ['Smart (fastest)', 'Detects the technology on each web port and only runs templates for it (Nuclei -as). Often under 5 min, but checks fewer things.'],
+    'all'   => ['Everything (thorough)', 'All templates from low severity and up. Can take several hours on many ports.'],
 ];
 
 function scan_trigger(): void { @file_put_contents(data_file('scan-now.trigger'), date('c') . "\n"); }
@@ -64,15 +64,15 @@ function scan_clean_target(array $in): array {
     $name = str_cut(trim((string)($in['name'] ?? '')), 60);
     $cidr = trim((string)($in['cidr'] ?? ''));
     $r = scan_cidr_range($cidr);
-    if ($r === null) throw new RuntimeException('Skriv nettet som IPv4-CIDR, f.eks. 192.168.10.0/24.');
-    if ($r[1] - $r[0] + 1 > SCAN_MAX_ADDRS) throw new RuntimeException('Nettet er for stort (maks /20 = 4 096 adresser per mål). Del det opp.');
+    if ($r === null) throw new RuntimeException('Enter the network as IPv4 CIDR, e.g. 192.168.10.0/24.');
+    if ($r[1] - $r[0] + 1 > SCAN_MAX_ADDRS) throw new RuntimeException('The network is too large (max /20 = 4,096 addresses per target). Split it up.');
     [$s] = $r;
     $p = (int)(explode('/', $cidr)[1] ?? 32);
     $cidr = long2ip($s) . '/' . $p;
     $ex = [];
     foreach (preg_split('/[\s,]+/', trim((string)($in['exclude'] ?? ''))) ?: [] as $x) {
         if ($x === '') continue;
-        if (scan_cidr_range($x) === null) throw new RuntimeException("Ugyldig unntak: «{$x}». Bruk IP eller CIDR.");
+        if (scan_cidr_range($x) === null) throw new RuntimeException("Invalid exclusion: “{$x}”. Use an IP or CIDR.");
         $ex[] = $x;
     }
     return ['id' => $in['id'] ?? bin2hex(random_bytes(4)), 'name' => $name !== '' ? $name : $cidr, 'cidr' => $cidr,
@@ -98,7 +98,7 @@ function scan_is_due(array $cfg, int $lastStart, int $now): bool {
     return $slot !== null && max($lastStart, (int)$cfg['schedule']['set_at']) < $slot;
 }
 
-function scan_fmt_time(?int $ts, bool $en = false): string {
+function scan_fmt_time(?int $ts, bool $en = true): string {
     if (!$ts) return '–';
     $d = date('Y-m-d', $ts);
     $w = $en ? ['today', 'yesterday', 'tomorrow'] : ['i dag', 'i går', 'i morgen'];
@@ -106,7 +106,7 @@ function scan_fmt_time(?int $ts, bool $en = false): string {
     return $day . ' ' . date('H:i', $ts);
 }
 function scan_fmt_dur(int $s): string {
-    return $s < 60 ? "{$s} s" : ($s < 3600 ? intdiv($s, 60) . ' min ' . ($s % 60) . ' s' : intdiv($s, 3600) . ' t ' . intdiv($s % 3600, 60) . ' min');
+    return $s < 60 ? "{$s} s" : ($s < 3600 ? intdiv($s, 60) . ' min ' . ($s % 60) . ' s' : intdiv($s, 3600) . ' h ' . intdiv($s % 3600, 60) . ' min');
 }
 
 /** Kort sammendrag til forsiden */

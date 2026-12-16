@@ -1,25 +1,25 @@
 #!/usr/bin/env bash
-# Link Portal-agent for Linux (Debian, Ubuntu, RHEL-familien)
-# Kun POSIX-awk (mawk), ingen jq/Python.
+# Link Portal agent for Linux (Debian, Ubuntu, the RHEL family)
+# POSIX awk (mawk) only, no jq/Python.
 #
-# Samler inn: OS, installerte pakker, ventende oppdateringer, herding, brukere og porter,
-# og sender det til portalen hver time. Spør portalen hvert minutt om «Sjekk nå» er trykket,
-# sender ny rapport ca. 30 s etter apt/dpkg, og oppdaterer seg selv når portalen har en nyere versjon. Trenger bare bash, coreutils og curl (eller wget).
-# Leser ingenting av innhold i filer, bare status/konfigurasjon. Ingen passord sendes.
+# Collects: OS, installed packages, pending updates, hardening, users and ports,
+# and sends them to the portal every hour. Asks the portal every minute whether “Check now” was pressed,
+# sends a new report about 30 s after apt/dpkg, and updates itself when the portal has a newer version. Needs only bash, coreutils and curl (or wget).
+# Reads no file contents, only status/configuration. No passwords are sent.
 #
-# Installer (som root):
-#   curl -fsSL https://PORTAL/agent/linkportal-agent.sh | sudo bash -s -- --install --url https://PORTAL --key NØKKEL
-#   Feilsøking: sudo linkportal-agent --status
-#   Selvsignert portal: legg til --ca FIL (portalens CA, se Legg til agent). Ren http:// krever --allow-http.
-# Andre valg:
-#   linkportal-agent --run        samle inn og send nå
-#   linkportal-agent --poll       (timeren) send hvis det er gått en time eller portalen ber om det
-#   linkportal-agent --print      vis rapporten uten å sende
-#   linkportal-agent --uninstall  fjern agenten
+# Install (as root):
+#   curl -fsSL https://PORTAL/agent/linkportal-agent.sh | sudo bash -s -- --install --url https://PORTAL --key KEY
+#   Troubleshooting: sudo linkportal-agent --status
+#   Self-signed portal: add --ca FILE (the portal CA, see Add agent). Plain http:// requires --allow-http.
+# Other options:
+#   linkportal-agent --run        collect and send now
+#   linkportal-agent --poll       (the timer) send if an hour has passed or the portal asks for it
+#   linkportal-agent --print      show the report without sending
+#   linkportal-agent --uninstall  remove the agent
 set -uo pipefail
 umask 077
 
-readonly AGENT_VERSION=7
+readonly AGENT_VERSION=8
 readonly CONF=/etc/linkportal-agent.conf
 readonly CAFILE=/etc/linkportal-agent-ca.crt   # portalens egen CA (--tls selfsigned) – brukes bare av agenten
 readonly BIN=/usr/local/sbin/linkportal-agent
@@ -60,11 +60,11 @@ while (($#)); do
         --ca)        CA=${2-}; shift ;;
         --allow-http) ALLOW_HTTP=1 ;;
         -h|--help)   sed -n '2,15p' "$0" 2>/dev/null; exit 0 ;;
-        *) die "ukjent valg: $1" ;;
+        *) die "unknown option: $1" ;;
     esac
     shift
 done
-[[ $EUID -eq 0 ]] || die "må kjøres som root (sudo)"
+[[ $EUID -eq 0 ]] || die "must run as root (sudo)"
 
 # ---------------------------------------------------------------------------
 #  HTTP (curl eller wget)
@@ -90,7 +90,7 @@ http_post() { # http_post URL FIL [header ...]  → setter $HTTP_CODE og $HTTP_B
         local h; for h in "$@"; do args+=(--header="$h"); done
         HTTP_CODE=$(wget "${args[@]}" "$url" 2>&1 | awk '/^  HTTP\//{c=$2} END{print c+0}')
     else
-        rm -f "$out"; die "trenger curl eller wget"
+        rm -f "$out"; die "needs curl or wget"
     fi
     HTTP_BODY=$(head -c 2000 "$out"); rm -f "$out"
 }
@@ -101,12 +101,12 @@ http_get() { # http_get URL FIL
 }
 
 load_conf() {
-    [[ -r $CONF ]] || die "mangler $CONF – kjør med --install"
+    [[ -r $CONF ]] || die "missing $CONF – run with --install"
     local k v
     while IFS='=' read -r k v; do
         case $k in URL) URL=$v ;; TOKEN) TOKEN=$v ;; INSECURE) INSECURE=$v ;; ALLOW_HTTP) ALLOW_HTTP=$v ;; esac
     done < "$CONF"
-    [[ -n $URL && -n $TOKEN ]] || die "$CONF er ufullstendig – kjør --install på nytt"
+    [[ -n $URL && -n $TOKEN ]] || die "$CONF is incomplete – run --install again"
 }
 
 # ---------------------------------------------------------------------------
@@ -128,10 +128,10 @@ collect_meta() {
     echo "kernel=$(uname -r)"
     echo "arch=$(uname -m)"
     echo "uptime=$(cut -d. -f1 /proc/uptime)"
-    echo "virt=$(clean "$(T 5 systemd-detect-virt 2>/dev/null || echo ukjent)")"
-    echo "cpu=$(clean "$(awk -F: '/model name/ {print $2; exit}' /proc/cpuinfo)") ($(nproc 2>/dev/null) kjerner)"
+    echo "virt=$(clean "$(T 5 systemd-detect-virt 2>/dev/null || echo unknown)")"
+    echo "cpu=$(clean "$(awk -F: '/model name/ {print $2; exit}' /proc/cpuinfo)") ($(nproc 2>/dev/null) cores)"
     echo "mem_mb=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)"
-    echo "disk_root=$(T 10 df -P / 2>/dev/null | awk 'NR==2 {print $5" brukt av "int($2/1048576)" GB"}')"
+    echo "disk_root=$(T 10 df -P / 2>/dev/null | awk 'NR==2 {print $5" used of "int($2/1048576)" GB"}')"
     echo "ips=$(T 5 ip -o -4 addr show scope global 2>/dev/null | awk '{print $4}' | paste -sd, -)"
     echo "agent_version=$AGENT_VERSION"
     echo "transport=$(transport)"
@@ -139,7 +139,7 @@ collect_meta() {
         echo "reboot_required=1"
         echo "reboot_reason=$(clean "$(paste -sd' ' /var/run/reboot-required.pkgs 2>/dev/null | cut -c1-200)")"
     elif have needs-restarting && ! T 30 needs-restarting -r >/dev/null 2>&1; then
-        echo "reboot_required=1"; echo "reboot_reason=kjerne eller kjernebibliotek oppdatert"
+        echo "reboot_required=1"; echo "reboot_reason=kernel or core library updated"
     else
         echo "reboot_required=0"
     fi
@@ -219,35 +219,35 @@ check() { printf '%s\t%s\t%s\n' "$1" "$2" "$(clean "${3-}")"; }
 collect_checks() {
     echo "@checks"
     # Brannmur
-    if have ufw && T 10 ufw status 2>/dev/null | grep -q 'Status: active'; then check firewall pass "ufw er aktiv"
-    elif have firewall-cmd && T 10 firewall-cmd --state >/dev/null 2>&1; then check firewall pass "firewalld er aktiv"
-    elif have nft && T 10 nft list ruleset 2>/dev/null | grep -Eq 'hook input.*policy drop|^\s+(tcp|udp|ip|ct|iif)'; then check firewall pass "nftables-regler"
-    elif have iptables && T 10 iptables -S INPUT 2>/dev/null | grep -Ev '^-P INPUT ACCEPT' | grep -q .; then check firewall pass "iptables-regler"
-    else check firewall fail "ingen aktive brannmurregler funnet (ufw/firewalld/nftables/iptables)"; fi
+    if have ufw && T 10 ufw status 2>/dev/null | grep -q 'Status: active'; then check firewall pass "ufw is active"
+    elif have firewall-cmd && T 10 firewall-cmd --state >/dev/null 2>&1; then check firewall pass "firewalld is active"
+    elif have nft && T 10 nft list ruleset 2>/dev/null | grep -Eq 'hook input.*policy drop|^\s+(tcp|udp|ip|ct|iif)'; then check firewall pass "nftables rules"
+    elif have iptables && T 10 iptables -S INPUT 2>/dev/null | grep -Ev '^-P INPUT ACCEPT' | grep -q .; then check firewall pass "iptables rules"
+    else check firewall fail "no active firewall rules found (ufw/firewalld/nftables/iptables)"; fi
 
     # SSH
     if have sshd; then
         local t; t=$(T 10 sshd -T 2>/dev/null)
-        if [[ -z $t ]]; then check ssh_root na "sshd -T svarte ikke"; check ssh_password na ""; else
+        if [[ -z $t ]]; then check ssh_root na "sshd -T did not respond"; check ssh_password na ""; else
         case $(awk '$1=="permitrootlogin" {print $2}' <<<"$t") in
             yes) check ssh_root fail "PermitRootLogin yes" ;;
             "")  check ssh_root na "" ;;
             *)   check ssh_root pass "PermitRootLogin $(awk '$1=="permitrootlogin" {print $2}' <<<"$t")" ;;
         esac
         if [[ $(awk '$1=="passwordauthentication" {print $2}' <<<"$t") == yes ]]; then check ssh_password fail "PasswordAuthentication yes"
-        else check ssh_password pass "bare nøkler"; fi
+        else check ssh_password pass "keys only"; fi
         fi
     else
-        check ssh_root na "sshd er ikke installert"; check ssh_password na ""
+        check ssh_root na "sshd is not installed"; check ssh_password na ""
     fi
 
     # Automatiske sikkerhetsoppdateringer
     if have apt-config; then
         if [[ -e /usr/bin/unattended-upgrade ]] && T 10 apt-config dump 2>/dev/null | grep -q 'APT::Periodic::Unattended-Upgrade "1"'; then check auto_updates pass "unattended-upgrades"
-        else check auto_updates fail "unattended-upgrades er ikke aktivert"; fi
+        else check auto_updates fail "unattended-upgrades is not enabled"; fi
     elif have systemctl; then
         if T 10 systemctl is-enabled dnf-automatic.timer dnf-automatic-install.timer 2>/dev/null | grep -q enabled; then check auto_updates pass "dnf-automatic"
-        else check auto_updates fail "dnf-automatic er ikke aktivert"; fi
+        else check auto_updates fail "dnf-automatic is not enabled"; fi
     fi
 
     # Kontoer
@@ -260,22 +260,22 @@ collect_checks() {
     # Usikre tjenester
     if have ss; then
         x=$(T 15 ss -H -tln 2>/dev/null | awk '{n=split($4,a,":"); print a[n]}' | grep -xE '21|23|512|513|514' | sort -un | paste -sd, -)
-        if [[ -n $x ]]; then check insecure_services fail "port $x lytter"; else check insecure_services pass ""; fi
+        if [[ -n $x ]]; then check insecure_services fail "port $x listening"; else check insecure_services pass ""; fi
     fi
 
     # Diskkryptering (bare til info)
     if have lsblk && T 10 lsblk -rno TYPE 2>/dev/null | grep -qx crypt; then check disk_encryption pass "LUKS"
-    else check disk_encryption info "ingen krypterte disker"; fi
+    else check disk_encryption info "no encrypted disks"; fi
 }
 
 build_report() {
     echo "LPAGENT $AGENT_VERSION"
-    step "maskininfo";   collect_meta
-    step "pakker";       collect_packages
-    step "oppdateringer (apt/dnf – kan ta et par minutter)"; collect_updates
-    step "porter";       collect_ports
-    step "brukere";      collect_users
-    step "herding";      collect_checks
+    step "machine info";   collect_meta
+    step "packages";     collect_packages
+    step "updates (apt/dnf – may take a couple of minutes)"; collect_updates
+    step "ports";        collect_ports
+    step "users";        collect_users
+    step "hardening";    collect_checks
 }
 
 # ---------------------------------------------------------------------------
@@ -291,27 +291,27 @@ do_run() {
         if [[ -s $STATE/last-step ]]; then since=$(cut -d' ' -f1 "$STATE/last-step")
         elif [[ -f $STATE/last-run ]]; then since=$(stat -c %Y "$STATE/last-run"); fi
         if (( $(date +%s) - since > 1800 )); then
-            info "låsen har stått fast i over 30 min – stopper prosessen som holder den"
+            info "the lock has been stuck for over 30 min – stopping the process holding it"
             if have fuser; then fuser -k -9 /run/linkportal-agent.lock >/dev/null 2>&1; sleep 1; fi
             exec 9>&-; rm -f /run/linkportal-agent.lock; exec 9>/run/linkportal-agent.lock
         fi
     fi
     if have flock && ! flock -n 9; then
-        info "kjører allerede$( [[ -s $STATE/last-step ]] && echo " – står på «$(cut -d' ' -f2- "$STATE/last-step")» siden $(date -d "@$(cut -d' ' -f1 "$STATE/last-step")" '+%H:%M:%S')")"
-        info "stopp den med: sudo systemctl kill --signal=KILL linkportal-agent.service; sudo pkill -9 -f linkportal-agent"
+        info "already running$( [[ -s $STATE/last-step ]] && echo " – at “$(cut -d' ' -f2- "$STATE/last-step")” since $(date -d "@$(cut -d' ' -f1 "$STATE/last-step")" '+%H:%M:%S')")"
+        info "stop it with: sudo systemctl kill --signal=KILL linkportal-agent.service; sudo pkill -9 -f linkportal-agent"
         return 0
     fi
     local f; f=$(mktemp); trap 'rm -f "$f"' RETURN
     build_report > "$f"
-    step "sender rapport til $URL"
+    step "sending report to $URL"
     http_post "$URL/agent.php?a=report" "$f" "Authorization: Bearer $TOKEN"
     local resp=$HTTP_BODY
     case $HTTP_CODE in
-        200) info "rapport sendt ($(wc -l < "$f") linjer)"
+        200) info "report sent ($(wc -l < "$f") lines)"
              mkdir -p "$STATE"; touch "$STATE/last-run"; rm -f "$STATE/last-error"
              self_update "$resp" ;;
-        401) die "portalen kjenner ikke denne agenten (slettet?) – kjør --install på nytt med registreringsnøkkelen" ;;
-        *)   die "sending feilet (HTTP $HTTP_CODE): $resp" ;;
+        401) die "the portal does not know this agent (deleted?) – run --install again with the enrolment key" ;;
+        *)   die "sending failed (HTTP $HTTP_CODE): $resp" ;;
     esac
 }
 
@@ -336,13 +336,13 @@ do_poll() {
     rm -f "$f"
     # Pass på at timeren er slått på (overlever omstart)
     if have systemctl && [[ -d /run/systemd/system && -f $TIMER ]] && ! systemctl is-enabled --quiet linkportal-agent.timer 2>/dev/null; then
-        timeout 20 systemctl enable linkportal-agent.timer >/dev/null 2>&1 && info "slo på linkportal-agent.timer igjen"
+        timeout 20 systemctl enable linkportal-agent.timer >/dev/null 2>&1 && info "re-enabled linkportal-agent.timer"
     fi
     if [[ $HTTP_CODE != 200 ]]; then
-        printf '%s %s\n' "$(date +%s)" "kontakt med portalen feilet (HTTP $HTTP_CODE)${HTTP_BODY:+: ${HTTP_BODY:0:200}}" > "$STATE/last-error"
+        printf '%s %s\n' "$(date +%s)" "contact with the portal failed (HTTP $HTTP_CODE)${HTTP_BODY:+: ${HTTP_BODY:0:200}}" > "$STATE/last-error"
         return 0
     fi
-    if grep -qx 'run=1' <<<"$HTTP_BODY"; then info "portalen ba om ny sjekk"; do_run; return; fi
+    if grep -qx 'run=1' <<<"$HTTP_BODY"; then info "the portal asked for a new check"; do_run; return; fi
     self_update "$HTTP_BODY"
 }
 
@@ -355,7 +355,7 @@ self_update() {
        && grep -q "^readonly AGENT_VERSION=$latest\$" "$tmp"; then
         install -m 0750 -o root -g root "$tmp" "$BIN"
         rm -f "$tmp"
-        info "oppdatert fra v$AGENT_VERSION til v$latest"
+        info "updated from v$AGENT_VERSION to v$latest"
         # Ikke kjør systemctl synkront herfra: vi kjører selv inne i linkportal-agent.service, og
         # «systemctl enable --now» på timeren kan da vente på oss selv (henger til noen dreper den).
         if have systemd-run && [[ -d /run/systemd/system ]]; then
@@ -365,7 +365,7 @@ self_update() {
             timeout 30 "$BIN" --setup >/dev/null 2>&1 || true
         fi
     else
-        rm -f "$tmp"; info "fant ny versjon (v$latest), men nedlastingen var ugyldig – prøver igjen senere"
+        rm -f "$tmp"; info "found a new version (v$latest), but the download was invalid – will try again later"
     fi
 }
 
@@ -387,7 +387,7 @@ TimeoutStartSec=15min
 EOF
         cat > "$TIMER" <<EOF
 [Unit]
-Description=Link Portal-agent: spør portalen hvert minutt, full rapport hver time
+Description=Link Portal agent: asks the portal every minute, full report every hour
 
 [Timer]
 # Kalender-timer: fyrer hvert minutt uansett hva som skjedde forrige gang, også rett etter omstart
@@ -403,53 +403,53 @@ EOF
         timeout 30 systemctl enable linkportal-agent.timer >/dev/null 2>&1 || true
         timeout 30 systemctl --no-block restart linkportal-agent.timer >/dev/null 2>&1 || true
         systemctl is-enabled --quiet linkportal-agent.timer 2>/dev/null \
-            || echo "linkportal-agent: ADVARSEL: kunne ikke slå på linkportal-agent.timer – den starter ikke etter omstart (sjekk: systemctl enable linkportal-agent.timer)" >&2
+            || echo "linkportal-agent: WARNING: could not enable linkportal-agent.timer – it will not start after a reboot (check: systemctl enable linkportal-agent.timer)" >&2
         rm -f "$CRON"
         if [[ -d /etc/apt/apt.conf.d ]]; then
             cat > "$APT_HOOK" <<'EOF'
-// Link Portal-agent: send ny rapport ca. 30 s etter at pakker er installert/oppdatert
+// Link Portal agent: send a new report about 30 s after packages are installed/updated
 DPkg::Post-Invoke { "if [ -x /usr/local/sbin/linkportal-agent ] && command -v systemd-run >/dev/null 2>&1; then systemd-run --quiet --no-block --collect --unit=linkportal-agent-apt --on-active=30 /usr/local/sbin/linkportal-agent --run >/dev/null 2>&1 || true; fi"; };
 EOF
             chmod 644 "$APT_HOOK"
         fi
-        echo "linkportal-agent.timer (hvert minutt)$([[ -f $APT_HOOK ]] && echo " og apt-hook")"
+        echo "linkportal-agent.timer (every minute)$([[ -f $APT_HOOK ]] && echo " and apt hook")"
     else
         echo "* * * * * root $BIN --poll >/dev/null 2>&1" > "$CRON"
-        echo "$CRON (hvert minutt)"
+        echo "$CRON (every minute)"
     fi
 }
 
 do_install() {
-    [[ $URL =~ ^https?:// ]] || die "--url https://portal mangler"
-    [[ -n $KEY ]] || die "--key mangler (finnes i Sikkerhet → Agenter)"
+    [[ $URL =~ ^https?:// ]] || die "--url https://portal is missing"
+    [[ -n $KEY ]] || die "--key is missing (see Security → Agents)"
     URL=${URL%/}
-    have curl || have wget || die "installer curl først"
+    have curl || have wget || die "install curl first"
     if [[ $URL == http://* ]] && ((!ALLOW_HTTP)); then
-        die "$URL er ukryptert HTTP – token og rapporter ville gått i klartekst. Bruk https:// (portalen kan få eget sertifikat med install.sh --tls selfsigned). Vil du likevel, legg til --allow-http."
+        die "$URL is unencrypted HTTP – the token and reports would travel in clear text. Use https:// (the portal can get its own certificate with install.sh --tls selfsigned). To do it anyway, add --allow-http."
     fi
     if [[ -n $CA ]]; then
-        [[ -r $CA ]] && grep -q 'BEGIN CERTIFICATE' "$CA" || die "--ca $CA er ikke et sertifikat (PEM)"
+        [[ -r $CA ]] && grep -q 'BEGIN CERTIFICATE' "$CA" || die "--ca $CA is not a certificate (PEM)"
         install -m 0644 -o root -g root "$CA" "$CAFILE.new" && mv "$CAFILE.new" "$CAFILE"
-        info "bruker portalens CA ($CAFILE) for å sjekke sertifikatet"
+        info "using the portal CA ($CAFILE) to verify the certificate"
     fi
 
-    info "registrerer hos $URL …"
+    info "enrolling with $URL …"
     local f; f=$(mktemp)
     { echo "LPAGENT $AGENT_VERSION"; collect_meta; } > "$f"
     http_post "$URL/agent.php?a=enroll" "$f" "X-Enroll-Key: $KEY"
     local resp=$HTTP_BODY
     rm -f "$f"
-    [[ $HTTP_CODE == 200 ]] || die "registrering feilet (HTTP $HTTP_CODE): $resp"
+    [[ $HTTP_CODE == 200 ]] || die "enrolment failed (HTTP $HTTP_CODE): $resp"
     TOKEN=$(sed -n 's/^token=//p' <<<"$resp")
-    [[ $TOKEN =~ ^[a-f0-9]{64}$ ]] || die "fikk ikke token fra portalen"
+    [[ $TOKEN =~ ^[a-f0-9]{64}$ ]] || die "got no token from the portal"
 
     local tmp; tmp=$(mktemp)
-    http_get "$URL/agent/linkportal-agent.sh" "$tmp" || die "kunne ikke laste ned agenten fra $URL/agent/linkportal-agent.sh"
-    head -1 "$tmp" | grep -q bash || die "nedlastet agent ser ikke riktig ut"
+    http_get "$URL/agent/linkportal-agent.sh" "$tmp" || die "could not download the agent from $URL/agent/linkportal-agent.sh"
+    head -1 "$tmp" | grep -q bash || die "the downloaded agent does not look right"
     install -m 0750 -o root -g root "$tmp" "$BIN"; rm -f "$tmp"
     printf 'URL=%s\nTOKEN=%s\nINSECURE=%s\nALLOW_HTTP=%s\n' "$URL" "$TOKEN" "$INSECURE" "$ALLOW_HTTP" > "$CONF"
     chmod 600 "$CONF"
-    info "installert: $BIN, $CONF og $(setup_units)"
+    info "installed: $BIN, $CONF and $(setup_units)"
     do_run
 }
 
@@ -460,27 +460,27 @@ do_uninstall() {
     rm -f "$UNIT" "$TIMER" "$CRON" "$CONF" "$BIN" "$APT_HOOK" "$CAFILE"
     rm -rf "$STATE"
     have systemctl && systemctl daemon-reload 2>/dev/null
-    info "agenten er fjernet (slett den også i Sikkerhet → Agenter)"
+    info "the agent has been removed (delete it in Security → Agents too)"
 }
 
 # Feilsøking: sudo linkportal-agent --status
 do_status() {
     load_conf
-    echo "Agent      : v$AGENT_VERSION, portal $URL ($(transport))"
+    echo "Agent        : v$AGENT_VERSION, portal $URL ($(transport))"
     if have systemctl && [[ -d /run/systemd/system ]]; then
-        echo "Timer      : $(systemctl is-enabled linkportal-agent.timer 2>&1) / $(systemctl is-active linkportal-agent.timer 2>&1)"
-        echo "Neste      : $(systemctl show linkportal-agent.timer -p NextElapseUSecRealtime --value 2>/dev/null)"
-        echo "Siste kjøring: $(systemctl show linkportal-agent.service -p ExecMainExitTimestamp --value 2>/dev/null) (status $(systemctl show linkportal-agent.service -p ExecMainStatus --value 2>/dev/null))"
+        echo "Timer        : $(systemctl is-enabled linkportal-agent.timer 2>&1) / $(systemctl is-active linkportal-agent.timer 2>&1)"
+        echo "Next         : $(systemctl show linkportal-agent.timer -p NextElapseUSecRealtime --value 2>/dev/null)"
+        echo "Last run     : $(systemctl show linkportal-agent.service -p ExecMainExitTimestamp --value 2>/dev/null) (status $(systemctl show linkportal-agent.service -p ExecMainStatus --value 2>/dev/null))"
     else
-        echo "Planlegging: $( [[ -f $CRON ]] && echo "$CRON" || echo 'MANGLER' )"
+        echo "Scheduling   : $( [[ -f $CRON ]] && echo "$CRON" || echo 'MISSING' )"
     fi
     local last=0; [[ -f $STATE/last-run ]] && last=$(stat -c %Y "$STATE/last-run")
-    echo "Siste rapport: $( ((last)) && date -d "@$last" '+%d.%m.%Y %H:%M:%S' || echo aldri)"
-    [[ -s $STATE/last-step ]] && echo "Siste steg  : $(date -d "@$(cut -d' ' -f1 "$STATE/last-step")" '+%d.%m %H:%M:%S') – $(cut -d' ' -f2- "$STATE/last-step")"
-    [[ -s $STATE/last-error ]] && echo "Siste feil  : $(date -d "@$(cut -d' ' -f1 "$STATE/last-error")" '+%d.%m %H:%M') – $(cut -d' ' -f2- "$STATE/last-error")"
+    echo "Last report  : $( ((last)) && date -d "@$last" '+%d.%m.%Y %H:%M:%S' || echo never)"
+    [[ -s $STATE/last-step ]] && echo "Last step    : $(date -d "@$(cut -d' ' -f1 "$STATE/last-step")" '+%d.%m %H:%M:%S') – $(cut -d' ' -f2- "$STATE/last-step")"
+    [[ -s $STATE/last-error ]] && echo "Last error   : $(date -d "@$(cut -d' ' -f1 "$STATE/last-error")" '+%d.%m %H:%M') – $(cut -d' ' -f2- "$STATE/last-error")"
     local f; f=$(mktemp); heartbeat "$last" > "$f"
     http_post "$URL/agent.php?a=poll" "$f" "Authorization: Bearer $TOKEN"; rm -f "$f"
-    echo "Kontakt nå : HTTP $HTTP_CODE $( [[ $HTTP_CODE == 200 ]] && echo OK || echo "– ${HTTP_BODY:0:200}")"
+    echo "Contact now  : HTTP $HTTP_CODE $( [[ $HTTP_CODE == 200 ]] && echo OK || echo "– ${HTTP_BODY:0:200}")"
 }
 
 case $MODE in

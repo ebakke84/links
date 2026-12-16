@@ -15,10 +15,10 @@ require_once __DIR__ . '/vuln.php';
 const SEC_SLA_DEFAULT  = ['critical' => 7, 'high' => 30, 'medium' => 90, 'low' => 180];
 const SEC_BASE_RISK    = ['critical' => 9.0, 'high' => 7.0, 'medium' => 4.5, 'low' => 2.0];
 const SEC_PENALTY      = ['critical' => 8.0, 'high' => 3.0, 'medium' => 0.8, 'low' => 0.1];
-const SEC_CRIT         = ['low' => 'Lav', 'normal' => 'Normal', 'high' => 'Høy', 'critical' => 'Kritisk'];
+const SEC_CRIT         = ['low' => 'Low', 'normal' => 'Normal', 'high' => 'High', 'critical' => 'Critical'];
 const SEC_CRIT_FACTOR  = ['low' => 0.7, 'normal' => 1.0, 'high' => 1.2, 'critical' => 1.4];
-const SEC_REASONS      = ['risk' => 'Akseptert risiko', 'mitigated' => 'Kompenserende tiltak', 'fp' => 'Falsk positiv'];
-const SEC_STATUS       = ['open' => 'Åpen', 'accepted' => 'Godkjent', 'resolved' => 'Løst'];
+const SEC_REASONS      = ['risk' => 'Accepted risk', 'mitigated' => 'Mitigating controls', 'fp' => 'False positive'];
+const SEC_STATUS       = ['open' => 'Open', 'accepted' => 'Accepted', 'resolved' => 'Resolved'];
 const SEC_KEEP_RESOLVED = 180 * 86400;
 
 // =====================================================================
@@ -186,8 +186,8 @@ function sec_sync(?string $srcId = null, ?string $only = null, bool $force = fal
         $cnt = array_count_values(array_column($evs, 'type'));
         if ($cnt) lplog('sikkerhet', !empty($cnt['new']) || !empty($cnt['reopened']) ? 'warn' : 'info',
             $src['label'] . ($only ? " ($only)" : '') . ': ' . implode(', ', array_filter([
-                !empty($cnt['new']) ? $cnt['new'] . ' nye funn' : '', !empty($cnt['reopened']) ? $cnt['reopened'] . ' gjenåpnet' : '',
-                !empty($cnt['resolved']) ? $cnt['resolved'] . ' løst' : '', !empty($cnt['expired']) ? $cnt['expired'] . ' godkjenninger utløpt' : ''])));
+                !empty($cnt['new']) ? $cnt['new'] . ' new findings' : '', !empty($cnt['reopened']) ? $cnt['reopened'] . ' reopened' : '',
+                !empty($cnt['resolved']) ? $cnt['resolved'] . ' resolved' : '', !empty($cnt['expired']) ? $cnt['expired'] . ' acceptances expired' : ''])));
         if ($only === null) $state['versions'][$id] = $ver;
     }
     $state['synced'] = time();
@@ -306,7 +306,7 @@ function sec_asset_delete(string $aid): void {
 }
 function sec_asset_save(string $aid, array $in): void {
     update_json('sec-assets.json', function ($d) use ($aid, $in) {
-        if (!isset($d['assets'][$aid])) throw new RuntimeException('Ukjent enhet.');
+        if (!isset($d['assets'][$aid])) throw new RuntimeException('Unknown device.');
         $a = &$d['assets'][$aid];
         $a['name'] = str_cut(trim(preg_replace('/[\x00-\x1f]/', '', (string)($in['name'] ?? '')) ?? ''), 80);
         $a['crit'] = isset(SEC_CRIT[$in['crit'] ?? '']) ? $in['crit'] : 'normal';
@@ -335,7 +335,7 @@ function sec_accept(array $fids, string $note, string $reason, ?int $until): voi
         if ($e['status'] === 'resolved') return $e;
         $e['status'] = 'accepted';
         $e['acc'] = ['note' => $note, 'reason' => $reason, 'until' => $until, 'at' => $now];
-        $e['hist'][] = [$now, 'accepted', SEC_REASONS[$reason] . ($note !== '' ? ": $note" : '') . ($until ? ' (til ' . date('d.m.Y', $until) . ')' : '')];
+        $e['hist'][] = [$now, 'accepted', SEC_REASONS[$reason] . ($note !== '' ? ": $note" : '') . ($until ? ' (until ' . date('d.m.Y', $until) . ')' : '')];
         return $e;
     });
     sec_events_append(array_map(fn($fid) => ['t' => $now, 'type' => 'accepted', 'fid' => $fid], $fids));
@@ -501,7 +501,7 @@ function sec_http_get(string $url, int $timeout = 60): string {
 /** CISA Known Exploited Vulnerabilities – sårbarheter som utnyttes aktivt (oppdateres daglig) */
 function sec_kev_refresh(bool $force = false): string {
     $cur = read_json('sec-kev.json', []);
-    if (!$force && ($cur['fetched'] ?? 0) > time() - 86400) return 'fersk';
+    if (!$force && ($cur['fetched'] ?? 0) > time() - 86400) return 'fresh';
     $j = json_decode(sec_http_get(getenv('LINKPORTAL_KEV_URL') ?: 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json'), true);
     if (!is_array($j['vulnerabilities'] ?? null)) throw new RuntimeException('Uventet KEV-format');
     $cves = [];
@@ -511,7 +511,7 @@ function sec_kev_refresh(bool $force = false): string {
                               'due' => (string)($v['dueDate'] ?? ''), 'ransomware' => strtolower((string)($v['knownRansomwareCampaignUse'] ?? '')) === 'known'];
     }
     write_json('sec-kev.json', ['fetched' => time(), 'version' => (string)($j['catalogVersion'] ?? ''), 'cves' => $cves]);
-    return count($cves) . ' sårbarheter';
+    return count($cves) . ' vulnerabilities';
 }
 
 /** EPSS (FIRST) – sannsynlighet for utnyttelse de neste 30 dagene, for CVE-ene vi faktisk har */
@@ -529,7 +529,7 @@ function sec_epss_refresh(): string {
     }
     $cur = array_filter($cur, fn($x) => $x[2] > time() - 30 * 86400);
     write_json('sec-epss.json', ['fetched' => time(), 'cves' => $cur]);
-    return count($need) . ' CVE-er oppdatert';
+    return count($need) . ' CVEs updated';
 }
 
 /** Utløpte godkjenninger (kjøres også uten ny synk) */
@@ -569,17 +569,17 @@ function sec_offline_events(): array {
 function sec_portal_url(): string { return rtrim((string)setting('base_url', ''), '/'); }
 function sec_notify_send(string $title, array $lines, array $raw = []): void {
     $n = sec_settings()['notify'];
-    if (($n['url'] ?? '') === '' || !preg_match('#^https://#', $n['url'])) throw new RuntimeException('Mangler webhook-adresse (https://…)');
+    if (($n['url'] ?? '') === '' || !preg_match('#^https://#', $n['url'])) throw new RuntimeException('Missing webhook address (https://…)');
     $link = sec_portal_url() !== '' ? sec_portal_url() . '/security.php' : '';
     $text = implode("\n", $lines);
     $payload = match ($n['type']) {
-        'slack' => ['text' => "*$title*\n$text" . ($link ? "\n<$link|Åpne Sikkerhet>" : '')],
+        'slack' => ['text' => "*$title*\n$text" . ($link ? "\n<$link|Open Security>" : '')],
         'json'  => ['title' => $title, 'lines' => $lines, 'link' => $link, 'events' => $raw],
         default => ['type' => 'message', 'attachments' => [['contentType' => 'application/vnd.microsoft.card.adaptive', 'content' => [
             '$schema' => 'http://adaptivecards.io/schemas/adaptive-card.json', 'type' => 'AdaptiveCard', 'version' => '1.4',
             'body' => array_merge([['type' => 'TextBlock', 'text' => $title, 'weight' => 'Bolder', 'size' => 'Medium', 'wrap' => true]],
                 array_map(fn($l) => ['type' => 'TextBlock', 'text' => $l, 'wrap' => true, 'spacing' => 'Small'], array_slice($lines, 0, 25))),
-            'actions' => $link ? [['type' => 'Action.OpenUrl', 'title' => 'Åpne Sikkerhet', 'url' => $link]] : [],
+            'actions' => $link ? [['type' => 'Action.OpenUrl', 'title' => 'Open Security', 'url' => $link]] : [],
         ]]]],
     };
     $ch = curl_init($n['url']);
@@ -593,11 +593,11 @@ function sec_notify_send(string $title, array $lines, array $raw = []): void {
 /** Send varsel for nye hendelser siden sist, og daglig oppsummering */
 function sec_notify_run(): string {
     $n = sec_settings()['notify'];
-    if (($n['url'] ?? '') === '') return 'ikke satt opp';
+    if (($n['url'] ?? '') === '') return 'not set up';
     $st = read_json('sec-state.json', []);
     if (empty($st['notified'])) {   // første gang: ikke send alt som ble funnet ved oppstart
         $st['notified'] = time(); write_json('sec-state.json', $st);
-        return 'startet – varsler fra nå av';
+        return 'started – notifying from now on';
     }
     $since = max((int)$st['notified'], time() - 86400);
     $minRank = sev_rank((string)$n['min_sev']);
@@ -616,14 +616,14 @@ function sec_notify_run(): string {
         $raw[] = $e;
         $lines[] = match ($e['type']) {
             'new'      => '🆕 ' . (VULN_SEV_NO[$e['sev']] ?? '') . ($kev ? ' · KEV' : '') . ": {$e['title']}" . ($asset ? " – $asset" : ''),
-            'reopened' => '↩️ Gjenåpnet (' . (VULN_SEV_NO[$e['sev']] ?? '') . "): {$e['title']}" . ($asset ? " – $asset" : ''),
-            'expired'  => "⏰ Godkjenning utløpt: {$e['title']}" . ($asset ? " – $asset" : ''),
-            'offline'  => "📴 Agenten {$e['title']} har ikke rapportert siden " . date('d.m H:i', (int)$e['since']),
+            'reopened' => '↩️ Reopened (' . (VULN_SEV_NO[$e['sev']] ?? '') . "): {$e['title']}" . ($asset ? " – $asset" : ''),
+            'expired'  => "⏰ Acceptance expired: {$e['title']}" . ($asset ? " – $asset" : ''),
+            'offline'  => "📴 Agent {$e['title']} has not reported since " . date('d.m H:i', (int)$e['since']),
         };
     }
     $sent = '';
     if ($lines) {
-        sec_notify_send(count($lines) === 1 ? 'Link Portal: ny sikkerhetshendelse' : 'Link Portal: ' . count($lines) . ' nye sikkerhetshendelser', array_slice($lines, 0, 40), $raw);
+        sec_notify_send(count($lines) === 1 ? 'Link Portal: new security event' : 'Link Portal: ' . count($lines) . ' new security events', array_slice($lines, 0, 40), $raw);
         $sent = count($lines) . ' hendelser sendt';
     }
     // Daglig oppsummering
@@ -632,10 +632,10 @@ function sec_notify_run(): string {
         $s = sec_summary();
         if ($s) {
             $c = $s['counts'];
-            sec_notify_send('Link Portal: daglig sikkerhetsstatus', [
-                "Score {$s['score']['score']}/100 ({$s['score']['grade']}) · {$s['assets']} enheter",
-                "Åpne funn: {$c['critical']} kritiske, {$c['high']} høye, {$c['medium']} middels, {$c['low']} lave",
-                "Aktivt utnyttet (KEV): {$s['kev']} · Over frist: {$s['overdue']} · Nye siste døgn: {$s['new24']}",
+            sec_notify_send('Link Portal: daily security status', [
+                "Score {$s['score']['score']}/100 ({$s['score']['grade']}) · {$s['assets']} devices",
+                "Open findings: {$c['critical']} critical, {$c['high']} high, {$c['medium']} medium, {$c['low']} low",
+                "Actively exploited (KEV): {$s['kev']} · Overdue: {$s['overdue']} · New last 24 h: {$s['new24']}",
             ]);
             $sent .= ($sent ? ', ' : '') . 'daglig oppsummering';
         }
@@ -643,14 +643,15 @@ function sec_notify_run(): string {
     }
     $st = array_merge(read_json('sec-state.json', []), ['notified' => time()], isset($st['digest']) ? ['digest' => $st['digest']] : []);
     write_json('sec-state.json', $st);
-    return $sent ?: 'ingenting å sende';
+    return $sent ?: 'nothing to send';
 }
 
 // =====================================================================
 //  Visning (felles for Sikkerhet-sidene)
 // =====================================================================
-const SEC_EVENT_NO = ['new' => 'Nytt', 'resolved' => 'Løst', 'reopened' => 'Gjenåpnet', 'expired' => 'Godkjenning utløpt', 'offline' => 'Agent borte',
-                      'accepted' => 'Godkjent', 'unaccepted' => 'Godkjenning fjernet', 'note' => 'Notat', 'owner' => 'Ansvarlig'];
+const SEC_EVENT_EN = ['new' => 'New', 'resolved' => 'Resolved', 'reopened' => 'Reopened', 'expired' => 'Acceptance expired', 'offline' => 'Agent missing',
+                      'accepted' => 'Accepted', 'unaccepted' => 'Acceptance removed', 'note' => 'Note', 'owner' => 'Owner'];
+const SEC_EVENT_NO = SEC_EVENT_EN;   // gammelt navn
 
 /** Små merker som viser hvor en enhet er sett fra: agent (på/av nett) og skann */
 function sec_asset_badges(array $a): string {
@@ -658,9 +659,9 @@ function sec_asset_badges(array $a): string {
     if (!empty($a['agent_id'])) {
         $ag = function_exists('agents_conf') ? (agents_conf()['agents'][$a['agent_id']] ?? null) : null;
         $on = $ag ? agent_online($ag + ['id' => (string)$a['agent_id']]) : ($a['seen']['agent'] ?? 0) > time() - AGENT_ONLINE_SEC_FALLBACK;
-        $o .= '<span class="src-b b-agent' . ($on ? '' : ' off') . '" title="' . ($on ? 'Agent – rapporterer' : 'Agent – har ikke rapportert på en stund') . '">agent</span>';
+        $o .= '<span class="src-b b-agent' . ($on ? '' : ' off') . '" title="' . ($on ? 'Agent – reporting' : 'Agent – has not reported for a while') . '">agent</span>';
     }
-    if (!empty($a['links']['net'])) $o .= '<span class="src-b b-net" title="Sett i nettverksskann">skann</span>';
+    if (!empty($a['links']['net'])) $o .= '<span class="src-b b-net" title="Seen in the network scan">scan</span>';
     foreach (array_keys((array)($a['links'] ?? [])) as $s) if (!in_array($s, ['agent', 'net'], true))
         $o .= '<span class="src-b" title="' . h(sec_sources(true)[$s]['label'] ?? $s) . '">' . h($s) . '</span>';
     return $o;
@@ -671,7 +672,7 @@ const AGENT_ONLINE_SEC_FALLBACK = 3 * 3600;   // = AGENT_ONLINE_SEC (agents.php 
 function sec_trend_svg(array $trend, int $days): string {
     $from = date('Y-m-d', time() - $days * 86400);
     $pts = array_filter($trend, fn($k) => $k >= $from, ARRAY_FILTER_USE_KEY);
-    if (count($pts) < 2) return '<p class="muted small">Trenden bygges opp – ett punkt per dag. Kom tilbake i morgen.</p>';
+    if (count($pts) < 2) return '<p class="muted small">The trend builds up – one point per day. Come back tomorrow.</p>';
     $W = 600; $H = 160; $pl = 34; $pb = 20; $pt = 8;
     $max = 1;
     foreach ($pts as $p) $max = max($max, ...array_map(fn($s) => (int)($p[$s] ?? 0), VULN_SEVERITIES));
@@ -680,7 +681,7 @@ function sec_trend_svg(array $trend, int $days): string {
     $keys = array_keys($pts); $n = count($keys);
     $x = fn($i) => round($pl + ($W - $pl - 4) * $i / max(1, $n - 1), 1);
     $y = fn($v) => round($pt + ($H - $pt - $pb) * (1 - $v / $max), 1);
-    $o = '<svg class="trend" viewBox="0 0 ' . $W . ' ' . $H . '" role="img" aria-label="Åpne funn over tid">';
+    $o = '<svg class="trend" viewBox="0 0 ' . $W . ' ' . $H . '" role="img" aria-label="Open findings over time">';
     for ($v = 0; $v <= $max; $v += $step) $o .= '<line class="tg" x1="' . $pl . '" x2="' . $W . '" y1="' . $y($v) . '" y2="' . $y($v) . '"/><text class="tl" x="' . ($pl - 5) . '" y="' . ($y($v) + 3) . '" text-anchor="end">' . $v . '</text>';
     foreach ([0, intdiv($n - 1, 2), $n - 1] as $i) $o .= '<text class="tl" x="' . $x($i) . '" y="' . ($H - 5) . '" text-anchor="' . ($i === 0 ? 'start' : ($i === $n - 1 ? 'end' : 'middle')) . '">' . h(date('d.m', strtotime($keys[$i]))) . '</text>';
     foreach (array_reverse(VULN_SEVERITIES) as $s) {

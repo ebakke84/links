@@ -13,17 +13,31 @@ $log = fn(string $m) => fwrite(STDOUT, $m . "\n");
 
 $step = function (string $name, callable $fn) use ($log) {
     try {
-        $r = $fn(); $txt = is_array($r) ? count($r) . ' hendelser' : (string)$r;
+        $r = $fn(); $txt = is_array($r) ? count($r) . ' events' : (string)$r;
         $log("$name: $txt");
         // Bare det som faktisk skjedde, havner i systemloggen
-        if (!in_array($txt, ['0 hendelser', 'ok', 'fersk', 'ikke satt opp', 'ingenting å sende', '0 CVE-er oppdatert'], true) && $name !== 'Synk') lplog('sikkerhet', 'info', "$name: $txt");
-    } catch (Throwable $e) { $log("$name: FEIL – " . $e->getMessage()); lplog('sikkerhet', 'err', "$name feilet: " . $e->getMessage()); }
+        if (!in_array($txt, ['0 events', 'ok', 'fresh', 'not set up', 'nothing to send', '0 CVEs updated'], true) && $name !== 'Sync') lplog('sikkerhet', 'info', "$name: $txt");
+    } catch (Throwable $e) { $log("$name: ERROR – " . $e->getMessage()); lplog('sikkerhet', 'err', "$name failed: " . $e->getMessage()); }
 };
+// Én gang etter oppgradering til engelsk (1.15): regn ut agentfunnene på nytt fra lagrede rapporter,
+// så titler og tiltak i funndatabasen blir engelske uten å vente på neste agentrapport
+const SEC_TEXT_VER = 2;
+if ((int)setting('sec_text_ver', 0) < SEC_TEXT_VER) {
+    require_once __DIR__ . '/../agents.php';
+    $step('Re-process agent reports', function () {
+        $n = 0;
+        foreach (array_keys(agents_conf()['agents']) as $id) { @set_time_limit(120); agent_process((string)$id); $n++; }
+        return "$n agents";
+    });
+    $force = true;
+    save_settings(['sec_text_ver' => SEC_TEXT_VER]);
+}
+
 $feeds = sec_settings()['feeds'];
 if ($feeds['kev'])  $step('KEV', fn() => sec_kev_refresh($force));
-$step('Synk', fn() => sec_sync(null, null, $force));
+$step('Sync', fn() => sec_sync(null, null, $force));
 if ($feeds['epss']) $step('EPSS', fn() => sec_epss_refresh());
-$step('Utløpte godkjenninger', fn() => sec_expire());
-$step('Agenter borte', fn() => sec_offline_events());
+$step('Expired acceptances', fn() => sec_expire());
+$step('Agents missing', fn() => sec_offline_events());
 $step('Trend', function () { sec_trend_update(); return 'ok'; });
-$step('Varsler', fn() => sec_notify_run());
+$step('Notifications', fn() => sec_notify_run());

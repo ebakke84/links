@@ -2,13 +2,20 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.15.0 – 2026-12-16
+
+- **Security is now in English – the whole portal is English only.** All tabs (Overview, Findings, Devices, Network scan, Agents, Report, Settings), help texts, filters, the report, CSV export, notifications to Teams/Slack and the messages from the scanner and the hourly job.
+  - Finding titles and fixes are generated in English. After the upgrade, the agent findings are recomputed once from the stored reports, so they switch to English right away; network scan findings follow at the next sync.
+  - History that is already stored (events, old resolved findings, notes) keeps the text it was written with.
+- **Agent v8** (Linux and Windows): all output, `--status`, errors and the hardening details are in English. Agents update themselves within a couple of minutes.
+- `--status` now shows `Next`, `Last run`, `Last report`, `Last step`, `Last error` and `Contact now` – see Troubleshooting in the README.
+
 ## 1.14.0 – 2026-12-15
 
 - **Admin is now in English – and only English.** All tabs: Texts, Settings, Data, DNS, FortiGate, Monitoring, System log and What's new, including the login page, help texts, confirmations and all messages after saving.
   - Error messages from DNS, FortiGate/Starlink and monitoring setup are in English too.
   - The system log shows sources, levels and admin actions in English. Lines already logged keep the text they were written with.
 - Shared table tools (sorting, the filter field and the Copy buttons) are now in English everywhere, also on the Security page.
-- **Security is still in Norwegian** for now.
 - This page (What's new) is now in English.
 
 ## 1.13.0 – 2026-12-15
@@ -76,7 +83,7 @@ Changes in broad strokes, newest first. Updated for every version.
 ## 1.9.0 – 2026-12-15
 
 - **Monitor is now real monitoring from the server**: the checks run every minute from `linkportal-mon.timer`, even when nobody has the page open. They are kept for 14 days.
-- **Pick services from the network scan** (Admin → Monitoring): the portal suggests ping for the host, HTTP/HTTPS for web ports and TCP for the rest. Tick and press “Monitor selected”. “Overvåk →” in the network scan and on devices goes straight there.
+- **Pick services from the network scan** (Admin → Monitoring): the portal suggests ping for the host, HTTP/HTTPS for web ports and TCP for the rest. Tick and press “Monitor selected”. “Monitor →” in the network scan and on devices goes straight there.
 - Types: ping, TCP port, HTTP and HTTPS. For HTTPS, certificate expiry is checked too (warning 14 days before). Interval 30 s–5 min, and custom checks can be added by hand.
 - The Monitor tab groups by device, with status, response time, sparkline, uptime 24 h and 7 d, and how long the status has lasted. Click a row for a chart of response time and availability (1 h–7 d) and events.
 - Links are monitored automatically as before, and can be turned off one by one.

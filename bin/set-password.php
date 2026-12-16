@@ -16,10 +16,10 @@ function ask(string $prompt): string {
     return $v;
 }
 
-$pw = ask('Nytt admin-passord (minst 12 tegn): ');
-if (strlen($pw) < 12) { fwrite(STDERR, "For kort passord.\n"); exit(1); }
-if (ask('Gjenta passord: ') !== $pw) { fwrite(STDERR, "Passordene er ikke like.\n"); exit(1); }
+$pw = ask('New admin password (at least 12 characters): ');
+if (strlen($pw) < 12) { fwrite(STDERR, "Password too short.\n"); exit(1); }
+if (ask('Repeat password: ') !== $pw) { fwrite(STDERR, "The passwords do not match.\n"); exit(1); }
 
 save_settings(['admin_hash' => password_hash($pw, PASSWORD_DEFAULT)]);
 write_json('login_attempts.json', []);
-fwrite(STDOUT, 'Admin-passord satt. Data: ' . data_dir() . "\n");
+fwrite(STDOUT, 'Admin password set. Data: ' . data_dir() . "\n");

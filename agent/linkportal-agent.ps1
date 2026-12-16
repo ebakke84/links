@@ -1,20 +1,20 @@
 <#
-  Link Portal-agent for Windows (Windows 10/11, Windows Server 2016 og nyere, PowerShell 5.1+)
+  Link Portal agent for Windows (Windows 10/11, Windows Server 2016 and newer, PowerShell 5.1+)
 
-  Samler inn: OS og bygg, installert programvare, manglende Windows-oppdateringer (med CVE-er),
-  herding (brannmur, SMBv1, RDP/NLA, BitLocker, Defender, UAC, gjestekonto), lokale
-  administratorer og porter som lytter – og sender det til portalen hver time.
-  Spør portalen hvert 2. minutt om «Sjekk nå» er trykket, og oppdaterer seg selv når portalen
-  har en nyere versjon.
-  Ingen passord eller filinnhold sendes.
+  Collects: OS and build, installed software, missing Windows updates (with CVEs),
+  hardening (firewall, SMBv1, RDP/NLA, BitLocker, Defender, UAC, guest account), local
+  administrators and listening ports - and sends them to the portal every hour.
+  Asks the portal every 2 minutes whether "Check now" was pressed, and updates itself when the portal
+  has a newer version.
+  No passwords or file contents are sent.
 
-  Installer (PowerShell som administrator):
+  Install (PowerShell as administrator):
     iwr https://PORTAL/agent/linkportal-agent.ps1 -UseBasicParsing -OutFile $env:TEMP\lpa.ps1
-    powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url https://PORTAL -Key NØKKEL
-  Selvsignert portal: bruk kommandoene i «Legg til agent» – de sjekker CA-ens fingeravtrykk (-CaSha256).
-  Ren http:// krever -AllowHttp.
+    powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url https://PORTAL -Key KEY
+  Self-signed portal: use the commands in "Add agent" - they check the CA fingerprint (-CaSha256).
+  Plain http:// requires -AllowHttp.
 
-  Andre valg:  -Run (send nå)   -Poll (det oppgaven kjører)   -Print (vis rapporten)   -Uninstall
+  Other options:  -Run (send now)   -Poll (what the task runs)   -Print (show the report)   -Uninstall
 #>
 [CmdletBinding()]
 param(
@@ -32,7 +32,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = 7
+$AgentVersion = 8
 $Dir      = Join-Path $env:ProgramData 'LinkPortalAgent'
 $ConfFile = Join-Path $Dir 'agent.conf'
 $Script   = Join-Path $Dir 'linkportal-agent.ps1'
@@ -63,7 +63,7 @@ function Row { param([Parameter(ValueFromRemainingArguments = $true)] $Fields)
 }
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if (-not $isAdmin) { throw 'Må kjøres som administrator (eller SYSTEM).' }
+if (-not $isAdmin) { throw 'Must run as administrator (or SYSTEM).' }
 
 # TLS 1.2 i Windows PowerShell 5.1
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
@@ -85,7 +85,7 @@ function Test-PortalCA([string]$fp) {
 }
 # Henter portalens CA, sjekker fingeravtrykket og legger den i maskinens rotlager (CA-en er navnebegrenset til portalen)
 function Install-PortalCA([string]$base, [string]$fp) {
-    if ($fp -notmatch '^[A-Fa-f0-9]{64}$') { throw '-CaSha256 må være 64 heks-tegn (fra «Legg til agent»)' }
+    if ($fp -notmatch '^[A-Fa-f0-9]{64}$') { throw '-CaSha256 must be 64 hex characters (from "Add agent")' }
     if (Test-PortalCA $fp) { return }
     $tmp = Join-Path $env:TEMP 'lp-ca.crt'
     $old = [Net.ServicePointManager]::ServerCertificateValidationCallback
@@ -94,9 +94,9 @@ function Install-PortalCA([string]$base, [string]$fp) {
         Invoke-WebRequest -Uri "$base/agent/linkportal-ca.crt" -UseBasicParsing -OutFile $tmp -TimeoutSec 30
     } finally { [Net.ServicePointManager]::ServerCertificateValidationCallback = $old }
     $c = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $tmp
-    if ((Get-CertSha256 $c) -ne $fp.ToUpper()) { throw 'portalens CA stemmer ikke med fingeravtrykket – avbryter' }
+    if ((Get-CertSha256 $c) -ne $fp.ToUpper()) { throw 'the portal CA does not match the fingerprint - aborting' }
     Import-Certificate -FilePath $tmp -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
-    Write-Log 'portalens CA er lagt i Klarerte rotsertifiseringsinstanser'
+    Write-Log 'the portal CA was added to Trusted Root Certification Authorities'
 }
 function Get-Transport($c) {
     if ($c['URL'] -notlike 'https://*') { return 'http' }
@@ -133,13 +133,13 @@ function Invoke-Post([string]$uri, [string]$body, [hashtable]$headers) {
 }
 
 function Read-Conf {
-    if (-not (Test-Path $ConfFile)) { throw "Mangler $ConfFile – kjør med -Install." }
+    if (-not (Test-Path $ConfFile)) { throw "Missing $ConfFile - run with -Install." }
     $c = @{}
     foreach ($l in Get-Content -Path $ConfFile -Encoding UTF8) {
         $i = $l.IndexOf('=')
         if ($i -gt 0) { $c[$l.Substring(0, $i)] = $l.Substring($i + 1) }
     }
-    if (-not $c['URL'] -or -not $c['TOKEN']) { throw "$ConfFile er ufullstendig – kjør -Install på nytt." }
+    if (-not $c['URL'] -or -not $c['TOKEN']) { throw "$ConfFile is incomplete - run -Install again." }
     return $c
 }
 
@@ -162,10 +162,10 @@ function Get-Meta {
 
     $reboot = @()
     if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') { $reboot += 'Windows Update' }
-    if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') { $reboot += 'komponentoppdatering' }
+    if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') { $reboot += 'component update' }
     try {
         $pfr = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction Stop).PendingFileRenameOperations
-        if ($pfr) { $reboot += 'filer som venter' }
+        if ($pfr) { $reboot += 'pending files' }
     } catch { }
 
     $last = $null
@@ -184,11 +184,11 @@ function Get-Meta {
     $lines += 'arch=' + (Clean $os.OSArchitecture)
     $lines += 'uptime=' + [int]((Get-Date) - $os.LastBootUpTime).TotalSeconds
     $lines += 'virt=' + (Clean ('{0} {1}' -f $cs.Manufacturer, $cs.Model))
-    $lines += 'cpu=' + (Clean ('{0} ({1} kjerner)' -f $cpu.Name, $cs.NumberOfLogicalProcessors))
+    $lines += 'cpu=' + (Clean ('{0} ({1} cores)' -f $cpu.Name, $cs.NumberOfLogicalProcessors))
     $lines += 'mem_mb=' + [int]($cs.TotalPhysicalMemory / 1MB)
-    if ($sys) { $lines += 'disk_root=' + ('{0}% brukt av {1} GB' -f [int](100 - 100 * $sys.FreeSpace / [math]::Max(1, $sys.Size)), [int]($sys.Size / 1GB)) }
+    if ($sys) { $lines += 'disk_root=' + ('{0}% used of {1} GB' -f [int](100 - 100 * $sys.FreeSpace / [math]::Max(1, $sys.Size)), [int]($sys.Size / 1GB)) }
     $lines += 'ips=' + (Clean ($ips -join ','))
-    $lines += 'domain=' + (Clean $(if ($cs.PartOfDomain) { $cs.Domain } else { 'arbeidsgruppe ' + $cs.Workgroup }))
+    $lines += 'domain=' + (Clean $(if ($cs.PartOfDomain) { $cs.Domain } else { 'workgroup ' + $cs.Workgroup }))
     $lines += 'agent_version=' + $AgentVersion
     if ($script:Conf) { $lines += 'transport=' + (Get-Transport $script:Conf) }
     $lines += 'reboot_required=' + $(if ($reboot.Count) { 1 } else { 0 })
@@ -230,7 +230,7 @@ function Get-Updates {
             $lines += Row $kb '' '' $sec $u.MsrcSeverity $u.Title ($cves -join ',')
         }
     } catch {
-        Write-Log "Windows Update-søk feilet: $($_.Exception.Message)"
+        Write-Log "Windows Update search failed: $($_.Exception.Message)"
     }
     return $lines
 }
@@ -272,15 +272,15 @@ function Get-Users {
         foreach ($u in Get-LocalUser -ErrorAction Stop) {
             $full = "$env:COMPUTERNAME\$($u.Name)"
             $isAdm = $members.Keys | Where-Object { $_ -ieq $full -or $_ -like "*\$env:COMPUTERNAME\$($u.Name)" }
-            $logon = if ($u.LastLogon) { 'sist innlogget ' + (Get-Date $u.LastLogon -Format 'dd.MM.yyyy') } else { 'aldri innlogget' }
-            $lines += Row $u.Name $(if ($isAdm) { 1 } else { 0 }) $(if ($u.Enabled) { 1 } else { 0 }) "lokal · $logon"
+            $logon = if ($u.LastLogon) { 'last logon ' + (Get-Date $u.LastLogon -Format 'dd.MM.yyyy') } else { 'never logged on' }
+            $lines += Row $u.Name $(if ($isAdm) { 1 } else { 0 }) $(if ($u.Enabled) { 1 } else { 0 }) "local · $logon"
         }
     } catch { }
     # Domenebrukere og -grupper i Administratorer
     foreach ($m in $members.Keys) {
         $parts = $m.Split('\')
         if ($parts.Count -ge 2 -and $parts[-2] -ieq $env:COMPUTERNAME) { continue }   # lokal konto, vist over
-        $lines += Row ($parts[-2..-1] -join '\') 1 1 'domene (medlem av Administratorer)'
+        $lines += Row ($parts[-2..-1] -join '\') 1 1 'domain (member of Administrators)'
     }
     return $lines
 }
@@ -293,7 +293,7 @@ function Get-Checks {
     # Brannmur
     try {
         $off = @(Get-NetFirewallProfile -ErrorAction Stop | Where-Object { -not $_.Enabled } | ForEach-Object { $_.Name })
-        if ($off.Count) { & $chk 'firewall' 'fail' ('av for profil: ' + ($off -join ', ')) } else { & $chk 'firewall' 'pass' 'på for alle profiler' }
+        if ($off.Count) { & $chk 'firewall' 'fail' ('off for profile: ' + ($off -join ', ')) } else { & $chk 'firewall' 'pass' 'on for all profiles' }
     } catch { & $chk 'firewall' 'na' $_.Exception.Message }
 
     # SMBv1
@@ -304,10 +304,10 @@ function Get-Checks {
     # Fjernskrivebord og NLA
     try {
         $ts = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'
-        if ($ts.fDenyTSConnections -eq 1) { & $chk 'rdp_nla' 'pass' 'Fjernskrivebord er av' }
+        if ($ts.fDenyTSConnections -eq 1) { & $chk 'rdp_nla' 'pass' 'Remote Desktop is off' }
         else {
             $nla = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp').UserAuthentication
-            if ($nla -eq 1) { & $chk 'rdp_nla' 'pass' 'på, med NLA' } else { & $chk 'rdp_nla' 'fail' 'Fjernskrivebord er på uten NLA' }
+            if ($nla -eq 1) { & $chk 'rdp_nla' 'pass' 'on, with NLA' } else { & $chk 'rdp_nla' 'fail' 'Remote Desktop is on without NLA' }
         }
     } catch { & $chk 'rdp_nla' 'na' '' }
 
@@ -316,24 +316,24 @@ function Get-Checks {
         $bl = Get-BitLockerVolume -MountPoint $env:SystemDrive -ErrorAction Stop
         if ([string]$bl.ProtectionStatus -eq 'On') { & $chk 'bitlocker' 'pass' ('{0}' -f $bl.EncryptionMethod) }
         else { & $chk 'bitlocker' 'fail' ('{0}: {1}' -f $env:SystemDrive, $bl.VolumeStatus) }
-    } catch { & $chk 'bitlocker' 'na' 'BitLocker er ikke tilgjengelig' }
+    } catch { & $chk 'bitlocker' 'na' 'BitLocker is not available' }
 
     # Antivirus
     $mp = $null
     try { $mp = Get-MpComputerStatus -ErrorAction Stop } catch { }
     if ($mp -and $mp.AntivirusEnabled) {
-        if ($mp.RealTimeProtectionEnabled) { & $chk 'antivirus' 'pass' 'Microsoft Defender med sanntidsbeskyttelse' }
-        else { & $chk 'antivirus' 'fail' 'Defender er på, men sanntidsbeskyttelse er av' }
-        if ($mp.AntivirusSignatureAge -gt 7) { & $chk 'av_signatures' 'fail' ('definisjonene er {0} dager gamle' -f $mp.AntivirusSignatureAge) }
+        if ($mp.RealTimeProtectionEnabled) { & $chk 'antivirus' 'pass' 'Microsoft Defender with real-time protection' }
+        else { & $chk 'antivirus' 'fail' 'Defender is on, but real-time protection is off' }
+        if ($mp.AntivirusSignatureAge -gt 7) { & $chk 'av_signatures' 'fail' ('the definitions are {0} days old' -f $mp.AntivirusSignatureAge) }
         else { & $chk 'av_signatures' 'pass' ('{0} dager' -f $mp.AntivirusSignatureAge) }
     } else {
         $other = @()
         try { $other = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop) } catch { }
         $active = @($other | Where-Object { (($_.productState -shr 12) -band 0xF) -eq 1 })
         if ($active.Count) { & $chk 'antivirus' 'pass' (($active | ForEach-Object { $_.displayName }) -join ', ') }
-        elseif ($other.Count) { & $chk 'antivirus' 'fail' ((($other | ForEach-Object { $_.displayName }) -join ', ') + ' er ikke aktiv') }
-        elseif ($mp) { & $chk 'antivirus' 'fail' 'Defender er av og annet antivirus er ikke funnet' }
-        else { & $chk 'antivirus' 'info' 'ukjent antivirus (Defender er ikke installert)' }
+        elseif ($other.Count) { & $chk 'antivirus' 'fail' ((($other | ForEach-Object { $_.displayName }) -join ', ') + ' is not active') }
+        elseif ($mp) { & $chk 'antivirus' 'fail' 'Defender is off and no other antivirus was found' }
+        else { & $chk 'antivirus' 'info' 'unknown antivirus (Defender is not installed)' }
     }
 
     # UAC
@@ -371,12 +371,12 @@ function Invoke-Run {
     $report = Build-Report
     $r = Invoke-Post ($c['URL'] + '/agent.php?a=report') $report @{ Authorization = 'Bearer ' + $c['TOKEN'] }
     switch ($r.Code) {
-        200     { Write-Log ('rapport sendt ({0} linjer)' -f ($report -split "`n").Count)
+        200     { Write-Log ('report sent ({0} lines)' -f ($report -split "`n").Count)
                   Set-Content -Path $LastRun -Value ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) -Encoding ASCII
                   Remove-Item -Path $ErrFile -ErrorAction SilentlyContinue
                   Update-Self $c $r.Body }
-        401     { Write-Log 'portalen kjenner ikke denne agenten (slettet?) – kjør -Install på nytt med registreringsnøkkelen'; exit 1 }
-        default { Write-Log ('sending feilet (HTTP {0}): {1}' -f $r.Code, $r.Body); exit 1 }
+        401     { Write-Log 'the portal does not know this agent (deleted?) - run -Install again with the enrolment key'; exit 1 }
+        default { Write-Log ('sending failed (HTTP {0}): {1}' -f $r.Code, $r.Body); exit 1 }
     }
 }
 
@@ -395,10 +395,10 @@ function Invoke-Poll {
     if (Test-Path $ErrFile) { $st += 'error=' + ((Get-Content -Path $ErrFile -Raw) -replace '[\r\n]', ' ').Trim() }
     $r = Invoke-Post ($c['URL'] + '/agent.php?a=poll') (($st -join "`n") + "`n") @{ Authorization = 'Bearer ' + $c['TOKEN'] }
     if ($r.Code -ne 200) {
-        Set-Content -Path $ErrFile -Encoding UTF8 -Value ('{0} kontakt med portalen feilet (HTTP {1}): {2}' -f [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(), $r.Code, "$($r.Body)".Substring(0, [Math]::Min(200, "$($r.Body)".Length)))
+        Set-Content -Path $ErrFile -Encoding UTF8 -Value ('{0} contact with the portal failed (HTTP {1}): {2}' -f [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(), $r.Code, "$($r.Body)".Substring(0, [Math]::Min(200, "$($r.Body)".Length)))
         return
     }
-    if ($r.Body -match '(?m)^run=1\s*$') { Write-Log 'portalen ba om ny sjekk'; Invoke-Run; return }
+    if ($r.Body -match '(?m)^run=1\s*$') { Write-Log 'the portal asked for a new check'; Invoke-Run; return }
     Update-Self $c $r.Body
 }
 
@@ -415,13 +415,13 @@ function Update-Self($c, [string]$body) {
         $text = Get-Content -Path $tmp -Raw -Encoding UTF8
         $errs = $null
         [void][Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$errs)
-        if ($errs.Count -gt 0 -or $text -notmatch "(?m)^\`$AgentVersion = $latest\s*$") { throw 'nedlastet fil er ugyldig' }
+        if ($errs.Count -gt 0 -or $text -notmatch "(?m)^\`$AgentVersion = $latest\s*$") { throw 'the downloaded file is invalid' }
         Move-Item -Path $tmp -Destination $Script -Force
-        Write-Log "oppdatert fra v$AgentVersion til v$latest"
+        Write-Log "updated from v$AgentVersion to v$latest"
         & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Script -Setup | Out-Null
     } catch {
         Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
-        Write-Log "fant ny versjon (v$latest), men oppdateringen feilet: $($_.Exception.Message)"
+        Write-Log "found a new version (v$latest), but the update failed: $($_.Exception.Message)"
     }
 }
 
@@ -433,15 +433,15 @@ function Register-AgentTask {
     $boot.Delay = 'PT5M'
     $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
     $settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($every, $boot) -Principal $principal -Settings $settings -Description 'Sender sikkerhetsstatus til Link Portal (full rapport hver time, «Sjekk nå» innen 2 min)' -Force | Out-Null
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($every, $boot) -Principal $principal -Settings $settings -Description 'Sends security status to Link Portal (full report every hour, "Check now" within 2 min)' -Force | Out-Null
 }
 
 function Invoke-Install {
-    if ($Url -notmatch '^https?://') { throw '-Url https://portal mangler' }
-    if (-not $Key) { throw '-Key mangler (finnes i Sikkerhet → Agenter)' }
+    if ($Url -notmatch '^https?://') { throw '-Url https://portal is missing' }
+    if (-not $Key) { throw '-Key is missing (see Security -> Agents)' }
     $base = $Url.TrimEnd('/')
     if ($base -like 'http://*' -and -not $AllowHttp) {
-        throw "$base er ukryptert HTTP – token og rapporter ville gått i klartekst. Bruk https:// (portalen kan få eget sertifikat med install.sh --tls selfsigned), eller legg til -AllowHttp."
+        throw "$base is unencrypted HTTP - the token and reports would travel in clear text. Use https:// (the portal can get its own certificate with install.sh --tls selfsigned), or add -AllowHttp."
     }
     if ($CaSha256) { Install-PortalCA $base $CaSha256 }
     $script:InsecureMode = [bool]$Insecure
@@ -451,27 +451,27 @@ function Invoke-Install {
     New-Item -ItemType Directory -Path $Dir -Force | Out-Null
     & icacls.exe $Dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
 
-    Write-Log "registrerer hos $base …"
+    Write-Log "enrolling with $base ..."
     $meta = "LPAGENT $AgentVersion`n" + ((Get-Meta) -join "`n") + "`n"
     $r = Invoke-Post "$base/agent.php?a=enroll" $meta @{ 'X-Enroll-Key' = $Key }
-    if ($r.Code -ne 200) { throw "registrering feilet (HTTP $($r.Code)): $($r.Body)" }
+    if ($r.Code -ne 200) { throw "enrolment failed (HTTP $($r.Code)): $($r.Body)" }
     $token = ''
     foreach ($l in ($r.Body -split "`n")) { if ($l -like 'token=*') { $token = $l.Substring(6).Trim() } }
-    if ($token -notmatch '^[a-f0-9]{64}$') { throw 'fikk ikke token fra portalen' }
+    if ($token -notmatch '^[a-f0-9]{64}$') { throw 'got no token from the portal' }
 
     if ($PSCommandPath -and ((Resolve-Path $PSCommandPath).Path -ne $Script)) { Copy-Item -Path $PSCommandPath -Destination $Script -Force }
     Set-Content -Path $ConfFile -Encoding UTF8 -Value @("URL=$base", "TOKEN=$token", ('INSECURE=' + $(if ($Insecure) { 1 } else { 0 })), ('CA_SHA256=' + $CaSha256.ToUpper()))
 
     Register-AgentTask
-    Write-Log "installert i $Dir med planlagt oppgave «$TaskName» (hvert 2. minutt, full rapport hver time)"
+    Write-Log "installed in $Dir with scheduled task '$TaskName' (every 2 minutes, full report every hour)"
     Start-ScheduledTask -TaskName $TaskName
-    Write-Log 'første rapport sendes nå (Windows Update-søket kan ta noen minutter) – se agent.log'
+    Write-Log 'the first report is being sent now (the Windows Update search may take a few minutes) - see agent.log'
 }
 
 function Invoke-Uninstall {
     try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop } catch { }
     if (Test-Path $Dir) { Remove-Item -Path $Dir -Recurse -Force }
-    Write-Host 'linkportal-agent: fjernet (slett den også i Sikkerhet → Agenter)'
+    Write-Host 'linkportal-agent: removed (delete it in Security -> Agents too)'
 }
 
 try {
@@ -479,10 +479,10 @@ try {
     elseif ($Uninstall) { Invoke-Uninstall }
     elseif ($Print)     { Build-Report }
     elseif ($Poll)      { Invoke-Poll }
-    elseif ($Setup)     { Register-AgentTask; Write-Log 'planlagt oppgave oppdatert' }
+    elseif ($Setup)     { Register-AgentTask; Write-Log 'scheduled task updated' }
     else                { Invoke-Run }
 } catch {
-    Write-Log ('feil: ' + $_.Exception.Message)
+    Write-Log ('error: ' + $_.Exception.Message)
     if (Test-Path $Dir) { try { Set-Content -Path $ErrFile -Encoding UTF8 -Value ('{0} {1}' -f [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(), $_.Exception.Message) } catch { } }
     exit 1
 }

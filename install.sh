@@ -119,7 +119,7 @@ Tilgang (portalen har portskanner og ping fra serveren – den skal ikke stå å
   --basic-auth-user NAVN   Brukernavn for basic auth (standard: admin)
   --admin-allow LISTE      Begrens admin.php og security.php i tillegg til IP-nett
   --agent-allow LISTE      Slipp agentnett gjennom nginx til agent.php (trengs bare med --site-allow).
-                           Hvilke nett som godtas, styres ellers i Admin → Agenter → Tillatte nett.
+                           Hvilke nett som godtas, styres ellers i Security → Agents → Allowed networks.
                            Tom = samme regel som resten av nettstedet
   --site-open              Tillat siden uten basic auth og IP-begrensning (frarådes)
   --insecure-http          Tillat HTTP uten SSL og uten proxy (kun for test)
@@ -1260,7 +1260,7 @@ summary() {
         info "            Kjør skriptet av og til for å oppdatere Cloudflare sine IP-nett."
     fi
     if [[ $SCANNER == yes ]]; then
-        info "Skanner   : velg nett og tidsplan i Admin → Sårbarheter (malene oppdateres før hver skanning)"
+        info "Skanner   : velg nett og tidsplan i Security → Network scan (malene oppdateres før hver skanning)"
         info "            ny Nuclei-versjon: kjør install.sh på nytt"
     fi
     if [[ $DNS == yes ]]; then
@@ -1805,7 +1805,8 @@ WantedBy=timers.target
 UNIT
     systemctl daemon-reload
     systemctl enable --quiet --now linkportal-sec.timer
-    ok "linkportal-sec.timer: hver time (henter CISA KEV fra cisa.gov og EPSS fra api.first.org – kan slås av i Sikkerhet › Innstillinger)"
+    systemctl start --no-block linkportal-sec.service 2>/dev/null || true   # første kjøring med en gang (synk etter oppgradering)
+    ok "linkportal-sec.timer: hver time (henter CISA KEV fra cisa.gov og EPSS fra api.first.org – kan slås av i Security › Settings)"
 }
 
 remove_sec_maint() {
@@ -1866,7 +1867,7 @@ WantedBy=timers.target
 UNIT
     systemctl daemon-reload
     systemctl enable --quiet --now linkportal-mon.timer
-    ok "linkportal-mon.timer: sjekker hvert minutt (lenker med IP + det du velger i Admin → Overvåking)"
+    ok "linkportal-mon.timer: sjekker hvert minutt (lenker med IP + det du velger i Admin → Monitoring)"
 }
 
 remove_monitor() {
@@ -2071,7 +2072,7 @@ UNIT
     # Står status som «kjører» uten at tjenesten går (f.eks. stoppet før ExecStopPost fantes), ryddes den
     systemctl is-active --quiet linkportal-scan.service \
         || runuser -u "$SCAN_USER" -- env LINKPORTAL_DATA="$DATA_DIR" /usr/bin/php$PHPV "$APP_DIR/bin/scan.php" --cleanup >/dev/null 2>&1 || true
-    ok "tjenester aktivert – velg nett og tidsplan i Admin → Nettverksskann"
+    ok "tjenester aktivert – velg nett og tidsplan i Security → Network scan"
     # Last ned malene allerede nå, så feil (f.eks. ingen tilgang til github.com) synes ved installasjon
     local tpl=$SCAN_DIR/nuclei-templates
     if ! find "$tpl" -name '*.yaml' -print -quit 2>/dev/null | grep -q .; then

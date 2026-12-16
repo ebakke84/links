@@ -212,15 +212,15 @@ function toast(msg, type = 'ok', ms = 2600) {
       if (running || s.pending) {
         scan.classList.add('running');
         document.getElementById('scan-dot').className = 'dot wn pulse';
-        document.getElementById('scan-phase').textContent = s.pending ? 'Venter på at skanningen starter …' : (s.phase || 'Skanner');
+        document.getElementById('scan-phase').textContent = s.pending ? 'Waiting for the scan to start …' : (s.phase || 'Scanning');
         const el = Math.max(0, s.now - s.started);
-        const dur = (x) => (x >= 3600 ? `${Math.floor(x / 3600)} t ${Math.floor((x % 3600) / 60)} min` : `${Math.floor(x / 60)} min ${x % 60} s`);
+        const dur = (x) => (x >= 3600 ? `${Math.floor(x / 3600)} h ${Math.floor((x % 3600) / 60)} min` : `${Math.floor(x / 60)} min ${x % 60} s`);
         // Grovt anslag på gjenstående tid når vi har litt fremdrift å regne på
         const eta = s.pct >= 8 && s.pct < 100 ? Math.round((el * (100 - s.pct)) / s.pct) : null;
-        const stale = s.updated && s.now - s.updated > 120 ? ' · ingen fremdrift på ' + dur(s.now - s.updated) : '';
-        document.getElementById('scan-sub').textContent = s.pending ? 'Starter innen noen sekunder'
-          : `Startet ${s.started_txt} · ${dur(el)}` + (s.targets > 1 ? ` · mål ${s.target} av ${s.targets}` : '') + ` · ${s.pct} %`
-            + (eta != null ? ` · ca. ${dur(eta)} igjen` : '') + (s.detail ? ` · ${s.detail}` : '') + stale;
+        const stale = s.updated && s.now - s.updated > 120 ? ' · no progress for ' + dur(s.now - s.updated) : '';
+        document.getElementById('scan-sub').textContent = s.pending ? 'Starting within a few seconds'
+          : `Started ${s.started_txt} · ${dur(el)}` + (s.targets > 1 ? ` · target ${s.target} of ${s.targets}` : '') + ` · ${s.pct} %`
+            + (eta != null ? ` · approx. ${dur(eta)} left` : '') + (s.detail ? ` · ${s.detail}` : '') + stale;
         document.getElementById('scan-btn').hidden = true;
         const stop = document.getElementById('scan-stop'); if (stop) stop.hidden = s.pending;
         if (prog) prog.hidden = s.pending;
@@ -241,11 +241,11 @@ function toast(msg, type = 'ok', ms = 2600) {
     const tick = async () => {
       let s;
       try { s = await get('json=agent&id=' + encodeURIComponent(id)); } catch (e) { return; }
-      if (s.received > since && !s.processing) { clearInterval(timer); msg.textContent = 'Ny rapport mottatt – laster …'; setTimeout(() => location.reload(), 400); return; }
-      if (s.received > since) msg.textContent = 'Rapport mottatt – regner ut funn …';
+      if (s.received > since && !s.processing) { clearInterval(timer); msg.textContent = 'New report received – loading …'; setTimeout(() => location.reload(), 400); return; }
+      if (s.received > since) msg.textContent = 'Report received – computing findings …';
       else {
         const w = Math.max(0, s.now - s.check_req);
-        msg.textContent = `Venter på agenten … ${Math.floor(w / 60) ? Math.floor(w / 60) + ' min ' : ''}${w % 60} s (spør hvert 1–2 min)`;
+        msg.textContent = `Waiting for the agent … ${Math.floor(w / 60) ? Math.floor(w / 60) + ' min ' : ''}${w % 60} s (asks every 1–2 min)`;
       }
     };
     if (agent.dataset.pending === '1') { tick(); timer = setInterval(tick, 3000); }
