@@ -1,20 +1,22 @@
-/* Link Portal – NOC Obsidian Glass (ren CSS, lys/mørk modus, 100 % CSP-kompatibel) */
+/* Link Portal – Obsidian Slate (ren CSS, lys/mørk modus, 100 % CSP-kompatibel) */
 :root {
-  --fg:#0f172a; --mut:#64748b; --line:rgba(15,23,42,.10); --line-hi:rgba(37,99,235,.40);
-  --bg:#eef2f9;
+  /* Obsidian Slate – lys */
+  --fg:#0f172a; --mut:#5f6b80; --line:rgba(15,23,42,.09); --line-hi:rgba(14,165,233,.42);
+  --bg:#f3f6fb;
   --bg-mesh:
-    radial-gradient(900px 440px at 8% -10%, rgba(59,130,246,.16), transparent 60%),
-    radial-gradient(720px 380px at 92% -4%, rgba(139,92,246,.13), transparent 58%),
-    radial-gradient(640px 360px at 50% 108%, rgba(16,185,129,.08), transparent 60%);
-  --card:rgba(255,255,255,.80); --card-solid:#ffffff; --head:rgba(248,250,252,.78);
-  --hov:rgba(15,23,42,.04); --hi:rgba(255,255,255,.92);
-  --shadow:0 10px 28px -16px rgba(15,23,42,.16), 0 2px 6px -2px rgba(15,23,42,.06);
-  --blue:#2563eb; --violet:#7c3aed; --glow:rgba(37,99,235,.28);
-  --up:#059669; --upb:rgba(16,185,129,.12);
-  --dn:#e11d48; --dnb:rgba(244,63,94,.12);
-  --chg:#2563eb; --chgb:rgba(37,99,235,.11);
-  --wn:#d97706; --wnb:rgba(245,158,11,.14);
-  --gr:#475569; --grb:rgba(100,116,139,.11);
+    radial-gradient(1100px 520px at 50% -20%, rgba(99,102,241,.12), transparent 62%),
+    radial-gradient(760px 400px at 92% -8%, rgba(6,182,212,.10), transparent 60%),
+    radial-gradient(680px 380px at 4% -6%, rgba(56,189,248,.08), transparent 60%);
+  --card:rgba(255,255,255,.86); --card-solid:#ffffff; --head:rgba(248,250,252,.70);
+  --hov:rgba(15,23,42,.035); --hi:rgba(255,255,255,.95);
+  --shadow:0 12px 30px -20px rgba(15,23,42,.20), 0 1px 3px -1px rgba(15,23,42,.06);
+  --blue:#2563eb; --violet:#7c3aed; --glow:rgba(14,165,233,.22);
+  --cyan:#0891b2; --cyanb:rgba(6,182,212,.12); --indigo:#4f46e5;
+  --up:#059669; --upb:rgba(16,185,129,.11);
+  --dn:#e11d48; --dnb:rgba(244,63,94,.10);
+  --chg:#2563eb; --chgb:rgba(37,99,235,.10);
+  --wn:#d97706; --wnb:rgba(245,158,11,.12);
+  --gr:#475569; --grb:rgba(100,116,139,.10);
   --c0:#c2410c; --c0b:rgba(249,115,22,.13);
   --c1:#0369a1; --c1b:rgba(14,165,233,.13);
   --c2:#6d28d9; --c2b:rgba(139,92,246,.13);
@@ -23,25 +25,28 @@
   --c5:#be185d; --c5b:rgba(236,72,153,.13);
   --c6:#4338ca; --c6b:rgba(99,102,241,.13);
   --c7:#b45309; --c7b:rgba(245,158,11,.14);
+  --grid-line:rgba(15,23,42,.10); --tip-bg:rgba(255,255,255,.96); --pill-ink:#fff;
   color-scheme:light;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme=light]) {
-    --fg:#f1f5f9; --mut:#94a3b8; --line:rgba(148,163,184,.16); --line-hi:rgba(96,165,250,.48);
-    --bg:#07090f;
+    /* Obsidian Slate – mørk */
+    --fg:#e6ebf4; --mut:#8d99b0; --line:rgba(148,163,184,.13); --line-hi:rgba(56,189,248,.36);
+    --bg:#090d16;
     --bg-mesh:
-      radial-gradient(960px 460px at 10% -8%, rgba(56,130,246,.22), transparent 60%),
-      radial-gradient(760px 400px at 90% -4%, rgba(139,92,246,.18), transparent 58%),
-      radial-gradient(660px 360px at 50% 108%, rgba(16,185,129,.10), transparent 60%);
-    --card:rgba(17,22,36,.72); --card-solid:#111624; --head:rgba(255,255,255,.035);
-    --hov:rgba(255,255,255,.05); --hi:rgba(255,255,255,.08);
-    --shadow:0 14px 36px -18px rgba(0,0,0,.72), 0 2px 8px -2px rgba(0,0,0,.45);
-    --blue:#3b82f6; --violet:#8b5cf6; --glow:rgba(59,130,246,.38);
-    --up:#34d399; --upb:rgba(16,185,129,.15);
-    --dn:#fb7185; --dnb:rgba(244,63,94,.16);
-    --chg:#60a5fa; --chgb:rgba(59,130,246,.17);
-    --wn:#fbbf24; --wnb:rgba(245,158,11,.16);
-    --gr:#cbd5e1; --grb:rgba(148,163,184,.16);
+      radial-gradient(1100px 540px at 50% -20%, rgba(99,102,241,.20), transparent 62%),
+      radial-gradient(760px 420px at 90% -8%, rgba(34,211,238,.11), transparent 60%),
+      radial-gradient(700px 380px at 6% -6%, rgba(56,189,248,.08), transparent 60%);
+    --card:rgba(17,23,38,.82); --card-solid:#111726; --head:rgba(255,255,255,.025);
+    --hov:rgba(148,163,184,.065); --hi:rgba(255,255,255,.045);
+    --shadow:0 18px 40px -26px rgba(0,0,0,.85), 0 1px 2px rgba(0,0,0,.35);
+    --blue:#3b82f6; --violet:#8b5cf6; --glow:rgba(56,189,248,.30);
+    --cyan:#22d3ee; --cyanb:rgba(34,211,238,.13); --indigo:#818cf8;
+    --up:#34d399; --upb:rgba(16,185,129,.13);
+    --dn:#fb7185; --dnb:rgba(244,63,94,.13);
+    --chg:#60a5fa; --chgb:rgba(59,130,246,.14);
+    --wn:#fbbf24; --wnb:rgba(245,158,11,.13);
+    --gr:#cbd5e1; --grb:rgba(148,163,184,.13);
     --c0:#fb923c; --c0b:rgba(249,115,22,.16);
     --c1:#38bdf8; --c1b:rgba(56,189,248,.16);
     --c2:#a78bfa; --c2b:rgba(167,139,250,.17);
@@ -50,25 +55,28 @@
     --c5:#f472b6; --c5b:rgba(244,114,182,.16);
     --c6:#818cf8; --c6b:rgba(129,140,248,.17);
     --c7:#fbbf24; --c7b:rgba(251,191,36,.16);
+    --grid-line:rgba(148,163,184,.14); --tip-bg:rgba(13,18,31,.94); --pill-ink:#04121a;
     color-scheme:dark;
   }
 }
 :root[data-theme=dark] {
-  --fg:#f1f5f9; --mut:#94a3b8; --line:rgba(148,163,184,.16); --line-hi:rgba(96,165,250,.48);
-  --bg:#07090f;
+  /* Obsidian Slate – mørk */
+  --fg:#e6ebf4; --mut:#8d99b0; --line:rgba(148,163,184,.13); --line-hi:rgba(56,189,248,.36);
+  --bg:#090d16;
   --bg-mesh:
-    radial-gradient(960px 460px at 10% -8%, rgba(56,130,246,.22), transparent 60%),
-    radial-gradient(760px 400px at 90% -4%, rgba(139,92,246,.18), transparent 58%),
-    radial-gradient(660px 360px at 50% 108%, rgba(16,185,129,.10), transparent 60%);
-  --card:rgba(17,22,36,.72); --card-solid:#111624; --head:rgba(255,255,255,.035);
-  --hov:rgba(255,255,255,.05); --hi:rgba(255,255,255,.08);
-  --shadow:0 14px 36px -18px rgba(0,0,0,.72), 0 2px 8px -2px rgba(0,0,0,.45);
-  --blue:#3b82f6; --violet:#8b5cf6; --glow:rgba(59,130,246,.38);
-  --up:#34d399; --upb:rgba(16,185,129,.15);
-  --dn:#fb7185; --dnb:rgba(244,63,94,.16);
-  --chg:#60a5fa; --chgb:rgba(59,130,246,.17);
-  --wn:#fbbf24; --wnb:rgba(245,158,11,.16);
-  --gr:#cbd5e1; --grb:rgba(148,163,184,.16);
+    radial-gradient(1100px 540px at 50% -20%, rgba(99,102,241,.20), transparent 62%),
+    radial-gradient(760px 420px at 90% -8%, rgba(34,211,238,.11), transparent 60%),
+    radial-gradient(700px 380px at 6% -6%, rgba(56,189,248,.08), transparent 60%);
+  --card:rgba(17,23,38,.82); --card-solid:#111726; --head:rgba(255,255,255,.025);
+  --hov:rgba(148,163,184,.065); --hi:rgba(255,255,255,.045);
+  --shadow:0 18px 40px -26px rgba(0,0,0,.85), 0 1px 2px rgba(0,0,0,.35);
+  --blue:#3b82f6; --violet:#8b5cf6; --glow:rgba(56,189,248,.30);
+  --cyan:#22d3ee; --cyanb:rgba(34,211,238,.13); --indigo:#818cf8;
+  --up:#34d399; --upb:rgba(16,185,129,.13);
+  --dn:#fb7185; --dnb:rgba(244,63,94,.13);
+  --chg:#60a5fa; --chgb:rgba(59,130,246,.14);
+  --wn:#fbbf24; --wnb:rgba(245,158,11,.13);
+  --gr:#cbd5e1; --grb:rgba(148,163,184,.13);
   --c0:#fb923c; --c0b:rgba(249,115,22,.16);
   --c1:#38bdf8; --c1b:rgba(56,189,248,.16);
   --c2:#a78bfa; --c2b:rgba(167,139,250,.17);
@@ -77,6 +85,7 @@
   --c5:#f472b6; --c5b:rgba(244,114,182,.16);
   --c6:#818cf8; --c6b:rgba(129,140,248,.17);
   --c7:#fbbf24; --c7b:rgba(251,191,36,.16);
+  --grid-line:rgba(148,163,184,.14); --tip-bg:rgba(13,18,31,.94); --pill-ink:#04121a;
   color-scheme:dark;
 }
 
@@ -734,7 +743,7 @@ details summary { cursor:pointer; color:var(--mut); font-size:12.5px; margin-top
 .fw-spark { position:relative; flex:1; min-width:0; align-self:stretch; display:flex; flex-direction:column; justify-content:flex-end; }
 .fw-spark svg { display:block; width:100%; height:50px; }
 .fw-spark.empty { height:auto; display:grid; place-items:center; font-size:12px; color:var(--mut); border:1px dashed var(--line); border-radius:10px; }
-.sp-area { fill:var(--chgb); stroke:none; }
+.sp-area { stroke:none; }
 .sp-in, .sp-out { fill:none; stroke-width:1.8; vector-effect:non-scaling-stroke; stroke-linejoin:round; stroke-linecap:round; }
 .sp-in { stroke:var(--blue); }
 .sp-out { stroke:var(--violet); stroke-dasharray:4 3; }
@@ -888,7 +897,7 @@ dialog.fw-dlg[open] { display:flex; }
 .ch-y, .ch-x { fill:var(--mut); font-size:10.5px; font-family:inherit; }
 .ch-y { text-anchor:end; }
 .ch-line { fill:none; stroke-width:1.8; vector-effect:non-scaling-stroke; stroke-linejoin:round; stroke-linecap:round; }
-.ch-area { fill:var(--chgb); stroke:none; }
+.ch-area { stroke:none; }   /* fyll fra gradient i fill-attributtet */
 .ch-down { fill:var(--dnb); }
 .ch-cursor { stroke:var(--fg); stroke-opacity:.35; stroke-width:1; vector-effect:non-scaling-stroke; stroke-dasharray:3 3; }
 .c-in { color:var(--blue); stroke:var(--blue); }
@@ -1357,3 +1366,88 @@ h3.sub { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:v
 .src-track .sb-critical { background:#e11d48; } .src-track .sb-high { background:#ea580c; } .src-track .sb-medium { background:#d97706; } .src-track .sb-low { background:#2563eb; }
 .src-c { text-align:right; font-size:12px; color:var(--mut); }
 @media (max-width: 900px) { .mttr { grid-template-columns:repeat(2, minmax(0, 1fr)); } .mttr-all { grid-column:1 / -1; } }
+
+/* =====================================================================
+   Obsidian Slate (1.20) – visuelt løft. Samlet her så det er lett å justere:
+   kort, fliser, ringer, grafer, lenkerader og oppetidsstolper.
+   ===================================================================== */
+/* Kort og widgets: hårfine rammer, mer luft, svak lysning på hover */
+.card, .w, .tile, .kpi, .sev-tile {
+  border-color:var(--line);
+  transition:border-color .2s ease, box-shadow .2s ease, transform .15s ease;
+}
+.card { border-radius:16px; padding:18px 20px; }
+.card:hover, .w:hover { border-color:color-mix(in srgb, var(--line-hi) 55%, var(--line)); }
+.w-status, .w-vuln, .w-unifi, .fw-card { border-radius:16px; }
+.w-head { margin-bottom:4px; }
+.w-title { letter-spacing:.09em; font-size:11.5px; }
+.w-title svg.i { color:var(--cyan); }
+
+/* Svakt fargetonede KPI-fliser: tone + matchende kant */
+.kpi-grid .kpi, .uf-k, .fw-stats > div, .fd-kpis > div, .mttr > div {
+  border:1px solid var(--line); background:var(--hov);
+}
+.kpi-grid .kpi.kpi-up, .uf-k.ok { background:color-mix(in srgb, var(--up) 9%, transparent); border-color:color-mix(in srgb, var(--up) 26%, transparent); }
+.kpi-grid .kpi.kpi-down, .uf-k.bad { background:color-mix(in srgb, var(--dn) 9%, transparent); border-color:color-mix(in srgb, var(--dn) 26%, transparent); }
+.kpi-grid .kpi.kpi-warn, .uf-k.warn { background:color-mix(in srgb, var(--wn) 9%, transparent); border-color:color-mix(in srgb, var(--wn) 26%, transparent); }
+.kpi-grid .kpi:not(.kpi-up):not(.kpi-down):not(.kpi-warn), .uf-k:not(.ok):not(.bad):not(.warn) { background:color-mix(in srgb, var(--cyan) 6%, transparent); border-color:color-mix(in srgb, var(--cyan) 18%, transparent); }
+.uf-k { padding:10px 12px; border-radius:12px; }
+.uf-k b { font-size:21px; letter-spacing:-.02em; }
+.sev-tile:is(.sev-critical,.sev-high,.sev-medium,.sev-low) { border-left-width:1px; border-color:color-mix(in srgb, var(--sev) 30%, transparent); background:color-mix(in srgb, var(--sev) 8%, var(--card)); }
+.sev-tile { border-radius:14px; }
+.fw-stats > div { padding:8px 10px; border-radius:11px; }
+
+/* FortiGate-ringer: tynnere og skarpere, med svak glød */
+.ring circle { stroke-width:4; }
+.ring .ring-bg { stroke:color-mix(in srgb, var(--mut) 18%, transparent); }
+.ring .ring-fg { stroke:var(--cyan); filter:drop-shadow(0 0 5px color-mix(in srgb, var(--cyan) 55%, transparent)); }
+.ring.ok .ring-fg { stroke:var(--cyan); }
+.ring.wn .ring-fg { stroke:var(--wn); filter:drop-shadow(0 0 5px color-mix(in srgb, var(--wn) 55%, transparent)); }
+.ring.dn .ring-fg { stroke:var(--dn); filter:drop-shadow(0 0 5px color-mix(in srgb, var(--dn) 55%, transparent)); }
+.ring + .ring .ring-fg { stroke:var(--indigo); filter:drop-shadow(0 0 5px color-mix(in srgb, var(--indigo) 55%, transparent)); }
+.ring + .ring.wn .ring-fg { stroke:var(--wn); } .ring + .ring.dn .ring-fg { stroke:var(--dn); }
+.ring-val { font-size:18px; font-weight:700; }
+
+/* WAN-graf på forsiden: myk kurve, gradient, hjelpelinjer og sluttverdi-piller */
+.fw-spark .sp-plot { position:relative; }
+.fw-spark svg { height:64px; }
+.sp-grid { stroke:var(--grid-line); stroke-width:1; stroke-dasharray:2 4; vector-effect:non-scaling-stroke; }
+.sp-g0 { stop-color:var(--cyan); stop-opacity:.34; } .sp-g1 { stop-color:var(--cyan); stop-opacity:0; }
+.sp-in { stroke:var(--cyan); stroke-width:2; }
+.sp-out { stroke:var(--indigo); stroke-dasharray:none; stroke-width:1.6; opacity:.9; }
+.sp-k.k-in { color:var(--cyan); } .sp-k.k-out { color:var(--indigo); }
+.sp-pill { position:absolute; right:0; transform:translate(4px, -50%); padding:1px 7px; border-radius:7px; font-size:10.5px; font-weight:700;
+  font-variant-numeric:tabular-nums; white-space:nowrap; pointer-events:none; color:var(--pill-ink); box-shadow:0 2px 8px -2px rgba(0,0,0,.35); }
+.sp-pill.p-in { background:var(--cyan); }
+.sp-pill.p-out { background:var(--indigo); color:#fff; }
+.if-rate.r-in, .if-bar .b-in { color:var(--cyan); fill:var(--cyan); }
+.if-rate.r-out, .if-bar .b-out { color:var(--indigo); fill:var(--indigo); }
+
+/* Detaljgrafer: stiplede hjelpelinjer, gradientfyll, cyan markør med punkter, ren verdiboks */
+.ch-grid { stroke:var(--grid-line); stroke-dasharray:2 4; }
+.ch-area { stroke:none; }
+.ch-g0 { stop-color:currentColor; stop-opacity:.30; } .ch-g1 { stop-color:currentColor; stop-opacity:0; }
+.ch-line { stroke-width:1.9; }
+.ch-cursor { stroke:var(--cyan); stroke-opacity:.85; stroke-dasharray:none; stroke-width:1.2; }
+.ch-dot { fill:var(--card-solid); stroke:currentColor; stroke-width:2; vector-effect:non-scaling-stroke; }
+.ch-tip { background:var(--tip-bg); border:1px solid color-mix(in srgb, var(--cyan) 30%, var(--line)); box-shadow:0 10px 26px -12px rgba(0,0,0,.55);
+  backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); border-radius:10px; }
+.ch-tip b { color:var(--fg); }
+.c-in { color:var(--cyan); stroke:var(--cyan); }
+.chart { border-radius:14px; }
+
+/* Lenkerader: mer luft og faste kolonner for svartid og protokoll */
+.lrow { padding:9px 12px 9px 16px; min-height:44px; gap:10px; }
+.lrow .lmain { gap:10px; }
+.lmeta { display:grid; grid-template-columns:64px 58px; gap:8px; justify-items:end; }
+.lmeta .lms { grid-column:1; }
+.lmeta .proto { grid-column:2; justify-self:stretch; text-align:center; }
+.lms:empty { display:block; visibility:hidden; }
+
+/* Oppetidsstolper: avrundede, tydelig skravering for vedlikehold */
+.ubars { gap:2px; height:22px; }
+.ubars i { width:5px; border-radius:3px; }
+.ubars.dense i { width:3.5px; border-radius:2px; }
+.ubars i.b-up { background:linear-gradient(180deg, color-mix(in srgb, var(--up) 100%, white 10%), var(--up)); opacity:.9; }
+.ubars i.b-maint { background:repeating-linear-gradient(135deg, color-mix(in srgb, var(--indigo) 85%, transparent) 0 2px, transparent 2px 4px); box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--indigo) 50%, transparent); }
+.ubars i.b-none { background:color-mix(in srgb, var(--mut) 16%, transparent); }
