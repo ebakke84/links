@@ -382,7 +382,6 @@ function mon_run(array $mons, int $timeout = 5): array {
         $err = $ok ? '' : ($answered ? "HTTP $code" : (curl_error($ch) ?: 'not responding'));
         $res[$id] = ['ok' => $ok, 'ms' => $ok ? $ms : null, 'err' => str_cut($err, 160), 'code' => $code, 'cert_end' => $cert];
         curl_multi_remove_handle($mh, $ch);
-        curl_close($ch);
     }
     curl_multi_close($mh);
     return $res;
