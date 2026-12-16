@@ -671,13 +671,14 @@ Begge kan slås av i **Security → Settings**. Serveren må nå `www.cisa.gov` 
 
 ### FortiOS-sårbarheter (Fortinet PSIRT via NVD)
 
-For hver FortiGate under **Admin → FortiGate** leses FortiOS-versjonen over SNMP. Én gang i døgnet per versjon spør portalen [NVD](https://nvd.nist.gov/) hvilke CVE-er som gjelder akkurat den versjonen (CPE `cpe:2.3:o:fortinet:fortios:<versjon>`, der versjonsintervallene i Fortinets data tas med). Bare versjonsnummeret sendes.
+For hver FortiGate under **Admin → FortiGate** leses FortiOS-versjonen over SNMP. Én gang i døgnet henter portalen **alle** FortiOS-CVE-er fra [NVD](https://nvd.nist.gov/), med versjonsintervallene (hvilke versjoner som er sårbare og fra hvilken versjon det er rettet). Portalen avgjør selv hvilke som gjelder versjonen hver brannmur kjører. Ingenting om brannmurene sendes.
 
+- En CVE regnes bare med når versjonen ligger innenfor et intervall som er merket sårbart for FortiOS, eller er nevnt eksplisitt. CVE-er der FortiOS bare er plattform (f.eks. FortiAnalyzer), og oppføringer uten versjonsgrenser, tas ikke med.
 - Hver CVE blir et funn på brannmuren, med alvorlighet fra Fortinets CVSS-vurdering, lenke til Fortinet-rådet (`FG-IR-…`) og NVD, og KEV/EPSS som alt annet.
 - Oppgraderer du FortiOS, blir funnene som ikke gjelder den nye versjonen løst ved neste kjøring.
 - Feiler oppslaget, beholdes forrige svar – funnene blir ikke løst av en nettfeil.
 - Uten API-nøkkel tillater NVD 5 kall per 30 sekunder, som holder godt for noen få versjoner. En gratis nøkkel kan legges inn under **Security → Settings → Vendor vulnerabilities** (lagres bare i `nvd.json`, 0600).
-- Serveren må nå `services.nvd.nist.gov` (HTTPS ut).
+- Serveren må nå `services.nvd.nist.gov` (HTTPS ut). Hele listen er noen hundre CVE-er og hentes i noen få kall.
 
 ### UniFi
 

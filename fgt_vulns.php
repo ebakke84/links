@@ -1,9 +1,10 @@
 <?php
 // Link Portal – kjente sårbarheter i FortiOS-versjonen på hver FortiGate
 //
-// Versjonen leses fra SNMP (fgt-collect lagrer den i fgt-hist/<id>/state.json). For hver unike versjon
-// spør vi NVD hvilke CVE-er som gjelder akkurat den versjonen (cpeName + isVulnerable – tar hensyn til
-// versjonsintervaller i Fortinets/NVDs data). Svaret lagres i fgt-vulns.json og hentes på nytt én gang i døgnet.
+// Versjonen leses fra SNMP (fgt-collect lagrer den i fgt-hist/<id>/state.json). Én gang i døgnet henter vi
+// ALLE FortiOS-CVE-er fra NVD med versjonsintervallene (configurations → cpeMatch). Hvilke CVE-er som gjelder
+// en bestemt versjon, avgjør vi selv: versjonen må ligge innenfor et intervall (eller være nevnt eksplisitt)
+// i et cpeMatch som er merket sårbart. NVDs egne søk med versjon matcher for bredt (alle «fortios:*»-oppføringer).
 // Selve funnene lages av sources/fortinet.php, så de får KEV/EPSS, frister, godkjenning og varsler som alt annet.
 declare(strict_types=1);
 require_once __DIR__ . '/fortigate.php';
@@ -14,6 +15,11 @@ const FGTV_API    = 'https://services.nvd.nist.gov/rest/json/cves/2.0';
 const FGTV_PAUSE  = 6;              // sekunder mellom kall uten API-nøkkel (NVD: 5 kall per 30 s)
 
 /** Normalisert FortiOS-versjon («v7.4.3,build2573,240201 (GA.F)» → «7.4.3»), eller '' */
+/** Versjonsnummer med 1–4 ledd fra NVD («7.0», «6.4.12», «7.2.4-b1234» → «7.2.4»), eller '' */
+function fgtv_num(string $raw): string {
+    return preg_match('/^v?(\d+(?:\.\d+){0,3})/', trim($raw), $m) ? $m[1] : '';
+}
+
 function fgtv_version(string $raw): string {
     return preg_match('/(\d+)\.(\d+)\.(\d+)/', $raw, $m) ? "$m[1].$m[2].$m[3]" : '';
 }
@@ -40,74 +46,118 @@ function nvd_key_save(?string $key): void {
     @chmod(data_file('nvd.json'), 0600);
 }
 
+const FGTV_FMT = 2;   // 1 = gammelt format med svar per versjon (matchet for bredt)
+
 function fgtv_data(bool $reload = false): array {
     static $c = null;
     if ($reload) $c = null;
-    return $c ??= (array)read_json(FGTV_FILE, []);
+    if ($c === null) {
+        $c = (array)read_json(FGTV_FILE, []);
+        if ((int)($c['fmt'] ?? 1) !== FGTV_FMT) $c = [];
+    }
+    return $c;
 }
-function fgtv_for(string $version): ?array { return fgtv_data()['versions'][$version] ?? null; }
 
-/** Hent CVE-er for versjoner som mangler eller er eldre enn et døgn. Returnerer en kort status for loggen. */
+/** CVE-er som gjelder akkurat denne FortiOS-versjonen: ['fetched', 'error', 'cves' => [...]] eller null før første henting */
+function fgtv_for(string $version): ?array {
+    $d = fgtv_data();
+    if (empty($d['fetched']) && empty($d['error'])) return null;
+    static $memo = [];
+    $key = $version . '@' . (int)($d['fetched'] ?? 0);
+    if (!isset($memo[$key])) {
+        $memo[$key] = array_values(array_filter((array)($d['cves'] ?? []), fn($c) => fgtv_affects((array)$c['m'], $version)));
+    }
+    return ['fetched' => (int)($d['fetched'] ?? 0), 'error' => (string)($d['error'] ?? ''), 'cves' => $memo[$key]];
+}
+
+/**
+ * Gjelder ett av intervallene versjonen? Hvert intervall: [eksakt|null, startInkl, startEkskl, sluttInkl, sluttEkskl].
+ * Et «fortios:*» uten noen grenser regnes ikke – det sier ingenting om hvilke versjoner som er berørt.
+ */
+function fgtv_affects(array $ranges, string $v): bool {
+    if ($v === '') return false;
+    foreach ($ranges as $r) {
+        [$exact, $si, $se, $ei, $ee] = array_pad((array)$r, 5, null);
+        if ($exact !== null) { if (version_compare($v, (string)$exact, '==')) return true; continue; }
+        if ($si === null && $se === null && $ei === null && $ee === null) continue;
+        if ($si !== null && version_compare($v, $si, '<')) continue;
+        if ($se !== null && version_compare($v, $se, '<=')) continue;
+        if ($ei !== null && version_compare($v, $ei, '>')) continue;
+        if ($ee !== null && version_compare($v, $ee, '>=')) continue;
+        return true;
+    }
+    return false;
+}
+
+/** Hent alle FortiOS-CVE-er fra NVD (maks én gang i døgnet). Returnerer en kort status for loggen. */
 function fgtv_refresh(bool $force = false): string {
-    $want = array_unique(array_filter(array_column(fgtv_devices(), 'version')));
-    if (!$want) return 'no FortiGates with a known version';
-    $key = nvd_key();
-    $have = fgtv_data()['versions'] ?? [];
-    $done = []; $err = [];
-    foreach ($want as $v) {
-        if (!$force && isset($have[$v]) && ($have[$v]['fetched'] ?? 0) > time() - FGTV_TTL && empty($have[$v]['error'])) continue;
-        if ($done || $err) sleep($key !== '' ? 1 : FGTV_PAUSE);
-        try {
-            $cves = fgtv_fetch($v, $key);
-            update_json(FGTV_FILE, function ($d) use ($v, $cves) {
-                $d['versions'][$v] = ['fetched' => time(), 'cves' => $cves];
-                return $d;
-            });
-            $done[] = "$v: " . count($cves);
-        } catch (Throwable $e) {
-            // Behold forrige svar – funnene skal ikke forsvinne fordi NVD ikke svarte
-            update_json(FGTV_FILE, function ($d) use ($v, $e) {
-                $d['versions'][$v] = ($d['versions'][$v] ?? ['fetched' => 0, 'cves' => []]) + [];
-                $d['versions'][$v]['error'] = str_cut($e->getMessage(), 300);
-                $d['versions'][$v]['error_at'] = time();
-                return $d;
-            });
-            $err[] = "$v: " . $e->getMessage();
-        }
+    $devs = fgtv_devices();
+    if (!array_filter(array_column($devs, 'version'))) return 'no FortiGates with a known version';
+    $d = fgtv_data();
+    if (!$force && ($d['fetched'] ?? 0) > time() - FGTV_TTL && empty($d['error'])) return 'fresh';
+    $raw = (array)read_json(FGTV_FILE, []);
+    $oldFmt = $raw && (int)($raw['fmt'] ?? 1) !== FGTV_FMT;
+    try {
+        $cves = fgtv_fetch(nvd_key());
+        write_json(FGTV_FILE, ['fmt' => FGTV_FMT, 'fetched' => time(), 'cves' => $cves]);
+        if ($oldFmt) fgtv_purge_old();
+    } catch (Throwable $e) {
+        // Behold forrige svar – funnene skal ikke forsvinne fordi NVD ikke svarte
+        update_json(FGTV_FILE, function ($old) use ($e) {
+            if ((int)($old['fmt'] ?? 1) !== FGTV_FMT) $old = ['fmt' => FGTV_FMT, 'fetched' => 0, 'cves' => []];
+            $old['error'] = str_cut($e->getMessage(), 300);
+            $old['error_at'] = time();
+            return $old;
+        });
+        fgtv_data(true);
+        throw $e;
     }
     fgtv_data(true);
-    if ($err) throw new RuntimeException(implode(' · ', $err));
-    return $done ? 'FortiOS ' . implode(', ', $done) . ' CVEs' : 'fresh';
+    $per = [];
+    foreach (array_unique(array_filter(array_column($devs, 'version'))) as $v) $per[] = "$v: " . count(fgtv_for($v)['cves']);
+    return count($cves) . ' FortiOS CVEs in NVD · affecting ' . implode(', ', $per);
 }
 
-/** Spør NVD om CVE-er der FortiOS $version er sårbar */
-function fgtv_fetch(string $version, string $apiKey = ''): array {
+/**
+ * Engangsopprydding etter 1.17.0-feilen: den første versjonen tok med CVE-er som ikke gjaldt versjonen.
+ * De funnene var aldri ekte, så de slettes helt i stedet for å bli «løst» (ingen falske hendelser eller varsler).
+ */
+function fgtv_purge_old(): void {
+    if (!function_exists('kv_update')) require_once __DIR__ . '/store.php';
+    $gone = [];
+    kv_update('findings', function ($st) use (&$gone) {
+        foreach ($st as $id => $f) if (($f['src'] ?? '') === 'fortinet') { $gone[] = (string)$id; unset($st[$id]); }
+        return $st;
+    });
+    $ev = $gone ? ev_delete_refs('sec', $gone) : 0;
+    if ($gone) lplog('sikkerhet', 'info', 'FortiOS: removed ' . count($gone) . " findings and $ev events from the first version of the check (CVEs that did not apply to the running version)");
+    $st = read_json('sec-state.json', []);
+    unset($st['versions']['fortinet']);
+    write_json('sec-state.json', $st);
+}
+
+/** Alle CVE-er der FortiOS står som sårbar produkt (virtualMatchString uten versjon), side for side */
+function fgtv_fetch(string $apiKey = ''): array {
     if ($mock = getenv('LINKPORTAL_NVD_MOCK')) {   // til tester uten nett
         $j = json_decode((string)@file_get_contents($mock), true);
         if (!is_array($j)) throw new RuntimeException('mock missing');
         return fgtv_parse($j);
     }
-    $cpe = "cpe:2.3:o:fortinet:fortios:$version:*:*:*:*:*:*:*";
-    $all = [];
-    foreach ([['cpeName' => $cpe, 'isVulnerable' => null], ['virtualMatchString' => "cpe:2.3:o:fortinet:fortios:$version"]] as $i => $q) {
-        $start = 0;
-        do {
-            $qs = [];
-            foreach ($q + ['resultsPerPage' => 2000, 'startIndex' => $start] as $k => $val) $qs[] = $val === null ? $k : $k . '=' . rawurlencode((string)$val);
-            [$code, $body] = fgtv_http(FGTV_API . '?' . implode('&', $qs), $apiKey);
-            // 404 = versjonen finnes ikke i CPE-ordboka ennå → prøv bredere søk (virtualMatchString)
-            if ($code === 404 && $i === 0) { sleep($apiKey !== '' ? 1 : FGTV_PAUSE); continue 2; }
-            if ($code !== 200) throw new RuntimeException("NVD answered HTTP $code" . ($code === 403 ? ' (rate limit – add an NVD API key in Security → Settings)' : ''));
-            $j = json_decode($body, true);
-            if (!is_array($j) || !isset($j['vulnerabilities'])) throw new RuntimeException('Invalid response from NVD');
-            $all = array_merge($all, fgtv_parse($j));
-            $start += (int)($j['resultsPerPage'] ?? 2000);
-            $more = $start < (int)($j['totalResults'] ?? 0);
-            if ($more) sleep($apiKey !== '' ? 1 : FGTV_PAUSE);
-        } while ($more && $start < 10000);
-        if ($all || $i > 0) break;   // ingen treff på cpeName (f.eks. helt ny versjon) → prøv bredere søk
-        sleep($apiKey !== '' ? 1 : FGTV_PAUSE);
-    }
+    $all = []; $start = 0; $per = 500;
+    do {
+        if ($start > 0) sleep($apiKey !== '' ? 1 : FGTV_PAUSE);
+        [$code, $body] = fgtv_http(FGTV_API . '?virtualMatchString=' . rawurlencode('cpe:2.3:o:fortinet:fortios') . "&resultsPerPage=$per&startIndex=$start", $apiKey);
+        if ($code !== 200) throw new RuntimeException("NVD answered HTTP $code" . ($code === 403 ? ' (rate limit – add an NVD API key in Security → Settings)' : ''));
+        $j = json_decode($body, true);
+        unset($body);
+        if (!is_array($j) || !isset($j['vulnerabilities'])) throw new RuntimeException('Invalid response from NVD');
+        $all = array_merge($all, fgtv_parse($j));
+        $got = count((array)$j['vulnerabilities']);
+        $total = (int)($j['totalResults'] ?? 0);
+        unset($j);
+        $start += $got;
+    } while ($got > 0 && $start < $total && $start < 20000);
+    if ($total > 0 && count($all) < $total / 2) throw new RuntimeException("NVD returned only part of the list ($start of $total)");
     $u = [];
     foreach ($all as $c) $u[$c['id']] = $c;
     return array_values($u);
@@ -138,11 +188,39 @@ function fgtv_parse(array $j): array {
             if (preg_match('#fortiguard\.(com|fortinet\.com)/psirt/(FG-IR-[0-9-]+)#i', $u, $m)) { $advisory = strtoupper($m[2]); $refs[] = $u; }
         }
         $refs[] = "https://nvd.nist.gov/vuln/detail/$id";
-        $out[] = ['id' => $id, 'sev' => $sev, 'score' => $score, 'desc' => str_cut($desc, 1500), 'adv' => $advisory,
+        $m = fgtv_ranges((array)($c['configurations'] ?? []));
+        if (!$m) continue;   // FortiOS bare nevnt som plattform (ikke sårbar selv), eller uten versjonsinformasjon
+        $out[] = ['id' => $id, 'm' => $m, 'sev' => $sev, 'score' => $score, 'desc' => str_cut($desc, 1500), 'adv' => $advisory,
                   'refs' => array_values(array_unique(array_slice($refs, 0, 4))), 'kev' => isset($c['cisaExploitAdd']),
                   'published' => (string)substr((string)($c['published'] ?? ''), 0, 10)];
     }
     return $out;
+}
+
+/** Versjonsintervaller for FortiOS fra NVDs configurations, bare cpeMatch merket som sårbar */
+function fgtv_ranges(array $configs): array {
+    $out = [];
+    foreach ($configs as $cfg) foreach ((array)($cfg['nodes'] ?? []) as $node) foreach ((array)($node['cpeMatch'] ?? []) as $cm) {
+        if (empty($cm['vulnerable'])) continue;
+        $p = explode(':', (string)($cm['criteria'] ?? ''));
+        if (($p[3] ?? '') !== 'fortinet' || ($p[4] ?? '') !== 'fortios') continue;
+        $ver = (string)($p[5] ?? '*');
+        if ($ver === '-' || $ver === '') continue;
+        if ($ver !== '*') {
+            if (($e = fgtv_num($ver)) === '') continue;
+            $out[] = [$e, null, null, null, null];
+            continue;
+        }
+        $r = [null];
+        foreach (['versionStartIncluding', 'versionStartExcluding', 'versionEndIncluding', 'versionEndExcluding'] as $k) {
+            if (!isset($cm[$k])) { $r[] = null; continue; }
+            if (($n = fgtv_num((string)$cm[$k])) === '') continue 2;   // grense vi ikke forstår → hopp over heller enn å matche for bredt
+            $r[] = $n;
+        }
+        if ($r[0] === null && $r[1] === null && $r[2] === null && $r[3] === null && $r[4] === null) continue;
+        $out[] = $r;
+    }
+    return array_values(array_unique($out, SORT_REGULAR));
 }
 
 /** Alvorlighet: Fortinet (CNA) sin CVSS-vurdering foretrekkes, ellers NVD sin, nyeste CVSS-versjon først */

@@ -137,6 +137,14 @@ function kv_update(string $coll, callable $fn): array {
 // ---------------------------------------------------------------------
 //  Hendelser
 // ---------------------------------------------------------------------
+/** Slett hendelser for bestemte referanser (f.eks. funn som aldri var ekte) */
+function ev_delete_refs(string $stream, array $refs): int {
+    $n = 0;
+    $st = db()->prepare('DELETE FROM events WHERE stream = ? AND ref = ?');
+    foreach (array_unique(array_map('strval', $refs)) as $r) { $st->execute([$stream, $r]); $n += $st->rowCount(); }
+    return $n;
+}
+
 function ev_add(string $stream, array $events): void {
     if (!$events) return;
     $db = db();

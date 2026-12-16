@@ -876,7 +876,7 @@ elseif ($t === 'innst'):
     <p class="muted small card-foot">Risk (0–10) = severity + KEV + EPSS + overdue, adjusted for how critical the device is. Last synced <?= h($ago((int)($state['synced'] ?? 0))) ?>.</p>
   </div>
 
-  <?php require_once __DIR__ . '/fgt_vulns.php'; $fgDevs = fgtv_devices(); $fgVd = fgtv_data()['versions'] ?? []; ?>
+  <?php require_once __DIR__ . '/fgt_vulns.php'; $fgDevs = fgtv_devices(); ?>
   <div class="card" id="vendor">
     <h2>Vendor vulnerabilities <?= help('Finds known vulnerabilities in the firmware of network equipment you already monitor. FortiOS: the version is read over SNMP (Admin → FortiGate) and looked up in NIST NVD once a day per version – only the version number is sent. Findings get KEV/EPSS, deadlines and notifications like everything else. Fetched by the hourly job.') ?></h2>
     <form method="post" class="grid"><?= csrf_field() ?><input type="hidden" name="a" value="vendor_save"><input type="hidden" name="t" value="innst">
@@ -884,7 +884,7 @@ elseif ($t === 'innst'):
         <span class="muted small">Status: <?php
           if (!$fgDevs) echo 'no FortiGates set up (Admin → FortiGate)';
           else foreach ($fgDevs as $d) {
-              $vd = $d['version'] !== '' ? ($fgVd[$d['version']] ?? null) : null;
+              $vd = $d['version'] !== '' ? fgtv_for($d['version']) : null;
               echo '<br>' . h($d['name']) . ': ' . ($d['version'] === '' ? 'version not known yet' : 'FortiOS ' . h($d['version']) . ' · ' . ($vd && !empty($vd['fetched']) ? count((array)$vd['cves']) . ' CVEs, checked ' . h($ago((int)$vd['fetched'])) : 'not checked yet'))
                  . (!empty($vd['error']) ? ' · <span class="txt-err">last lookup failed: ' . h(str_cut((string)$vd['error'], 120)) . '</span>' : '');
           } ?></span></span></label>
