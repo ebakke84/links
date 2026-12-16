@@ -12,6 +12,7 @@ I dag finnes:
 | `net.php` | `net` | Nettverksskann (nmap + Nuclei) |
 | `agents.php` | `agent` | Agenter på Linux og Windows |
 | `fortinet.php` | `fortinet` | Kjente CVE-er i FortiOS-versjonen på hver FortiGate (versjon fra SNMP, CVE-er fra NVD) |
+| `unifi.php` | `unifi` | Enheter og tilgjengelige fastvareoppdateringer fra UniFi-kontrollere (Integration API) |
 
 ## En kilde
 
@@ -49,7 +50,7 @@ sec_register_source([
 Feltene i et funn: `key`, `ref`, `title`, `severity` (`critical|high|medium|low`) og valgfritt `cves`,
 `detail`, `fix`, `kind`, `where`, `refs` (lenker).
 
-Enheter matches i denne rekkefølgen: samme kilde og `ref` → samme agent → samme MAC → samme IP
+Enheter matches i denne rekkefølgen (en kilde med enheter hos flere kunder kan sette `'ip_match' => false` på enheten, så bare MAC/referanse brukes): samme kilde og `ref` → samme agent → samme MAC → samme IP
 (en med agent foretrekkes) → samme vertsnavn (bare for agenter). En enhet som bare er sett i skann,
 slås automatisk sammen med agenten når agenten rapporterer samme IP.
 

@@ -39,6 +39,10 @@ if ($feeds['fortios'] && is_file(dirname(__DIR__) . '/fgt_vulns.php')) {
     require_once dirname(__DIR__) . '/fgt_vulns.php';
     if (fgt_devices()) $step('FortiOS CVEs', fn() => fgtv_refresh($force));
 }
+if ($feeds['unifi'] && is_file(dirname(__DIR__) . '/unifi.php')) {
+    require_once dirname(__DIR__) . '/unifi.php';
+    if (unifi_controllers()) $step('UniFi', fn() => unifi_refresh($force));
+}
 $step('Sync', fn() => sec_sync(null, null, $force));
 if ($feeds['epss']) $step('EPSS', fn() => sec_epss_refresh());
 $step('Expired acceptances', fn() => sec_expire());

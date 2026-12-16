@@ -118,9 +118,11 @@ function sec_match_asset(array &$assets, string $src, array $obs, int $now): str
     foreach ($assets as $id => $a) if (($a['links'][$src] ?? null) === $ref) { $aid = $id; break; }                       // 1. samme kilde og referanse
     if (!$aid && !empty($obs['agent_id'])) foreach ($assets as $id => $a) if (($a['agent_id'] ?? '') === $obs['agent_id']) { $aid = $id; break; }
     if (!$aid && $macs) foreach ($assets as $id => $a) if (array_intersect($macs, array_keys((array)($a['macs'] ?? [])))) { $aid = $id; break; }   // 2. MAC
-    if (!$aid && $ips) {                                                                                                  // 3. IP (helst en med agent)
+    // 3. IP (helst en med agent). Kilder med enheter hos flere kunder (overlappende private nett) slår det av med 'ip_match' => false.
+    $ipMatch = ($obs['ip_match'] ?? true) !== false;
+    if (!$aid && $ips && $ipMatch) {
         $cands = [];
-        foreach ($assets as $id => $a) if (array_intersect($ips, array_keys((array)($a['ips'] ?? [])))) $cands[] = $id;
+        foreach ($assets as $id => $a) if (empty($a['no_ip_merge']) && array_intersect($ips, array_keys((array)($a['ips'] ?? [])))) $cands[] = $id;
         // En enhet som allerede er knyttet til en annen referanse i samme kilde er en annen maskin (f.eks. to agenter)
         $cands = array_values(array_filter($cands, fn($id) => !isset($assets[$id]['links'][$src]) || $assets[$id]['links'][$src] === $ref));
         usort($cands, fn($x, $y) => (int)!empty($assets[$y]['agent_id']) <=> (int)!empty($assets[$x]['agent_id']));
@@ -142,6 +144,7 @@ function sec_match_asset(array &$assets, string $src, array $obs, int $now): str
     $a['ips'] = array_filter((array)$a['ips'], fn($ts) => $ts > $now - 30 * 86400);   // glem IP-er som ikke er sett på 30 dager
     $a['links'][$src] = $ref;
     if (!empty($obs['agent_id'])) $a['agent_id'] = $obs['agent_id'];
+    if (!$ipMatch) $a['no_ip_merge'] = true;
     if (!empty($obs['name'])) $a['auto_name'] = $obs['name'];
     elseif (empty($a['auto_name'])) $a['auto_name'] = $hosts[0] ?? ($ips[0] ?? $ref);
     if (!empty($obs['os']) && (empty($a['os']) || !empty($obs['agent_id']))) $a['os'] = $obs['os'];
@@ -214,7 +217,7 @@ function sec_apply(string $src, array $res): array {
         foreach ((array)$res['assets'] as $obs) $refToAsset[(string)$obs['ref']] = sec_match_asset($assets, $src, $obs, $now);
         // To enheter med samme IP der den ene har agent og den andre bare er sett i skann: slå sammen
         $byIp = [];
-        foreach ($assets as $id => $a) foreach (array_keys((array)$a['ips']) as $ip) $byIp[$ip][] = $id;
+        foreach ($assets as $id => $a) if (empty($a['no_ip_merge'])) foreach (array_keys((array)$a['ips']) as $ip) $byIp[$ip][] = $id;
         foreach ($byIp as $ids) {
             if (count($ids) < 2) continue;
             $withAgent = array_values(array_filter($ids, fn($i) => isset($assets[$i]) && !empty($assets[$i]['agent_id'])));

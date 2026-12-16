@@ -233,6 +233,26 @@ if ($a !== '') {
                 lplog('sikkerhet', 'info', 'Vendor vulnerability settings saved');
                 flash('Saved.');
                 break;
+            case 'unifi_save':
+                require_once __DIR__ . '/unifi.php';
+                $uid = unifi_save($_POST);
+                lplog('sikkerhet', 'info', 'UniFi controller saved: ' . str_cut((string)$_POST['name'], 60));
+                try { $r = unifi_refresh(true, $uid); sec_sync('unifi', null, true); flash('Saved and read: ' . $r); }
+                catch (Throwable $e) { flash('Saved, but reading the controller failed: ' . $e->getMessage(), 'err'); }
+                $back = 'security.php?t=innst#unifi'; break;
+            case 'unifi_delete':
+                require_once __DIR__ . '/unifi.php';
+                $c = unifi_controllers()[(string)($_POST['id'] ?? '')] ?? null;
+                if ($c) { unifi_delete($c['id']); lplog('sikkerhet', 'info', 'UniFi controller removed: ' . $c['name']); sec_sync('unifi', null, true); flash('Removed ' . $c['name'] . '.'); }
+                $back = 'security.php?t=innst#unifi'; break;
+            case 'unifi_test':
+                require_once __DIR__ . '/unifi.php';
+                @set_time_limit(120);
+                $uid = (string)($_POST['id'] ?? '');
+                if (!isset(unifi_controllers()[$uid])) break;
+                $back = 'security.php?t=innst#unifi';
+                try { $r = unifi_refresh(true, $uid); sec_sync('unifi', null, true); flash($r); } catch (Throwable $e) { flash($e->getMessage(), 'err'); }
+                $back = 'security.php?t=innst#unifi'; break;
             case 'vendor_now':
                 require_once __DIR__ . '/fgt_vulns.php';
                 @set_time_limit(300);
@@ -240,7 +260,8 @@ if ($a !== '') {
                 if (sec_settings()['feeds']['fortios'] && fgt_devices()) {
                     try { $msg[] = 'FortiOS: ' . fgtv_refresh(true); } catch (Throwable $e) { $msg[] = 'FortiOS failed: ' . $e->getMessage(); }
                 }
-                if (sec_settings()['feeds']['unifi'] && function_exists('unifi_refresh')) {
+                require_once __DIR__ . '/unifi.php';
+                if (sec_settings()['feeds']['unifi'] && unifi_controllers()) {
                     try { $msg[] = 'UniFi: ' . unifi_refresh(true); } catch (Throwable $e) { $msg[] = 'UniFi failed: ' . $e->getMessage(); }
                 }
                 sec_sync(null, null, true);
@@ -867,16 +888,39 @@ elseif ($t === 'innst'):
               echo '<br>' . h($d['name']) . ': ' . ($d['version'] === '' ? 'version not known yet' : 'FortiOS ' . h($d['version']) . ' · ' . ($vd && !empty($vd['fetched']) ? count((array)$vd['cves']) . ' CVEs, checked ' . h($ago((int)$vd['fetched'])) : 'not checked yet'))
                  . (!empty($vd['error']) ? ' · <span class="txt-err">last lookup failed: ' . h(str_cut((string)$vd['error'], 120)) . '</span>' : '');
           } ?></span></span></label>
-      <?php if (function_exists('unifi_vendor_status')): ?>
+      <?php require_once __DIR__ . '/unifi.php'; ?>
       <label class="check wide"><input type="checkbox" name="unifi" <?= $ss['feeds']['unifi'] ? 'checked' : '' ?>> <span><strong>UniFi</strong> – devices with available firmware updates on your UniFi controllers.
         <span class="muted small">Status: <?= unifi_vendor_status() ?></span></span></label>
-      <?php else: ?><input type="hidden" name="unifi" value="<?= $ss['feeds']['unifi'] ? '1' : '' ?>" <?= $ss['feeds']['unifi'] ? '' : 'disabled' ?>><?php endif; ?>
       <label class="wide">NVD API key (optional)<input name="nvd_key" class="mono" autocomplete="off" placeholder="<?= nvd_key() !== '' ? 'Saved – leave blank to keep it' : 'Not set – works without, just slower' ?>"></label>
       <?php if (nvd_key() !== ''): ?><label class="check wide"><input type="checkbox" name="nvd_clear"> Remove the saved API key</label><?php endif; ?>
       <div class="wide form-actions"><button class="btn primary">Save</button> <button class="btn small" form="f-vendor-now">Check now</button>
         <?= help('Without a key NVD allows 5 requests per 30 seconds, which is plenty for a few FortiOS versions. A free key is available from nvd.nist.gov/developers/request-an-api-key. The key is stored only on the server.') ?></div>
     </form>
   </div>
+  <?php $ucs = unifi_controllers(); $uedit = $ucs[(string)($_GET['uc'] ?? '')] ?? null; ?>
+  <div class="card" id="unifi">
+    <h2>UniFi controllers <?= help('Reads devices and available firmware updates through the official UniFi Network Integration API (UniFi Network 9.0+). Create a key in UniFi Network under Settings → Control Plane → Integrations (on HostiFi/self-hosted: Settings → Integrations). The key only needs read access, is stored only on the server and is never shown again. Read by the hourly job.') ?></h2>
+    <?php if ($ucs): ?>
+    <table class="tbl small"><thead><tr><th>Name</th><th>Address</th><th>Status</th><th></th></tr></thead><tbody>
+    <?php foreach ($ucs as $id => $c): $x = unifi_cache()[$id] ?? []; ?>
+      <tr><td><strong><?= h($c['name']) ?></strong></td><td class="mono"><?= h($c['url']) ?><?= empty($c['verify']) ? ' <span class="tag" title="The certificate is not verified">no TLS check</span>' : '' ?></td>
+        <td><?php if (!empty($x['error'])): ?><span class="dot down"></span> <span class="txt-err"><?= h(str_cut((string)$x['error'], 90)) ?></span><?php elseif (!empty($x['fetched'])): ?><span class="dot up"></span> <?= count((array)$x['sites']) ?> sites, read <?= h($ago((int)$x['fetched'])) ?><?php else: ?><span class="muted">not read yet</span><?php endif; ?></td>
+        <td class="row-actions"><button class="btn small" form="f-uc-test" name="id" value="<?= h($id) ?>">Test</button> <a class="btn small" href="?t=innst&amp;uc=<?= h($id) ?>#unifi">Edit</a>
+          <button class="btn small danger" form="f-uc-del" name="id" value="<?= h($id) ?>">Remove</button></td></tr>
+    <?php endforeach; ?>
+    </tbody></table>
+    <?php endif; ?>
+    <form method="post" class="grid"><?= csrf_field() ?><input type="hidden" name="a" value="unifi_save"><input type="hidden" name="t" value="innst">
+      <?php if ($uedit): ?><input type="hidden" name="id" value="<?= h($uedit['id']) ?>"><?php endif; ?>
+      <label>Name<input name="name" required maxlength="60" value="<?= h($uedit['name'] ?? '') ?>" placeholder="e.g. HostiFi or Office UDM"></label>
+      <label>Address<input name="url" required class="mono" value="<?= h($uedit['url'] ?? '') ?>" placeholder="https://unifi.example.com"></label>
+      <label class="wide">API key<input name="key" class="mono" autocomplete="off" <?= $uedit ? '' : 'required' ?> placeholder="<?= $uedit ? 'Saved – leave blank to keep it' : 'X-API-KEY from UniFi Network' ?>"></label>
+      <label class="check wide"><input type="checkbox" name="verify" <?= !$uedit || !empty($uedit['verify']) ? 'checked' : '' ?>> Verify certificate (untick for a console with a self-signed certificate on the local network)</label>
+      <div class="wide form-actions"><button class="btn primary"><?= $uedit ? 'Save' : 'Add controller' ?></button><?php if ($uedit): ?> <a class="btn ghost" href="?t=innst#unifi">Cancel</a><?php endif; ?></div>
+    </form>
+  </div>
+<form method="post" id="f-uc-test" hidden><?= csrf_field() ?><input type="hidden" name="a" value="unifi_test"><input type="hidden" name="t" value="innst"></form>
+<form method="post" id="f-uc-del" hidden data-confirm="Remove this UniFi controller? Its findings will be marked resolved."><?= csrf_field() ?><input type="hidden" name="a" value="unifi_delete"><input type="hidden" name="t" value="innst"></form>
 <form method="post" id="f-vendor-now" hidden><?= csrf_field() ?><input type="hidden" name="a" value="vendor_now"><input type="hidden" name="t" value="innst"></form>
 </div>
 <div class="sec-col">
