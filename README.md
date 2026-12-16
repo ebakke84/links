@@ -38,6 +38,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `app.js`, `theme.js`, `style.css` | Frontend |
 | `vendor/diff.min.js` | jsdiff 4.0.4 (BSD-lisens, se `vendor/diff.LICENSE`), brukes av Diff |
 | `bin/set-password.php` | CLI-skript som setter admin-passordet |
+| `bin/sign-agent.sh` | Signerer agentskriptene – kjøres på en maskin du stoler på, ikke på portalen (se [Signerte agentoppdateringer](#signerte-agentoppdateringer)) |
 | `bin/scan.php` | Kjører sårbarhetsskanningen (nmap + Nuclei). Startes av systemd, aldri av webserveren |
 | `deploy/` | Maler for PHP-FPM-pool og logrotate, og `linkportal-dns-sync` for intern DNS. nginx-, DNS- og systemd-oppsett genereres av `install.sh`. |
 
@@ -540,6 +541,19 @@ Agenten krever **HTTPS**.
 
 Agentlisten viser hvordan hver agent snakker med portalen: **HTTP** (rød) eller **Ikke verifisert** (gul). Detaljsiden viser «Tilkobling». Du bytter ved å kjøre installasjonskommandoen på nytt; agenten beholder id-en.
 
+### Signerte agentoppdateringer
+
+Agentene kjører som root/SYSTEM og oppdaterer seg selv fra portalen. Med signering installerer en agent bare en ny versjon som er signert med **din** nøkkel. Da kan verken en kompromittert portal eller et kompromittert repo sende kode til maskinene.
+
+- **Nøkkelen er aldri på portalen.** Kjør `./bin/sign-agent.sh` i repoet på en maskin du stoler på (f.eks. Mac-en). Første gang lages en RSA-3072-nøkkel i `~/.linkportal-signing/` (eller `$LINKPORTAL_SIGN_DIR`). **Ta backup av den** – uten den kan du ikke signere nye agentversjoner.
+- Skriptet skriver `agent/signing-pub.pem`, `agent/signing-pub.xml` og `agent/*.sig`. Commit og push dem, og kjør `git pull && sudo ./install.sh` på portalen som vanlig. `*.key` står i `.gitignore`.
+- **Hver gang agentene endres** (ny versjon), må de signeres på nytt før du deployer. Stemmer ikke signaturene, sier install.sh fra, Security → Agents viser «Signatures do not match», og agentene får **ikke** tilbud om oppdatering.
+- **Nye maskiner:** kommandoene under «Add agent» henter skriptet, sjekker nøkkelens fingeravtrykk og signaturen, og kjører det først når alt stemmer. Agenten fester nøkkelen (`--sign-fp` / `-SignFp`).
+- **Maskiner som er installert fra før** fester nøkkelen selv ved neste timesrapport etter at portalen har fått den (første bruk). Fra da av nekter de usignerte oppdateringer.
+- `sudo linkportal-agent --status` viser `Signing`, og detaljsiden for agenten viser «Update signing». Kortet «Signed agent updates» viser hvor mange agenter som har festet nøkkelen.
+- **Ny nøkkel** (mistet eller lekket): agenter med den gamle nøkkelen nekter oppdateringer signert med den nye. Kjør installasjonskommandoen på nytt på maskinene; da festes den nye.
+- `./bin/sign-agent.sh --check` sjekker signaturene, og `--fp` viser fingeravtrykket.
+
 ### Sjekk nå og automatisk oppdatering
 
 - **Full rapport hver time.** Timeren starter agenten hvert minutt (Windows: hvert 2. minutt). Det meste av tiden gjør den bare en liten spørring: «skal jeg sende nå?». Samtidig sender den et livstegn, som portalen lagrer i en liten fil per agent (`agents/<id>.contact.json`).
@@ -715,6 +729,14 @@ sudo ./install.sh
 ```
 
 Data i `/var/lib/linkportal` (lenker, innstillinger, oppsett, historikk) røres ikke av `git checkout` eller `install.sh`. Det er bare koden i `/var/www/linkportal` som byttes ut. Ny data som en nyere versjon har laget (f.eks. `agents.json` eller `fgt-hist/`), blir bare liggende ubrukt i en eldre versjon.
+
+### Oppgradere til 1.16 (signerte agentoppdateringer, agent v9)
+
+1. `git pull && sudo ./install.sh` på portalen. Agentene oppdaterer seg selv til v9 som før (ingen signering ennå).
+2. Slå på signering når du vil: `./bin/sign-agent.sh` på Mac-en, commit og push `agent/signing-pub.*` og `agent/*.sig`, og kjør `git pull && sudo ./install.sh` igjen.
+3. Agentene fester nøkkelen ved neste timesrapport. Følg med på kortet «Signed agent updates» under Security → Agents.
+
+Husk å signere på nytt hver gang agentskriptene endres – ellers står agentene på gammel versjon til du gjør det.
 
 ### Oppgradere til 1.15 (engelsk Security og agent v8)
 

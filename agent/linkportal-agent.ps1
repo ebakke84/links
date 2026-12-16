@@ -13,6 +13,7 @@
     powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url https://PORTAL -Key KEY
   Self-signed portal: use the commands in "Add agent" - they check the CA fingerprint (-CaSha256).
   Plain http:// requires -AllowHttp.
+  Signed updates: -SignFp FINGERPRINT pins the portal signing key (see Add agent); without it the key is pinned on first use.
 
   Other options:  -Run (send now)   -Poll (what the task runs)   -Print (show the report)   -Uninstall
 #>
@@ -28,11 +29,12 @@ param(
     [string]$Key = '',
     [switch]$Insecure,
     [string]$CaSha256 = '',
+    [string]$SignFp = '',
     [switch]$AllowHttp
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = 8
+$AgentVersion = 9
 $Dir      = Join-Path $env:ProgramData 'LinkPortalAgent'
 $ConfFile = Join-Path $Dir 'agent.conf'
 $Script   = Join-Path $Dir 'linkportal-agent.ps1'
@@ -40,6 +42,7 @@ $LogFile  = Join-Path $Dir 'agent.log'
 $TaskName = 'Link Portal Agent'
 $LastRun  = Join-Path $Dir 'last-run'
 $ErrFile  = Join-Path $Dir 'last-error'
+$SignXml  = Join-Path $Dir 'signing-pub.xml'   # festet offentlig nøkkel – oppdateringer må være signert med den
 $Interval = 3600
 
 function Write-Log([string]$msg) {
@@ -52,6 +55,49 @@ function Write-Log([string]$msg) {
             if ($all.Count -gt 300) { $all[-200..-1] | Set-Content -Path $LogFile -Encoding UTF8 }
         } catch { }
     }
+}
+
+# ---------------------------------------------------------------------------
+#  Signerte oppdateringer (bin/sign-agent.sh): med festet nøkkel godtas bare signerte skript
+# ---------------------------------------------------------------------------
+function Get-Web([string]$uri, [string]$out) {
+    $p = @{ Uri = $uri; OutFile = $out; UseBasicParsing = $true; TimeoutSec = 60 }
+    if ($script:InsecureMode -and $PSVersionTable.PSVersion.Major -ge 6) { $p['SkipCertificateCheck'] = $true }
+    Invoke-WebRequest @p
+}
+# Fingeravtrykk = SHA-256 av RSA-modulus som store heks-tegn (samme regel på portalen og i Linux-agenten)
+function Get-SignFp([string]$xmlText) {
+    $x = [xml]$xmlText
+    $b = [Convert]::FromBase64String([string]$x.RSAKeyValue.Modulus)
+    $hex = ([BitConverter]::ToString($b) -replace '-', '') -replace '^(00)+', ''
+    $h = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::ASCII.GetBytes($hex))
+    return ([BitConverter]::ToString($h) -replace '-', '')
+}
+# Hent portalens offentlige nøkkel og fest den. Med fingeravtrykk må det stemme; uten festes den ved første bruk.
+function Set-SignKey([string]$base, [string]$fp) {
+    $tmp = "$SignXml.new"
+    try { Get-Web "$base/agent/signing-pub.xml" $tmp } catch {
+        Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
+        if ($fp) { throw 'the portal has no signing key (agent/signing-pub.xml)' }
+        return
+    }
+    $got = Get-SignFp (Get-Content -Path $tmp -Raw)
+    if ($fp -and $got -ne $fp.ToUpper()) { Remove-Item -Path $tmp -Force; throw "the portal signing key does not match -SignFp (got $got) - not installed" }
+    Move-Item -Path $tmp -Destination $SignXml -Force
+    Write-Log ("signed updates: pinned key $got" + $(if ($fp) { '' } else { ' (first use)' }))
+}
+# $true = filen er signert med den festede nøkkelen (eller ingen nøkkel er festet)
+function Test-Signed([string]$file, [string]$uri) {
+    if (-not (Test-Path $SignXml)) { return $true }
+    $tmp = "$file.sig"
+    try {
+        Get-Web "$uri.sig" $tmp
+        $sig = [Convert]::FromBase64String((Get-Content -Path $tmp -Raw).Trim())
+        $rsa = New-Object Security.Cryptography.RSACryptoServiceProvider
+        $rsa.FromXmlString((Get-Content -Path $SignXml -Raw))
+        return [bool]$rsa.VerifyData([IO.File]::ReadAllBytes($file), 'SHA256', $sig)
+    } catch { return $false }
+    finally { Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue }
 }
 
 function Clean($s) {
@@ -273,7 +319,7 @@ function Get-Users {
             $full = "$env:COMPUTERNAME\$($u.Name)"
             $isAdm = $members.Keys | Where-Object { $_ -ieq $full -or $_ -like "*\$env:COMPUTERNAME\$($u.Name)" }
             $logon = if ($u.LastLogon) { 'last logon ' + (Get-Date $u.LastLogon -Format 'dd.MM.yyyy') } else { 'never logged on' }
-            $lines += Row $u.Name $(if ($isAdm) { 1 } else { 0 }) $(if ($u.Enabled) { 1 } else { 0 }) "local · $logon"
+            $lines += Row $u.Name $(if ($isAdm) { 1 } else { 0 }) $(if ($u.Enabled) { 1 } else { 0 }) "local - $logon"
         }
     } catch { }
     # Domenebrukere og -grupper i Administratorer
@@ -368,6 +414,7 @@ function Invoke-Run {
     $script:Conf = $c
     $script:InsecureMode = $c['INSECURE'] -eq '1'
     if ($script:InsecureMode) { Set-Insecure }
+    if (-not (Test-Path $SignXml)) { try { Set-SignKey $c['URL'] '' } catch { } }   # portalen har fått signeringsnøkkel: fest den
     $report = Build-Report
     $r = Invoke-Post ($c['URL'] + '/agent.php?a=report') $report @{ Authorization = 'Bearer ' + $c['TOKEN'] }
     switch ($r.Code) {
@@ -392,6 +439,7 @@ function Invoke-Poll {
     $boot = 0
     try { $boot = [DateTimeOffset]::new((Get-CimInstance Win32_OperatingSystem).LastBootUpTime).ToUnixTimeSeconds() } catch { }
     $st = @("version=$AgentVersion", "boot=$boot", "last_run=$last", ('transport=' + (Get-Transport $c)))
+    try { $st += 'sign=' + $(if (Test-Path $SignXml) { 'pinned ' + (Get-SignFp (Get-Content -Path $SignXml -Raw)) } else { 'none' }) } catch { }
     if (Test-Path $ErrFile) { $st += 'error=' + ((Get-Content -Path $ErrFile -Raw) -replace '[\r\n]', ' ').Trim() }
     $r = Invoke-Post ($c['URL'] + '/agent.php?a=poll') (($st -join "`n") + "`n") @{ Authorization = 'Bearer ' + $c['TOKEN'] }
     if ($r.Code -ne 200) {
@@ -416,6 +464,10 @@ function Update-Self($c, [string]$body) {
         $errs = $null
         [void][Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$errs)
         if ($errs.Count -gt 0 -or $text -notmatch "(?m)^\`$AgentVersion = $latest\s*$") { throw 'the downloaded file is invalid' }
+        if (-not (Test-Signed $tmp ($c['URL'] + '/agent/linkportal-agent.ps1'))) {
+            try { Set-Content -Path $ErrFile -Encoding UTF8 -Value ('{0} update refused: the signature of linkportal-agent.ps1 is missing or invalid' -f [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) } catch { }
+            throw 'the signature is missing or invalid'
+        }
         Move-Item -Path $tmp -Destination $Script -Force
         Write-Log "updated from v$AgentVersion to v$latest"
         & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Script -Setup | Out-Null
@@ -450,6 +502,8 @@ function Invoke-Install {
     # Egen mappe som bare SYSTEM og administratorer kan lese (token ligger her)
     New-Item -ItemType Directory -Path $Dir -Force | Out-Null
     & icacls.exe $Dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+    if ($SignFp -and $SignFp -notmatch '^[A-Fa-f0-9]{64}$') { throw '-SignFp must be 64 hex characters (from "Add agent")' }
+    Set-SignKey $base $SignFp
 
     Write-Log "enrolling with $base ..."
     $meta = "LPAGENT $AgentVersion`n" + ((Get-Meta) -join "`n") + "`n"

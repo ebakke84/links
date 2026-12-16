@@ -2,6 +2,15 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.16.0 – 2026-12-16
+
+- **Signed agent updates (agent v9).** Sign the agent scripts with `./bin/sign-agent.sh` on a trusted machine – the private key never touches the portal. Agents then only install updates signed with your key, so a compromised portal or repository cannot push code to the machines.
+  - The install commands under Add agent check the key fingerprint and the signature before anything runs, and pin the key.
+  - Agents installed earlier pin the key themselves at the next hourly report.
+  - If the signatures do not match the scripts, the portal stops offering updates and says so in Security → Agents and in install.sh.
+  - A refused update is reported by the agent and shown on its detail page and in the system log.
+- **Fix:** if the CVE lookup (OSV) fails, the CVE findings from the last successful lookup are kept for packages with the same version. Before, they were marked resolved and then reopened at the next report, with false events and notifications.
+
 ## 1.15.0 – 2026-12-16
 
 - **Security is now in English – the whole portal is English only.** All tabs (Overview, Findings, Devices, Network scan, Agents, Report, Settings), help texts, filters, the report, CSV export, notifications to Teams/Slack and the messages from the scanner and the hourly job.

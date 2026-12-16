@@ -8,7 +8,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/vuln.php';
 
 const AGENT_VERSION_MIN   = 1;
-const AGENT_LATEST        = 8;                 // agentene oppdaterer seg selv når portalen har en nyere versjon
+const AGENT_LATEST        = 9;                 // agentene oppdaterer seg selv når portalen har en nyere versjon
 const AGENT_ONLINE_SEC    = 3 * 3600;          // rapporterer hver time – borte etter 3 t uten rapport (agenter før v2)
 const AGENT_CONTACT_SEC   = 10 * 60;           // spør hvert minutt – borte etter 10 min uten kontakt
 const AGENT_MAX_REPORT    = 8 * 1024 * 1024;
@@ -111,10 +111,11 @@ function agents_request_check(array $ids): void {
 function agent_contact_save(array $a, string $raw, string $ip): void {
     $id = (string)$a['id'];
     $in = [];
-    foreach (explode("\n", substr($raw, 0, 2048)) as $l) if (preg_match('/^(version|boot|last_run|error|transport)=(.*)$/', trim($l), $m)) $in[$m[1]] = str_cut($m[2], 300);
+    foreach (explode("\n", substr($raw, 0, 2048)) as $l) if (preg_match('/^(version|boot|last_run|error|transport|sign)=(.*)$/', trim($l), $m)) $in[$m[1]] = str_cut($m[2], 300);
     $old = agent_contact($id);
     $c = ['t' => time(), 'ip' => $ip, 'version' => (int)($in['version'] ?? 0), 'boot' => (int)($in['boot'] ?? 0),
-          'last_run' => (int)($in['last_run'] ?? 0), 'error' => (string)($in['error'] ?? ''), 'transport' => (string)($in['transport'] ?? '')];
+          'last_run' => (int)($in['last_run'] ?? 0), 'error' => (string)($in['error'] ?? ''), 'transport' => (string)($in['transport'] ?? ''),
+          'sign' => preg_match('/^(pinned [A-F0-9]{64}|none)$/', (string)($in['sign'] ?? '')) ? (string)$in['sign'] : ''];
     $name = agent_display($a);
     if ($old && $c['boot'] && $old['boot'] && abs($c['boot'] - $old['boot']) > 120) lplog('agent', 'info', "$name has restarted", ['id' => $id]);
     if ($old && $old['t'] < time() - AGENT_CONTACT_SEC) lplog('agent', 'ok', "$name is in contact again after " . round((time() - $old['t']) / 60) . ' min', ['id' => $id]);
@@ -282,6 +283,49 @@ const AGENT_TRANSPORT = [
     'https-pinned'     => ['ok',   'Portal CA', 'Encrypted, and the certificate is verified against the portal’s own CA.'],
     'https'            => ['ok',   'HTTPS', 'Encrypted and the certificate is verified.'],
 ];
+// ---------------------------------------------------------------------
+//  Signerte agentoppdateringer
+// ---------------------------------------------------------------------
+// Agentskriptene signeres med bin/sign-agent.sh på en maskin du stoler på (nøkkelen er aldri på portalen).
+// Portalen har bare den offentlige nøkkelen (agent/signing-pub.pem) og sjekker signaturene her.
+// Stemmer de ikke, får agentene ikke tilbud om oppdatering – og agenter med festet nøkkel nekter uansett.
+const AGENT_SIGN_FILES = ['linkportal-agent.sh', 'linkportal-agent.ps1'];
+
+/** Fingeravtrykk: SHA-256 av RSA-modulus som store heks-tegn (samme regel i sign-agent.sh og agentene) */
+function agent_sign_fp_of(string $pem): ?string {
+    $k = @openssl_pkey_get_public($pem);
+    $d = $k ? openssl_pkey_get_details($k) : null;
+    if (!$d || ($d['type'] ?? -1) !== OPENSSL_KEYTYPE_RSA || empty($d['rsa']['n'])) return null;
+    $hex = preg_replace('/^(00)+/', '', strtoupper(bin2hex($d['rsa']['n'])));
+    return strtoupper(hash('sha256', $hex));
+}
+
+/** ['on' => bool, 'fp' => string, 'ok' => bool, 'bad' => [filer], 'bits' => int] */
+function agent_signing(): array {
+    static $c = null;
+    if ($c !== null) return $c;
+    $dir = __DIR__ . '/agent/';
+    $pem = @file_get_contents($dir . 'signing-pub.pem');
+    if ($pem === false || trim($pem) === '') return $c = ['on' => false, 'fp' => '', 'ok' => false, 'bad' => [], 'bits' => 0];
+    $fp = agent_sign_fp_of($pem);
+    $key = $fp ? openssl_pkey_get_public($pem) : false;
+    $bad = [];
+    foreach (AGENT_SIGN_FILES as $f) {
+        $data = @file_get_contents($dir . $f);
+        $sig = base64_decode(trim((string)@file_get_contents($dir . $f . '.sig')), true);
+        if (!$key || $data === false || !$sig || openssl_verify($data, $sig, $key, OPENSSL_ALGO_SHA256) !== 1) $bad[] = $f;
+    }
+    if (!is_file($dir . 'signing-pub.xml')) $bad[] = 'signing-pub.xml';
+    return $c = ['on' => true, 'fp' => (string)$fp, 'ok' => $fp !== null && !$bad, 'bad' => $bad,
+                 'bits' => $key ? (int)(openssl_pkey_get_details($key)['bits'] ?? 0) : 0];
+}
+
+/** Versjonen agentene får tilbud om. Med signering på, men ugyldige signaturer, tilbys ingen oppdatering. */
+function agent_latest_offered(): int {
+    $s = agent_signing();
+    return $s['on'] && !$s['ok'] ? 0 : AGENT_LATEST;
+}
+
 /** SSL-oppsettet fra install.sh (tls.json) */
 function portal_tls(): array {
     static $c = null;
@@ -446,6 +490,23 @@ function agent_eol(array $m): ?array {
 }
 
 /** Regn ut funn for agenten (kjøres etter at agenten har fått svar) */
+/**
+ * CVE-funn fra forrige behandling som fortsatt gjelder: samme kildepakke med samme versjon.
+ * Er pakken oppgradert eller borte, slippes funnet (det kan være rettet – neste vellykkede OSV-oppslag avgjør).
+ */
+function agent_keep_cve_findings(array $old, array $src): array {
+    $out = [];
+    foreach ($old as $f) {
+        if (($f['kind'] ?? '') !== 'cve' || !preg_match('/^pkg:([^@]+)@/', (string)($f['key'] ?? ''), $m)) continue;
+        $pkg = $m[1];
+        // Versjonen funnet gjaldt: eget felt fra 1.16, ellers fra tittelen «pakke versjon – …»
+        $ver = (string)($f['pkgver'] ?? (preg_match('/^' . preg_quote($pkg, '/') . ' (\S+) – /u', (string)$f['title'], $t) ? $t[1] : ''));
+        if ($ver === '' || ($src[$pkg] ?? null) !== $ver) continue;
+        $out[$f['key']] = $f + ['pkgver' => $ver, 'pkg' => $pkg];
+    }
+    return $out;
+}
+
 function agent_process(string $id): void {
     $data = agent_data($id);
     if (!$data || empty($data['report'])) return;
@@ -460,13 +521,13 @@ function agent_process(string $id): void {
     $covered = [];
     $eco = $fam === 'linux' ? osv_ecosystem($m) : null;
     if ($eco) {
+        $src = [];
+        foreach ($r['packages'] as $p) {
+            $n = $p['source'] !== '' ? $p['source'] : $p['name'];
+            $v = $p['source_version'] !== '' ? $p['source_version'] : $p['version'];
+            if ($n !== '' && $v !== '') $src[$n] = $v;
+        }
         try {
-            $src = [];
-            foreach ($r['packages'] as $p) {
-                $n = $p['source'] !== '' ? $p['source'] : $p['name'];
-                $v = $p['source_version'] !== '' ? $p['source_version'] : $p['version'];
-                if ($n !== '' && $v !== '') $src[$n] = $v;
-            }
             $hits = osv_query($eco, $src);
             $det = osv_details(array_merge([], ...array_values($hits)));
             foreach ($hits as $pkg => $ids) {
@@ -493,10 +554,17 @@ function agent_process(string $id): void {
                 if (count($byCve) > 12) $lines[] = '… and ' . (count($byCve) - 12) . ' more';
                 $add("pkg:$pkg@$fix", $sev, "$pkg {$src[$pkg]} – " . count($byCve) . ' known vulnerabilit' . (count($byCve) === 1 ? 'y' : 'ies'),
                     implode("\n", $lines), "Update to $fix or newer (apt upgrade).", array_keys($byCve), 'cve');
+                $find["pkg:$pkg@$fix"]['pkgver'] = $src[$pkg];
             }
             $osv['status'] = 'ok';
         } catch (Throwable $e) {
             $osv['status'] = 'error: ' . $e->getMessage();
+            // OSV svarte ikke: behold CVE-funnene fra forrige vellykkede oppslag for pakker som har samme versjon,
+            // ellers blir de «løst» nå og «gjenåpnet» ved neste rapport (falske hendelser og varsler)
+            $kept = agent_keep_cve_findings((array)($data['findings'] ?? []), $src);
+            foreach ($kept as $k => $f) { $find[$k] = $f; $covered[$f['pkg']] = true; unset($find[$k]['pkg']); }
+            if (isset($data['osv']['vulns'])) $osv['vulns'] = count($kept);
+            $osv['kept'] = count($kept);
         }
     }
 

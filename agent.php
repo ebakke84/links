@@ -40,7 +40,7 @@ try {
         $agent = preg_match('/^Bearer\s+([a-f0-9]{64})$/i', trim($auth), $m) ? agent_by_token(strtolower($m[1])) : null;
         if (!$agent) { lplog_throttled("agent401:$ip", 3600, 'agent', 'warn', "Unknown or revoked agent from $ip"); agent_out(401, 'error=unknown or revoked agent – enrol again'); }
         agent_contact_save($agent, $raw, $ip);
-        agent_out(200, 'run=' . (agent_check_pending($agent) ? 1 : 0) . "\nlatest=" . AGENT_LATEST);
+        agent_out(200, 'run=' . (agent_check_pending($agent) ? 1 : 0) . "\nlatest=" . agent_latest_offered());
     }
 
     if ($a === 'report') {
@@ -54,7 +54,7 @@ try {
 
         // Svar agenten med en gang, regn ut funn (OSV-oppslag kan ta litt tid) etterpå
         ignore_user_abort(true);
-        echo "ok\nlatest=" . AGENT_LATEST . "\n";
+        echo "ok\nlatest=" . agent_latest_offered() . "\n";
         if (function_exists('fastcgi_finish_request')) fastcgi_finish_request();
         @set_time_limit(110);   // under request_terminate_timeout (120 s) i PHP-FPM-poolen
         agent_process($agent['id']);

@@ -56,9 +56,13 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
     <div><dt>Updates</dt><dd><?= (int)($d['updates_security'] ?? 0) ?> security · <?= (int)($d['updates_total'] ?? 0) ?> total<?= ($m['reboot_required'] ?? '0') === '1' ? ' · <span class="tag warn">reboot</span>' : '' ?></dd></div>
     <div><dt>Last updated</dt><dd><?= !empty($m['last_upgrade']) ? h(date('d.m.Y', (int)$m['last_upgrade'])) : '–' ?></dd></div>
     <div><dt>Supported until</dt><dd><?= !empty($d['eol']) ? h(date('d.m.Y', (int)$d['eol']['ts'])) : '<span class="muted">unknown</span>' ?></dd></div>
-    <div><dt>CVE database</dt><dd><?= h(($d['osv']['status'] ?? '–') === 'ok' ? 'OSV · ' . ($d['osv']['eco'] ?? '') . ((int)($d['osv']['unfixed'] ?? 0) ? ' · ' . (int)$d['osv']['unfixed'] . ' without a fix yet' : '') : (($ag['os_family'] ?? '') === 'windows' ? 'Windows Update' : ($d['osv']['status'] ?? '–'))) ?></dd></div>
+    <div><dt>CVE database</dt><dd><?= h(($d['osv']['status'] ?? '–') === 'ok' ? 'OSV · ' . ($d['osv']['eco'] ?? '') . ((int)($d['osv']['unfixed'] ?? 0) ? ' · ' . (int)$d['osv']['unfixed'] . ' without a fix yet' : '') : (($ag['os_family'] ?? '') === 'windows' ? 'Windows Update' : ($d['osv']['status'] ?? '–'))) ?><?php if (isset($d['osv']['kept'])): ?> <span class="muted small">· <?= (int)$d['osv']['kept'] ?> findings kept from the last successful lookup</span><?php endif; ?></dd></div>
     <?php $tp = AGENT_TRANSPORT[$ag['transport'] ?? ''] ?? null; ?>
     <div><dt>Connection</dt><dd><?php if ($tp): ?><span class="tag <?= $tp[0] === 'ok' ? 'ok-t' : $tp[0] ?>"><?= h($tp[1]) ?></span> <?= help($tp[2]) ?><?php else: ?><span class="muted">unknown until the next report</span><?php endif; ?></dd></div>
+    <?php $sgn = (string)($contact['sign'] ?? ''); $sgp = agent_signing(); ?>
+    <div><dt>Update signing</dt><dd><?php if (str_starts_with($sgn, 'pinned ')): $kfp = substr($sgn, 7); ?><span class="tag <?= $sgp['on'] && $kfp !== $sgp['fp'] ? 'gone' : 'ok-t' ?>">Key pinned</span> <span class="mono small muted"><?= h(substr($kfp, 0, 16)) ?>…</span><?= $sgp['on'] && $kfp !== $sgp['fp'] ? ' <span class="small bad">– another key than the portal’s, so updates are refused. Reinstall with the command under Add agent.</span>' : '' ?>
+      <?php elseif ($sgn === 'none'): ?><span class="tag warn">No key pinned</span><?= help('Updates are installed without a signature check. The agent pins the key by itself at the next hourly report once the portal has one (bin/sign-agent.sh).') ?>
+      <?php else: ?><span class="muted">unknown (agent older than v9)</span><?php endif; ?></dd></div>
     <div><dt>Agent</dt><dd>v<?= h($m['agent_version'] ?? '?') ?> · enrolled <?= h(date('d.m.Y', (int)($ag['created'] ?? 0))) ?></dd></div>
   </dl>
 </div>
@@ -235,6 +239,21 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
     </tbody>
   </table>
 </div>
+<?php $sg = agent_signing();
+  $pinned = 0; $mismatch = 0;
+  foreach ($list as $ax) { $cx = (string)(agent_contact($ax['id'])['sign'] ?? ''); if (str_starts_with($cx, 'pinned ')) { $pinned++; if ($sg['on'] && substr($cx, 7) !== $sg['fp']) $mismatch++; } } ?>
+<div class="card sign-card">
+  <h2>Signed agent updates <?= help("Agents update themselves from the portal and run as root/SYSTEM. With signing, an agent only installs a new version that is signed with your key – so a compromised portal or repository cannot push code to the machines.\nThe private key never touches the portal: run ./bin/sign-agent.sh on a trusted machine (your Mac), commit the public key and the signatures, and deploy as usual.\nNew installs pin the key with the fingerprint in the commands under Add agent. Agents installed earlier pin it themselves at the next hourly report (first use).") ?></h2>
+  <?php if (!$sg['on']): ?>
+  <p class="small"><span class="tag warn">Not set up</span> Agents install updates without a signature check.
+    To turn it on: run <code>./bin/sign-agent.sh</code> in the repo on a trusted machine, <code>git add agent/signing-pub.* agent/*.sig</code>, commit and push, then <code>git pull &amp;&amp; sudo ./install.sh</code> here.</p>
+  <?php elseif (!$sg['ok']): ?>
+  <p class="small bad"><span class="tag gone">Signatures do not match</span> <?= h(implode(', ', $sg['bad'])) ?> – agents are <strong>not offered updates</strong> until the scripts are signed again. Run <code>./bin/sign-agent.sh</code> after changing the agents, commit the .sig files and deploy.</p>
+  <?php else: ?>
+  <p class="small"><span class="tag ok-t">On</span> RSA-<?= (int)$sg['bits'] ?> · key <span class="mono"><?= h(implode(' ', str_split($sg['fp'], 8))) ?></span></p>
+  <?php endif; ?>
+  <?php if ($list): ?><p class="small muted"><?= $pinned ?> of <?= count($list) ?> agents have pinned a key<?= $mismatch ? ' · <b class="bad">' . $mismatch . ' with another key than the portal’s – reinstall them</b>' : '' ?>.</p><?php endif; ?>
+</div>
 <?php endif; ?>
 
 <?php if ($adding): ?>
@@ -264,30 +283,61 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
     <?= help("The CA is name-constrained: it can only issue certificates for the portal's own names and IPs, so it is safe to trust.\nLinux: the CA is stored in /etc/linkportal-agent-ca.crt and used only by the agent.\nWindows: the CA is added to “Trusted Root Certification Authorities” on the machine (PowerShell 5.1 cannot use a custom CA any other way).") ?> <a class="small" href="agent/linkportal-ca.crt" download>Download the CA for your browser</a> <?= help("A green padlock in the browser:\nmacOS: double-click the file, open it in Keychain Access (System), choose “Always Trust”.\nWindows: double-click → Install Certificate → Local Machine → Trusted Root Certification Authorities.\nFirefox: Settings → Privacy & Security → Certificates → Import.\nThe CA can only be used for the portal's own names and IPs.") ?></p>
   <?php endif; ?>
 
+<?php
+  // Kommandoene settes sammen av byggeklosser: (CA) → (signaturkontroll) → installasjon
+  $sg = agent_signing();
+  $sfp = $sg['on'] && $sg['ok'] ? $sg['fp'] : '';
+  $q = fn(string $x) => h($x);
+  // --- Linux ---
+  $lx = [];
+  if ($self) {
+      $lx[] = 'curl -fsSLko /tmp/lp-ca.crt ' . $url . '/agent/linkportal-ca.crt';
+      $lx[] = '[ "$(sed \'/-----/d\' /tmp/lp-ca.crt | base64 -d | sha256sum | cut -d\' \' -f1 | tr a-f A-F)" = "' . $fp . '" ]';
+  }
+  $get = 'curl -fsSL' . ($self ? ' --cacert /tmp/lp-ca.crt' : '');
+  $inst = ' --install --url ' . $url . ' --key ' . $key . ($self ? ' --ca /tmp/lp-ca.crt' : '') . $allowHttp;
+  if ($sfp) {
+      $lx[] = $get . ' -o /tmp/lpa.sh ' . $url . '/agent/linkportal-agent.sh';
+      $lx[] = $get . ' -o /tmp/lpa.sig ' . $url . '/agent/linkportal-agent.sh.sig';
+      $lx[] = $get . ' -o /tmp/lpa.pem ' . $url . '/agent/signing-pub.pem';
+      $lx[] = '[ "$(printf %s "$(openssl rsa -pubin -in /tmp/lpa.pem -noout -modulus | cut -d= -f2 | sed \'s/^\(00\)*//\')" | openssl dgst -sha256 | awk \'{print toupper($NF)}\')" = "' . $sfp . '" ]';
+      $lx[] = 'openssl base64 -d -A -in /tmp/lpa.sig | openssl dgst -sha256 -verify /tmp/lpa.pem -signature /dev/stdin /tmp/lpa.sh';
+      $lx[] = 'sudo bash /tmp/lpa.sh' . $inst . ' --sign-fp ' . $sfp;
+  } else {
+      $lx[] = $get . ' ' . $url . '/agent/linkportal-agent.sh | sudo bash -s --' . $inst;
+  }
+  $linux = implode(" \\\n && ", $lx) . (count($lx) > 1 ? " \\\n || echo \"STOP: " . ($sfp ? ($self ? 'the CA, the signing key or the signature does not match' : 'the signing key or the signature does not match') : 'the CA does not match the fingerprint') . " – not installed\"" : '');
+  // --- Windows (alt i én blokk, så en feil stopper hele kommandoen) ---
+  $wx = [];
+  if ($self) {
+      $wx[] = "\$fp = '$fp'; \$ca = \"\$env:TEMP\\lp-ca.crt\"";
+      $wx[] = "[Net.ServicePointManager]::SecurityProtocol = 'Tls12'";
+      $wx[] = "[Net.ServicePointManager]::ServerCertificateValidationCallback = { \$true }   # only to fetch the CA …";
+      $wx[] = "iwr $url/agent/linkportal-ca.crt -UseBasicParsing -OutFile \$ca";
+      $wx[] = "[Net.ServicePointManager]::ServerCertificateValidationCallback = \$null       # … then everything is verified again";
+      $wx[] = "\$c = New-Object Security.Cryptography.X509Certificates.X509Certificate2 \$ca";
+      $wx[] = "if (([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash(\$c.RawData)) -replace '-') -ne \$fp) { throw 'STOP: the CA does not match the fingerprint' }";
+      $wx[] = "Import-Certificate -FilePath \$ca -CertStoreLocation Cert:\\LocalMachine\\Root | Out-Null";
+  }
+  $wx[] = "iwr $url/agent/linkportal-agent.ps1 -UseBasicParsing -OutFile \$env:TEMP\\lpa.ps1";
+  if ($sfp) {
+      $wx[] = "iwr $url/agent/linkportal-agent.ps1.sig -UseBasicParsing -OutFile \$env:TEMP\\lpa.sig";
+      $wx[] = "iwr $url/agent/signing-pub.xml -UseBasicParsing -OutFile \$env:TEMP\\lpa.xml";
+      $wx[] = "\$sfp = '$sfp'; \$kx = Get-Content \$env:TEMP\\lpa.xml -Raw";
+      $wx[] = "\$m = ([BitConverter]::ToString([Convert]::FromBase64String(([xml]\$kx).RSAKeyValue.Modulus)) -replace '-') -replace '^(00)+'";
+      $wx[] = "if (([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::ASCII.GetBytes(\$m))) -replace '-') -ne \$sfp) { throw 'STOP: the signing key does not match the fingerprint' }";
+      $wx[] = "\$rsa = New-Object Security.Cryptography.RSACryptoServiceProvider; \$rsa.FromXmlString(\$kx)";
+      $wx[] = "if (-not \$rsa.VerifyData([IO.File]::ReadAllBytes(\"\$env:TEMP\\lpa.ps1\"), 'SHA256', [Convert]::FromBase64String((Get-Content \$env:TEMP\\lpa.sig -Raw).Trim()))) { throw 'STOP: the agent is not signed with this key' }";
+  }
+  $wx[] = "powershell -ExecutionPolicy Bypass -File \$env:TEMP\\lpa.ps1 -Install -Url $url -Key $key" . ($self ? ' -CaSha256 $fp' : '') . ($sfp ? ' -SignFp $sfp' : '') . ($httpsOk ? '' : ' -AllowHttp');
+  $windows = count($wx) > 2 ? "& {\n" . implode("\n", $wx) . "\n}" : implode("\n", $wx);
+?>
   <h3>Linux (as root)</h3>
-<?php if ($self): ?>
-  <pre class="mono small code">curl -fsSLko /tmp/lp-ca.crt <?= h($url) ?>/agent/linkportal-ca.crt \
- && [ "$(sed '/-----/d' /tmp/lp-ca.crt | base64 -d | sha256sum | cut -d' ' -f1 | tr a-f A-F)" = "<?= h($fp) ?>" ] \
- && curl -fsSL --cacert /tmp/lp-ca.crt <?= h($url) ?>/agent/linkportal-agent.sh | sudo bash -s -- --install --url <?= h($url) ?> --key <?= h($key) ?> --ca /tmp/lp-ca.crt \
- || echo "STOP: the CA does not match the fingerprint – not installed"</pre>
-<?php else: ?>
-  <pre class="mono small code">curl -fsSL <?= h($url) ?>/agent/linkportal-agent.sh | sudo bash -s -- --install --url <?= h($url) ?> --key <?= h($key) ?><?= $allowHttp ?></pre>
-<?php endif; ?>
+  <pre class="mono small code"><?= h($linux) ?></pre>
   <h3>Windows (PowerShell as administrator)</h3>
-<?php if ($self): ?>
-  <pre class="mono small code">$fp = '<?= h($fp) ?>'; $ca = "$env:TEMP\lp-ca.crt"
-[Net.ServicePointManager]::SecurityProtocol = 'Tls12'
-[Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }   # only to fetch the CA …
-iwr <?= h($url) ?>/agent/linkportal-ca.crt -UseBasicParsing -OutFile $ca
-[Net.ServicePointManager]::ServerCertificateValidationCallback = $null       # … then everything is verified again
-$c = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $ca
-if (([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($c.RawData)) -replace '-') -ne $fp) { throw 'STOP: the CA does not match the fingerprint' }
-Import-Certificate -FilePath $ca -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
-iwr <?= h($url) ?>/agent/linkportal-agent.ps1 -UseBasicParsing -OutFile $env:TEMP\lpa.ps1
-powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url <?= h($url) ?> -Key <?= h($key) ?> -CaSha256 $fp</pre>
-<?php else: ?>
-  <pre class="mono small code">iwr <?= h($url) ?>/agent/linkportal-agent.ps1 -UseBasicParsing -OutFile $env:TEMP\lpa.ps1
-powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url <?= h($url) ?> -Key <?= h($key) ?><?= $httpsOk ? '' : ' -AllowHttp' ?></pre>
+  <pre class="mono small code"><?= h($windows) ?></pre>
+<?php if ($sfp): ?>
+  <p class="small"><span class="tag ok-t">Signed</span> The commands check that the agent is signed with the key <span class="mono fp"><?= h(implode(' ', str_split(substr($sfp, 0, 16), 4))) ?> …</span> before it runs, and the agent pins the key – later updates must be signed with it.</p>
 <?php endif; ?>
   <p class="muted small">If the machines are in other networks than those allowed to reach the portal, let them in with <code>sudo ./install.sh --agent-allow 10.0.0.0/8,…</code>.
   The same hostname is enrolled as the same agent on reinstall, so you can run the command again to switch to HTTPS or a new CA.

@@ -11,6 +11,7 @@
 #   curl -fsSL https://PORTAL/agent/linkportal-agent.sh | sudo bash -s -- --install --url https://PORTAL --key KEY
 #   Troubleshooting: sudo linkportal-agent --status
 #   Self-signed portal: add --ca FILE (the portal CA, see Add agent). Plain http:// requires --allow-http.
+#   Signed updates: --sign-fp FINGERPRINT pins the portal signing key (see Add agent); without it the key is pinned on first use.
 # Other options:
 #   linkportal-agent --run        collect and send now
 #   linkportal-agent --poll       (the timer) send if an hour has passed or the portal asks for it
@@ -19,9 +20,10 @@
 set -uo pipefail
 umask 077
 
-readonly AGENT_VERSION=8
+readonly AGENT_VERSION=9
 readonly CONF=/etc/linkportal-agent.conf
 readonly CAFILE=/etc/linkportal-agent-ca.crt   # portalens egen CA (--tls selfsigned) – brukes bare av agenten
+readonly SIGNPEM=/etc/linkportal-agent-sign.pem # offentlig nøkkel som oppdateringer må være signert med (festet)
 readonly BIN=/usr/local/sbin/linkportal-agent
 readonly UNIT=/etc/systemd/system/linkportal-agent.service
 readonly TIMER=/etc/systemd/system/linkportal-agent.timer
@@ -30,7 +32,7 @@ readonly APT_HOOK=/etc/apt/apt.conf.d/99linkportal-agent
 readonly STATE=/var/lib/linkportal-agent
 readonly INTERVAL=3600
 
-URL="" KEY="" TOKEN="" INSECURE=0 ALLOW_HTTP=0 CA="" MODE=run
+URL="" KEY="" TOKEN="" INSECURE=0 ALLOW_HTTP=0 CA="" SIGN_FP="" MODE=run
 
 die()  { echo "linkportal-agent: $*" >&2; [[ -d ${STATE:-/nonexistent} ]] && printf '%s %s\n' "$(date +%s)" "$*" > "$STATE/last-error" 2>/dev/null; exit 1; }
 info() { echo "linkportal-agent: $*"; }
@@ -58,8 +60,9 @@ while (($#)); do
         --key)       KEY=${2-}; shift ;;
         --insecure)  INSECURE=1 ;;
         --ca)        CA=${2-}; shift ;;
+        --sign-fp)   SIGN_FP=$(tr 'a-f' 'A-F' <<<"${2-}"); shift ;;
         --allow-http) ALLOW_HTTP=1 ;;
-        -h|--help)   sed -n '2,15p' "$0" 2>/dev/null; exit 0 ;;
+        -h|--help)   sed -n '2,19p' "$0" 2>/dev/null; exit 0 ;;
         *) die "unknown option: $1" ;;
     esac
     shift
@@ -284,6 +287,7 @@ build_report() {
 do_run() {
     load_conf
     mkdir -p "$STATE"
+    [[ -s $SIGNPEM ]] || pin_sign_key "" || true   # portalen har fått signeringsnøkkel: fest den (første bruk)
     exec 9>/run/linkportal-agent.lock
     if have flock && ! flock -n 9; then
         # Står låsen fast i over 30 min (en prosess fra en tidligere kjøring som henger), ta den over
@@ -321,6 +325,7 @@ heartbeat() { # livstegn: versjon, oppstart, siste rapport, siste feil
     echo "last_run=$1"
     if [[ -s $STATE/last-error ]]; then echo "error=$(head -c 300 "$STATE/last-error" | tr -d '\r\n')"; fi
     echo "transport=$(transport)"
+    if [[ -s $SIGNPEM ]]; then echo "sign=pinned $(sign_fp "$SIGNPEM")"; else echo "sign=none"; fi
 }
 
 # Hvert minutt: send rapport hvis det er gått en time, eller hvis noen har trykket «Sjekk nå» i portalen
@@ -346,13 +351,45 @@ do_poll() {
     self_update "$HTTP_BODY"
 }
 
+# ---------------------------------------------------------------------------
+#  Signerte oppdateringer: med festet nøkkel godtas bare skript signert med den (bin/sign-agent.sh)
+# ---------------------------------------------------------------------------
+# Fingeravtrykk = SHA-256 av RSA-modulus som store heks-tegn (samme regel på portalen og i Windows-agenten)
+sign_fp() { have openssl || return 1; printf '%s' "$(openssl rsa -pubin -in "$1" -noout -modulus 2>/dev/null | cut -d= -f2 | tr 'a-f' 'A-F' | sed 's/^\(00\)*//' | tr -d '\n')" | openssl dgst -sha256 | awk '{print toupper($NF)}'; }
+
+# Hent portalens offentlige nøkkel og fest den. Med fingeravtrykk må det stemme; uten festes den ved første bruk.
+pin_sign_key() { # $1 = forventet fingeravtrykk (tomt = første bruk)
+    have openssl || { [[ -z $1 ]] && return 0; die "--sign-fp needs openssl"; }
+    local tmp; tmp=$(mktemp)
+    if ! http_get "$URL/agent/signing-pub.pem" "$tmp" || ! grep -q 'BEGIN PUBLIC KEY' "$tmp"; then
+        rm -f "$tmp"; [[ -z $1 ]] && return 0; die "the portal has no signing key (agent/signing-pub.pem)"
+    fi
+    local fp; fp=$(sign_fp "$tmp")
+    if [[ -n $1 && $fp != "$1" ]]; then rm -f "$tmp"; die "the portal signing key does not match --sign-fp (got $fp) – not installed"; fi
+    install -m 0644 -o root -g root "$tmp" "$SIGNPEM.new" && mv "$SIGNPEM.new" "$SIGNPEM"; rm -f "$tmp"
+    info "signed updates: pinned key $fp$([[ -z $1 ]] && echo ' (first use)')"
+}
+
+# 0 = skriptet $1 er signert med den festede nøkkelen ($2 = adressen til skriptet; signaturen ligger på $2.sig)
+verify_signed() {
+    [[ -s $SIGNPEM ]] || return 0
+    have openssl || { info "openssl is missing – cannot verify the signature"; return 1; }
+    local s b; s=$(mktemp); b=$(mktemp)
+    if http_get "$2.sig" "$s" && openssl base64 -d -A -in "$s" -out "$b" 2>/dev/null \
+       && openssl dgst -sha256 -verify "$SIGNPEM" -signature "$b" "$1" >/dev/null 2>&1; then rm -f "$s" "$b"; return 0; fi
+    rm -f "$s" "$b"; info "the signature of $2 is missing or invalid"
+    # Vises i portalen (agentens detaljside og systemloggen) – kan bety at noen har tuklet med agenten på portalen
+    [[ -d $STATE ]] && printf '%s %s\n' "$(date +%s)" "update refused: the signature of $(basename "$2") is missing or invalid" > "$STATE/last-error"
+    return 1
+}
+
 # Portalen sier hvilken versjon som er nyest; last ned og bytt ut oss selv
 self_update() {
     local latest; latest=$(sed -n 's/^latest=//p' <<<"$1" | head -1)
     [[ $latest =~ ^[0-9]+$ ]] && (( latest > AGENT_VERSION )) || return 0
     local tmp; tmp=$(mktemp)
     if http_get "$URL/agent/linkportal-agent.sh" "$tmp" && head -1 "$tmp" | grep -q bash && bash -n "$tmp" \
-       && grep -q "^readonly AGENT_VERSION=$latest\$" "$tmp"; then
+       && grep -q "^readonly AGENT_VERSION=$latest\$" "$tmp" && verify_signed "$tmp" "$URL/agent/linkportal-agent.sh"; then
         install -m 0750 -o root -g root "$tmp" "$BIN"
         rm -f "$tmp"
         info "updated from v$AGENT_VERSION to v$latest"
@@ -432,6 +469,8 @@ do_install() {
         install -m 0644 -o root -g root "$CA" "$CAFILE.new" && mv "$CAFILE.new" "$CAFILE"
         info "using the portal CA ($CAFILE) to verify the certificate"
     fi
+    [[ -z $SIGN_FP || $SIGN_FP =~ ^[A-F0-9]{64}$ ]] || die "--sign-fp must be 64 hex characters (from Add agent)"
+    pin_sign_key "$SIGN_FP"
 
     info "enrolling with $URL …"
     local f; f=$(mktemp)
@@ -446,6 +485,7 @@ do_install() {
     local tmp; tmp=$(mktemp)
     http_get "$URL/agent/linkportal-agent.sh" "$tmp" || die "could not download the agent from $URL/agent/linkportal-agent.sh"
     head -1 "$tmp" | grep -q bash || die "the downloaded agent does not look right"
+    verify_signed "$tmp" "$URL/agent/linkportal-agent.sh" || { rm -f "$tmp"; die "the downloaded agent is not signed with the pinned key – not installed"; }
     install -m 0750 -o root -g root "$tmp" "$BIN"; rm -f "$tmp"
     printf 'URL=%s\nTOKEN=%s\nINSECURE=%s\nALLOW_HTTP=%s\n' "$URL" "$TOKEN" "$INSECURE" "$ALLOW_HTTP" > "$CONF"
     chmod 600 "$CONF"
@@ -457,7 +497,7 @@ do_uninstall() {
     if have systemctl; then
         systemctl disable --now linkportal-agent.timer >/dev/null 2>&1 || true
     fi
-    rm -f "$UNIT" "$TIMER" "$CRON" "$CONF" "$BIN" "$APT_HOOK" "$CAFILE"
+    rm -f "$UNIT" "$TIMER" "$CRON" "$CONF" "$BIN" "$APT_HOOK" "$CAFILE" "$SIGNPEM"
     rm -rf "$STATE"
     have systemctl && systemctl daemon-reload 2>/dev/null
     info "the agent has been removed (delete it in Security → Agents too)"
@@ -467,6 +507,7 @@ do_uninstall() {
 do_status() {
     load_conf
     echo "Agent        : v$AGENT_VERSION, portal $URL ($(transport))"
+    echo "Signing      : $( [[ -s $SIGNPEM ]] && echo "pinned key $(sign_fp "$SIGNPEM" || echo ?)" || echo "no key pinned – updates are not signature-checked")"
     if have systemctl && [[ -d /run/systemd/system ]]; then
         echo "Timer        : $(systemctl is-enabled linkportal-agent.timer 2>&1) / $(systemctl is-active linkportal-agent.timer 2>&1)"
         echo "Next         : $(systemctl show linkportal-agent.timer -p NextElapseUSecRealtime --value 2>/dev/null)"

@@ -33,6 +33,8 @@ readonly OUI=$DATA_DIR/oui.csv
 readonly OUI_URL=https://standards-oui.ieee.org/oui/oui.csv
 SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly SRC_DIR
+# Valgfrie filer: signerte agentoppdateringer (lages med bin/sign-agent.sh på en maskin du stoler på)
+readonly OPT_FILES=(agent/signing-pub.pem agent/signing-pub.xml agent/linkportal-agent.sh.sig agent/linkportal-agent.ps1.sig)
 readonly APP_FILES=(index.php api.php admin.php lib.php dns.php fortigate.php scanner.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE bin/set-password.php bin/scan.php bin/fgt-collect.php agent.php agents.php vuln.php starlink.php agent/linkportal-agent.sh agent/linkportal-agent.ps1 security.php sec_core.php sources/net.php sources/agents.php views/sec-net.php views/sec-agents.php bin/sec-maint.php CHANGELOG.md monitor.php bin/mon-check.php)
 # Navn vi bruker i nginx sin felles http-kontekst – må ikke finnes fra før
 readonly NGINX_NAMES='linkportal_(post_key|post|admin|api|ssl|noquery|from_proxy|https)'
@@ -711,10 +713,18 @@ deploy_code() {
     rm -rf "$new" "$old"
     install -d -o root -g root -m 755 "$new" "$new/bin" "$new/vendor" "$new/agent" "$new/sources" "$new/views"
     for f in "${APP_FILES[@]}"; do install -o root -g root -m 644 "$SRC_DIR/$f" "$new/$f"; done
+    local nopt=0
+    for f in "${OPT_FILES[@]}"; do [[ -f $SRC_DIR/$f ]] && { install -o root -g root -m 644 "$SRC_DIR/$f" "$new/$f"; nopt=$((nopt + 1)); }; done
     [[ -d $APP_DIR ]] && mv "$APP_DIR" "$old"
     mv "$new" "$APP_DIR"
     rm -rf "$old"
     ok "${#APP_FILES[@]} appfiler, root-eid og skrivebeskyttet"
+    if [[ -f $APP_DIR/agent/signing-pub.pem ]]; then
+        if command -v openssl >/dev/null && ( for f in linkportal-agent.sh linkportal-agent.ps1; do
+               openssl base64 -d -A -in "$APP_DIR/agent/$f.sig" 2>/dev/null | openssl dgst -sha256 -verify "$APP_DIR/agent/signing-pub.pem" -signature /dev/stdin "$APP_DIR/agent/$f" >/dev/null 2>&1 || exit 1
+           done ); then ok "agentoppdateringer er signert ($nopt filer)"
+        else warn "signaturene på agentene stemmer ikke – agentene får ikke tilbud om oppdatering. Signer på nytt med bin/sign-agent.sh"; fi
+    fi
     log_install
     if [[ -d $SRC_DIR/.git ]] && command -v git >/dev/null; then ok "versjon $(git -C "$SRC_DIR" rev-parse --short HEAD 2>/dev/null || echo ?)"; fi
     return 0
@@ -853,7 +863,7 @@ app_server_body() {
         echo "        default_type application/x-x509-ca-cert;"
         echo "    }"
     fi
-    echo "    location ~ ^/agent/linkportal-agent\\.(sh|ps1)\$ {"
+    echo "    location ~ ^/agent/(linkportal-agent\\.(sh|ps1)(\\.sig)?|signing-pub\\.(pem|xml))\$ {"
     echo "        auth_basic off;"
     if [[ -n $AGENT_ALLOW ]]; then allow_lines "$AGENT_ALLOW" "        "; fi
     echo "        default_type text/plain;"
