@@ -26,7 +26,11 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `security.php` | Sikkerhet: samlet sårbarhetsoversikt – funn, enheter, nettverksskann, agenter, rapport og innstillinger |
 | `sec_core.php`, `sources/`, `views/` | Rammeverket bak Sikkerhet (funndatabase, enheter, frister, KEV/EPSS, varsler) og kildene som fyller det |
 | `bin/sec-maint.php` | Vedlikehold av Sikkerhet hver time (systemd: `linkportal-sec.timer`) |
-| `monitor.php`, `bin/mon-check.php` | Overvåking fra serveren: ping, TCP, HTTP/HTTPS (systemd: `linkportal-mon.timer`, hvert minutt) |
+| `monitor.php`, `bin/mon-check.php` | Overvåking fra serveren: ping, TCP, HTTP/HTTPS, avhengigheter og vedlikeholdsvinduer (systemd: `linkportal-mon.timer`, hvert minutt) |
+| `store.php` | SQLite-databasen `linkportal.db`: funn, enheter, hendelser og overvåkingshistorikk |
+| `backup.php`, `bin/backup.php` | Full backup av datamappen – nedlasting i Admin → Data og daglig kopi (systemd: `linkportal-backup.timer`) |
+| `mail.php` | E-postvarsling via SMTP (STARTTLS/TLS) |
+| `fgt_vulns.php`, `unifi.php` | Kjente CVE-er i FortiOS (NVD) og UniFi-kontrollere (Integration API) som kilder i Sikkerhet |
 | `agent.php`, `agents.php`, `vuln.php` | Mottak fra agentene, behandling av rapporter (OSV.dev, EOL) og felles funksjoner for funn |
 | `agent/` | Agentene: `linkportal-agent.sh` (Linux) og `linkportal-agent.ps1` (Windows) |
 | `starlink.php`, `bin/fgt-collect.php` | Starlink-telemetri og FortiGate-historikk hvert minutt (systemd: `linkportal-fgt.timer`) |
@@ -199,6 +203,11 @@ sudo ./install.sh --tls selfsigned --tls-san "portal,10.20.0.5"  # flere navn/IP
 | `--no-oui` | Ikke last ned MAC-produsentlisten |
 | `--scanner` / `--no-scanner` | Installer / fjern sårbarhetsskanneren |
 | `--agent-allow LISTE` | Ekstra IP-begrensning i nginx for agent-endepunktet. Vanligvis styrer du dette i **Security → Agents → Tillatte nett** i stedet (se [Agenter](#agenter)) |
+| `--backup-dir MAPPE` | Hvor den daglige backupen legges (standard `/var/backups/linkportal`) |
+| `--backup-keep N` | Hvor mange daglige backuper som beholdes (standard 14) |
+| `--backup-pass-file FIL` | Passfrase for kryptert backup (ved oppsett: kopieres til `/etc/linkportal-backup.pass`; ved `--restore`: brukes til å dekryptere) |
+| `--no-backup` | Ingen daglig backup (fjerner timeren) |
+| `--restore FIL` | Gjenopprett datamappen fra en full backup (`.tar.gz` eller `.tar.gz.enc`) – se [Data og backup](#data-og-backup) |
 | `--reconfigure` | Endre lagrede valg |
 | `--reset-passwords` | Sett nytt basic auth- og admin-passord |
 | `--uninstall [--purge]` | Fjern appen (`--purge`: også lenker/data, logger, systembruker) |
@@ -610,10 +619,19 @@ Monitor-fanen viser overvåking som kjøres **fra serveren** av `linkportal-mon.
 
 **Nede og varsling:**
 - En tjeneste regnes som nede etter et valgt antall feilede sjekker på rad (standard 2), så enkeltstående tap ikke gir alarm.
-- Endringer logges i systemloggen og sendes med en gang til webhooken under Security → Settings → Varsling (kan slås av).
+- Endringer logges i systemloggen og sendes med en gang til webhooken og/eller e-post (Security → Settings → Notifications og E-mail (SMTP)). Kan slås av.
+
+**Avhengigheter (Unreachable):**
+- Hver sjekk kan avhenge av en annen («Depends on» i Admin → Monitoring). Standard er **Automatic**: ping-sjekken for samme vert. Er forelderen nede, vises sjekken som **Unreachable** i stedet for nede, og det sendes ikke varsel for den – du får ett varsel for brannmuren, ikke tjue for alt bak den.
+- Kjeder fungerer (svitsj → brannmur), inntil 6 ledd. Kan slås av med «Use dependencies».
+
+**Vedlikeholdsvinduer:**
+- Admin → Monitoring → Maintenance windows: **én gang** (fra–til, maks 31 dager) eller **ukentlig** (dager og klokkeslett, kan gå over midnatt, f.eks. søn 23:00–02:00).
+- Gjelder alt, eller en liste med verter, IP-er, nett (`10.1.0.0/16`) eller enhetsnavn.
+- I vinduet sjekkes det som vanlig og historikken lagres, men det sendes ikke varsler. Merket **MAINT** vises på forsiden og i Admin. Er noe fortsatt nede når vinduet slutter, kommer det ett varsel «Still down».
 
 **Lagring og tilgang:**
-- Data lagres i `/var/lib/linkportal`: `monitors.json`, `mon-state.json`, `mon-hist/` (14 dager) og `mon-events.jsonl`.
+- Oppsett i `/var/lib/linkportal/monitors.json` og `mon-state.json`. Svartider (14 dager) og hendelser ligger i `linkportal.db`.
 - Tjenesten har bare `CAP_NET_RAW`, som `ping` trenger.
 
 ---
@@ -630,7 +648,7 @@ Monitor-fanen viser overvåking som kjøres **fra serveren** av `linkportal-mon.
 | **Network scan** | Som før (status live, Skann nå/Stopp, mål, tidsplan), nå med kolonnen **Enhet**: har IP-en en agent, vises det med lenke og antall sikkerhetsoppdateringer; ser maskinen ut som en server/PC (SSH, RDP, SMB) uten agent, står det «ingen agent». Pluss **Sammenlign skanninger** mellom to lagrede kjøringer |
 | **Agents** | Som før, med lenke til enheten (alle funn, også fra skann) |
 | **Report** | Utskriftsvennlig rapport (Skriv ut / PDF) for en periode og eventuelt én kunde: score, sammendrag, nye og løste funn, viktigste åpne funn, enheter og akseptert risiko |
-| **Settings** | Frister, varsling, KEV/EPSS, kunder og lokasjoner, og hvilke kilder som er i bruk |
+| **Settings** | Frister, varsling (webhook og e-post), KEV/EPSS, leverandørsårbarheter (FortiOS, UniFi), kunder og lokasjoner, og hvilke kilder som er i bruk |
 
 **Sortering og filter:** klikk på en kolonneoverskrift for å sortere (▲/▼). IP-adresser sorteres som tall og datoer etter tid. Lengre lister har et søkefelt rett over tabellen, som filtrerer mens du skriver. Funn og Enheter har i tillegg filtre øverst, som går på hele databasen: status, alvorlighet, kilde, kunde, lokasjon, KEV, over frist, og med eller uten agent eller åpne funn.
 
@@ -651,23 +669,46 @@ Hvert funn har status **åpen**, **godkjent** eller **løst**, med først sett, 
 
 Begge kan slås av i **Security → Settings**. Serveren må nå `www.cisa.gov` og `api.first.org` (HTTPS ut).
 
+### FortiOS-sårbarheter (Fortinet PSIRT via NVD)
+
+For hver FortiGate under **Admin → FortiGate** leses FortiOS-versjonen over SNMP. Én gang i døgnet per versjon spør portalen [NVD](https://nvd.nist.gov/) hvilke CVE-er som gjelder akkurat den versjonen (CPE `cpe:2.3:o:fortinet:fortios:<versjon>`, der versjonsintervallene i Fortinets data tas med). Bare versjonsnummeret sendes.
+
+- Hver CVE blir et funn på brannmuren, med alvorlighet fra Fortinets CVSS-vurdering, lenke til Fortinet-rådet (`FG-IR-…`) og NVD, og KEV/EPSS som alt annet.
+- Oppgraderer du FortiOS, blir funnene som ikke gjelder den nye versjonen løst ved neste kjøring.
+- Feiler oppslaget, beholdes forrige svar – funnene blir ikke løst av en nettfeil.
+- Uten API-nøkkel tillater NVD 5 kall per 30 sekunder, som holder godt for noen få versjoner. En gratis nøkkel kan legges inn under **Security → Settings → Vendor vulnerabilities** (lagres bare i `nvd.json`, 0600).
+- Serveren må nå `services.nvd.nist.gov` (HTTPS ut).
+
+### UniFi
+
+Legg til kontrollerne under **Security → Settings → UniFi controllers**: navn, adresse og en API-nøkkel.
+
+- Nøkkelen lages i UniFi Network under **Settings → Control Plane → Integrations** (på HostiFi/frittstående kontroller: **Settings → Integrations**). Krever UniFi Network 9.0 eller nyere.
+- Portalen bruker den offisielle **Integration API** og bare leser: sites og enheter (navn, modell, MAC, IP, fastvare og om det finnes en oppdatering). Både UniFi OS-konsoller (`/proxy/network/integration/v1`) og frittstående kontrollere (`/integration/v1`) støttes – riktig sti finnes automatisk.
+- Hver UniFi-enhet blir en enhet i Sikkerhet. Har kontrolleren en fastvareoppdatering for den, blir det et funn (middels).
+- UniFi-enheter kobles til andre enheter bare på **MAC**, ikke IP, fordi samme private IP ofte finnes hos flere kunder.
+- Nøklene ligger bare i `unifi.json` (0600) og vises aldri igjen. Bruk `https://`; «Verify certificate» kan slås av for en konsoll med selvsignert sertifikat på lokalnettet.
+- Leses hver time av `linkportal-sec.timer`, eller med **Test**/**Check now**.
+
 ### Varsling
 
 Webhook til **Microsoft Teams** (Workflows / «Post to a channel when a webhook request is received»), **Slack** eller generisk JSON. Varsler om nye og gjenåpnede funn fra valgt alvorlighet, alltid om KEV (valgfritt), utløpte godkjenninger og agenter som har vært borte lenger enn valgt antall timer – samlet i én melding per time. Valgfri daglig oppsummering. Webhook-adressen lagres bare på serveren.
+
+**E-post (SMTP)** kan brukes i tillegg til eller i stedet for webhooken – både for Sikkerhet og overvåking. Sett opp server, port, sikkerhet (STARTTLS, TLS eller ingen), brukernavn/passord, avsender og mottakere under **Security → Settings → E-mail (SMTP)**, og trykk **Send test e-mail**. Passordet lagres bare i `mail.json` (0600) og vises aldri igjen. Innlogging uten kryptering blir avvist.
 
 ### Kunder og lokasjoner
 
 Lag kunder og lokasjoner med nett (f.eks. `10.20.0.0/16`). Enheter knyttes automatisk til lokasjonen ut fra IP (mest spesifikke nett vinner), eller manuelt på enheten. Funn, enheter og rapport kan filtreres per kunde.
 
-### Flere kilder (f.eks. UniFi)
+### Flere kilder
 
-Sikkerhet er bygget som et rammeverk: nettverksskann og agenter er bare de to første **kildene** (`sources/net.php`, `sources/agents.php`). En ny kilde er én fil som leverer enheter og funn – resten (livsløp, frister, KEV/EPSS, enheter, varsler, rapport) får den gratis. Enheter slås sammen på MAC, IP, agent og vertsnavn, så en UniFi-enhet og et skannet IP blir samme enhet. Se [`sources/README.md`](sources/README.md).
+Sikkerhet er bygget som et rammeverk: nettverksskann, agenter, FortiOS og UniFi er **kilder** (`sources/net.php`, `sources/agents.php`, `sources/fortinet.php`, `sources/unifi.php`). En ny kilde er én fil som leverer enheter og funn – resten (livsløp, frister, KEV/EPSS, enheter, varsler, rapport) får den gratis. Enheter slås sammen på MAC, IP, agent og vertsnavn, så en UniFi-enhet og et skannet IP blir samme enhet. Se [`sources/README.md`](sources/README.md).
 
 ### Hva skriptet setter opp
 
-- `linkportal-sec.timer` (hver time, som brukeren `linkportal`, ikke root): synker kildene, henter KEV/EPSS, sjekker frister og utløpte godkjenninger, og sender varsler. Ingen cron.
+- `linkportal-sec.timer` (hver time, som brukeren `linkportal`, ikke root): henter KEV/EPSS, FortiOS-CVE-er og UniFi-enheter, synker kildene, sjekker frister og utløpte godkjenninger, og sender varsler. Ingen cron.
 - `security.php` i nginx med samme beskyttelse som `admin.php` (`--admin-allow`, rate limiting).
-- Nye datafiler i `/var/lib/linkportal`: `sec-findings.json`, `sec-assets.json`, `sec-orgs.json`, `sec-trend.json`, `sec-events.jsonl`, `sec-kev.json`, `sec-epss.json`, `sec-state.json`.
+- Data i `/var/lib/linkportal`: funn, enheter og hendelser i `linkportal.db` (SQLite), og `sec-orgs.json`, `sec-trend.json`, `sec-kev.json`, `sec-epss.json`, `sec-state.json`, `fgt-vulns.json`, `unifi-cache.json`. Hemmeligheter: `mail.json`, `nvd.json`, `unifi.json` (alle 0600).
 
 ---
 
@@ -730,6 +771,16 @@ sudo ./install.sh
 
 Data i `/var/lib/linkportal` (lenker, innstillinger, oppsett, historikk) røres ikke av `git checkout` eller `install.sh`. Det er bare koden i `/var/www/linkportal` som byttes ut. Ny data som en nyere versjon har laget (f.eks. `agents.json` eller `fgt-hist/`), blir bare liggende ubrukt i en eldre versjon.
 
+### Oppgradere til 1.17 (backup, SQLite, FortiOS, UniFi, avhengigheter, vedlikehold, e-post)
+
+1. `git pull && sudo ./install.sh`. Skriptet installerer `php-sqlite3` og setter opp `linkportal-backup.timer` (daglig, `/var/backups/linkportal`, 14 beholdes). Vil du ikke ha det: `--no-backup`.
+2. Første gang portalen kjører, flyttes funn, enheter, hendelser og overvåkingshistorikk fra JSON-filene til `linkportal.db`. Det tar under et sekund. **JSON-filene blir liggende urørt**, så du kan gå tilbake til 1.16 med `git checkout` (endringer etter oppgraderingen kommer da ikke med).
+3. Kryptert daglig backup (anbefalt – backupen inneholder passord og nøkler): `sudo ./install.sh --backup-pass-file /sti/til/passfrase`. Ta vare på passfrasen et annet sted enn på serveren.
+4. **FortiOS-sårbarheter** er på som standard når du har FortiGates – funnene kommer innen en time (eller trykk **Check now** under Security → Settings). Serveren må nå `services.nvd.nist.gov`.
+5. **UniFi**: legg til kontrollerne under Security → Settings → UniFi controllers.
+6. **E-post**: Security → Settings → E-mail (SMTP).
+7. Overvåking: avhengigheter er på (Automatic = ping-sjekken for samme vert). Status fra før gir ikke nye varsler ved oppgraderingen.
+
 ### Oppgradere til 1.16 (signerte agentoppdateringer, agent v9)
 
 1. `git pull && sudo ./install.sh` på portalen. Agentene oppdaterer seg selv til v9 som før (ingen signering ennå).
@@ -791,7 +842,25 @@ Dette beholdes uendret: lenker, innstillinger, forsideoppsettet, FortiGate-enhet
 
 Alt ligger i `/var/lib/linkportal`. Ved hver endring av lenkene tas en kopi i `backups/`, og de 10 siste beholdes. Lagring skjer atomisk (tmp-fil og så `rename`), så et krasj midt i en skriving ødelegger ikke filen. Under **Admin → Data** kan du laste ned alle lenker som JSON og gjenopprette fra en backup.
 
-Vil du ha kopi utenfor serveren, holder det å ta med `/var/lib/linkportal` i den vanlige backupen.
+Funn, enheter, hendelser og overvåkingshistorikk ligger i SQLite-databasen `linkportal.db` (WAL, tåler at timere og webserveren skriver samtidig). Størrelse og antall rader vises i Admin → Data.
+
+### Full backup
+
+**Admin → Data → Full backup** laster ned hele datamappen som én fil: lenker, innstillinger, oppsett (DNS, FortiGate, overvåking, agenter), databasen og historikk. Sesjoner, låsefiler og cache tas ikke med. Databasen kopieres konsistent (`VACUUM INTO`), også mens den er i bruk.
+
+- **Med passfrase** (minst 12 tegn, anbefalt): filen krypteres med AES-256 og kan bare åpnes med passfrasen. Den kan også dekrypteres uten portalen:
+  ```bash
+  openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -in linkportal-backup-….tar.gz.enc -out backup.tar.gz
+  ```
+- **Uten passfrase** inneholder filen SNMP-passord, SMTP-passord, API-nøkler og agentnøkler i klartekst – behandle den deretter.
+
+**Daglig backup:** `linkportal-backup.timer` legger en kopi i `/var/backups/linkportal` hver natt (ca. 02:47) og beholder de 14 siste (`--backup-dir`, `--backup-keep`). Med `--backup-pass-file` krypteres de. Listen, nedlasting og **Back up now** finnes i Admin → Data. Ta gjerne mappen med i den vanlige backupen av serveren.
+
+**Gjenopprette:**
+```bash
+sudo ./install.sh --restore /var/backups/linkportal/linkportal-backup-20261216-024712-ab12cd.tar.gz.enc
+```
+Skriptet dekrypterer (passfrase fra `--backup-pass-file`, `/etc/linkportal-backup.pass` eller spørsmål), sjekker innholdet, stopper timerne, flytter den nåværende datamappen til `/var/lib/linkportal.pre-restore-<tid>` og pakker ut. TLS- og backupoppsettet på denne serveren beholdes. Den gamle mappen kan slettes når alt virker.
 
 ## Lokal testing
 
