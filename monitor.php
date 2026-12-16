@@ -16,7 +16,7 @@ const MON_INTERVALS = [30 => '30 s', 60 => '1 min', 120 => '2 min', 300 => '5 mi
 const MON_HIST_DAYS = 14;
 const MON_CERT_WARN = 14 * 86400;
 const MON_STATE_NO  = ['up' => 'Oppe', 'down' => 'Nede', 'warn' => 'Advarsel', 'unknown' => 'Venter', 'off' => 'Av'];
-const MON_STATE_EN  = ['up' => 'Up', 'down' => 'Down', 'warn' => 'Warning', 'unknown' => 'Pending', 'off' => 'Off'];   // forsiden og hendelser
+const MON_STATE_EN  = ['up' => 'Up', 'down' => 'Down', 'warn' => 'Warning', 'unknown' => 'Pending', 'off' => 'Off', 'unreach' => 'Unreachable'];   // forsiden og hendelser
 const MON_WEB_PORTS = [80 => 'http', 8080 => 'http', 8000 => 'http', 8008 => 'http', 443 => 'https', 8443 => 'https', 4443 => 'https', 9443 => 'https', 10443 => 'https'];
 
 // ---------------------------------------------------------------------
@@ -24,11 +24,11 @@ const MON_WEB_PORTS = [80 => 'http', 8080 => 'http', 8000 => 'http', 8008 => 'ht
 // ---------------------------------------------------------------------
 function mon_conf(): array {
     $c = (array)read_json('monitors.json', []);
-    return ['monitors' => (array)($c['monitors'] ?? []), 'link_off' => (array)($c['link_off'] ?? []),
-            'settings' => array_merge(['links' => true, 'fails' => 2, 'notify' => true, 'timeout' => 5], (array)($c['settings'] ?? []))];
+    return ['monitors' => (array)($c['monitors'] ?? []), 'link_off' => (array)($c['link_off'] ?? []), 'maint' => (array)($c['maint'] ?? []),
+            'settings' => array_merge(['links' => true, 'fails' => 2, 'notify' => true, 'timeout' => 5, 'deps' => true], (array)($c['settings'] ?? []))];
 }
 function mon_update(callable $fn): void {
-    update_json('monitors.json', fn($d) => $fn(['monitors' => (array)($d['monitors'] ?? []), 'link_off' => (array)($d['link_off'] ?? []), 'settings' => (array)($d['settings'] ?? [])]));
+    update_json('monitors.json', fn($d) => $fn(['monitors' => (array)($d['monitors'] ?? []), 'link_off' => (array)($d['link_off'] ?? []), 'maint' => (array)($d['maint'] ?? []), 'settings' => (array)($d['settings'] ?? [])]));
 }
 
 function mon_valid_host(string $h): bool {
@@ -54,6 +54,7 @@ function mon_clean(array $in): array {
         'enabled' => !isset($in['enabled']) || (bool)$in['enabled'],
         'src' => in_array($in['src'] ?? '', ['manual', 'scan'], true) ? $in['src'] : 'manual',
         'via' => 'portal',
+        'parent' => preg_match('/^(none|[a-z0-9]{1,40})$/', (string)($in['parent'] ?? '')) ? (string)$in['parent'] : '',
     ];
 }
 function mon_key(array $m): string { return $m['type'] . '|' . $m['host'] . '|' . (int)$m['port']; }
@@ -207,7 +208,12 @@ function mon_events(?string $id = null, int $max = 50): array {
 function mon_public(): array {
     $st = mon_state();
     $out = [];
-    foreach (mon_all() as $id => $m) {
+    $conf = mon_conf();
+    $mons = mon_all();
+    $now = time();
+    foreach ($mons as $id => $m) {
+        $mw = mon_in_maint($m, $conf, $now);
+        $pid = mon_parent($m, $mons);
         $s = $st[$id] ?? [];
         $state = empty($m['enabled']) ? 'off' : (string)($s['st'] ?? 'unknown');
         $out[] = ['id' => (string)$id, 'name' => $m['name'] !== '' ? $m['name'] : mon_target($m), 'type' => $m['type'], 'target' => mon_target($m),
@@ -215,6 +221,7 @@ function mon_public(): array {
                   'ms' => $s['ms'] ?? null, 'err' => (string)($s['err'] ?? ''), 'code' => (int)($s['code'] ?? 0), 'last' => (int)($s['last'] ?? 0),
                   'cert_end' => $s['cert_end'] ?? null, 'up24' => mon_uptime($s, 1), 'up7' => mon_uptime($s, 7),
                   'hist' => array_values((array)($s['hist'] ?? [])), 'interval' => (int)$m['interval'],
+                  'maint' => $mw ? (string)$mw['name'] : '', 'parent' => $pid !== null ? ($mons[$pid]['name'] !== '' ? $mons[$pid]['name'] : mon_target($mons[$pid])) : '',
                   'url' => $m['src'] === 'link' ? $m['link_url'] : (in_array($m['type'], ['http', 'https'], true) ? mon_target($m) : '')];
     }
     usort($out, fn($a, $b) => [strtolower($a['group']), $a['host'], $a['type'] !== 'ping', $a['name']] <=> [strtolower($b['group']), $b['host'], $b['type'] !== 'ping', $b['name']]);
@@ -327,24 +334,53 @@ function mon_tick(bool $all = false): int {
     if (!$due) return 0;
     $res = mon_run($due, max(2, min(15, (int)$conf['settings']['timeout'])));
     $failsDown = max(1, min(5, (int)$conf['settings']['fails']));
-    $events = []; $points = [];
-    update_json('mon-state.json', function ($all) use ($res, $due, $now, $failsDown, &$events, &$points, $mons) {
+    $deps = !empty($conf['settings']['deps']);
+    $events = []; $points = []; $notify = [];
+    update_json('mon-state.json', function ($all) use ($res, $due, $now, $failsDown, $deps, $conf, &$events, &$points, &$notify, $mons) {
+        // 1. Rå status for sjekkene som ble kjørt nå
+        $raw = [];
         foreach ($res as $id => $r) {
             $m = $due[$id];
-            $s = $all[$id] ?? ['st' => 'unknown', 'since' => $now, 'fails' => 0, 'hist' => [], 'days' => []];
-            $prev = $s['st'];
+            $s = $all[$id] ?? null;
+            $isNew = $s === null;
+            $s ??= ['st' => 'unknown', 'since' => $now, 'fails' => 0, 'hist' => [], 'days' => []];
+            // Status fra før denne versjonen: regn det som allerede varslet, så oppgraderingen ikke sender varsler på nytt
+            if (!$isNew && !isset($s['v'])) $s['ntf'] = in_array($s['st'], ['up', 'down', 'warn'], true) ? $s['st'] : null;
+            $s['v'] = 2;
+            $prev = $s['st'] === 'unreach' ? 'down' : $s['st'];
             $certWarn = $r['ok'] && $r['cert_end'] && $r['cert_end'] < $now + MON_CERT_WARN;
             if ($r['ok']) { $s['fails'] = 0; $new = $certWarn ? 'warn' : 'up'; }
             else { $s['fails'] = (int)$s['fails'] + 1; $new = $s['fails'] >= $failsDown ? 'down' : ($prev === 'unknown' ? 'unknown' : $prev); }
+            $raw[$id] = [$s, $new, $r];
+        }
+        // 2. Avhengigheter: nede fordi sjekken den avhenger av er nede → «unreachable» (ikke eget varsel)
+        $eff = [];
+        $resolve = function (string $id, int $depth = 0) use (&$resolve, &$eff, $raw, $all, $mons, $deps): string {
+            if (isset($eff[$id])) return $eff[$id];
+            $st = isset($raw[$id]) ? $raw[$id][1] : (string)($all[$id]['st'] ?? 'unknown');
+            if ($deps && $depth < 6 && in_array($st, ['down', 'unreach'], true) && isset($mons[$id]) && ($pid = mon_parent($mons[$id], $mons)) !== null) {
+                if (in_array($resolve($pid, $depth + 1), ['down', 'unreach'], true)) $st = 'unreach';
+                elseif ($st === 'unreach') $st = 'down';
+            }
+            return $eff[$id] = $st;
+        };
+        // 3. Overganger, historikk og hendelser
+        foreach ($raw as $id => [$s, $raw1, $r]) {
+            $m = $due[$id];
+            $new = $resolve((string)$id);
+            $prev = $s['st'];
+            $name = $m['name'] !== '' ? $m['name'] : mon_target($m);
             if ($new !== $prev && !($prev === 'unknown' && $new === 'up')) {
-                $name = $m['name'] !== '' ? $m['name'] : mon_target($m);
+                $pid = $new === 'unreach' ? mon_parent($m, $mons) : null;
                 $msg = match ($new) {
-                    'down' => 'Down – ' . ($r['err'] ?: 'not responding'),
-                    'up'   => 'Up again' . ($prev === 'down' && $s['since'] ? ' after ' . mon_fmt_dur($now - (int)$s['since']) : ''),
-                    'warn' => $r['cert_end'] < $now ? 'Certificate has expired' : 'Certificate expires ' . date('d.m.Y', (int)$r['cert_end']),
-                    default => MON_STATE_EN[$new] ?? $new,
+                    'down'    => 'Down – ' . ($r['err'] ?: 'not responding'),
+                    'unreach' => 'Unreachable – depends on “' . ($pid && isset($mons[$pid]) ? ($mons[$pid]['name'] !== '' ? $mons[$pid]['name'] : mon_target($mons[$pid])) : '?') . '”, which is down',
+                    'up'      => 'Up again' . (in_array($prev, ['down', 'unreach'], true) && $s['since'] ? ' after ' . mon_fmt_dur($now - (int)$s['since']) : ''),
+                    'warn'    => $r['cert_end'] < $now ? 'Certificate has expired' : 'Certificate expires ' . date('d.m.Y', (int)$r['cert_end']),
+                    default   => MON_STATE_EN[$new] ?? $new,
                 };
-                $events[] = ['t' => $now, 'id' => $id, 'name' => $name, 'target' => mon_target($m), 'st' => $new, 'prev' => $prev, 'msg' => $msg];
+                $events[] = ['t' => $now, 'id' => $id, 'name' => $name, 'target' => mon_target($m), 'st' => $new, 'prev' => $prev, 'msg' => $msg,
+                             'maint' => mon_in_maint($m, $conf, $now) !== null];
             }
             if ($new !== $prev) $s['since'] = $now;
             $s['st'] = $new;
@@ -357,6 +393,26 @@ function mon_tick(bool $all = false): int {
             $all[$id] = $s;
             $points[] = [$id, $now, $r['ok'] ? $r['ms'] : null];
         }
+        // 4. Varsling: når status avviker fra det som sist ble varslet – utenom vedlikehold og «unreachable».
+        //    Slik kommer et varsel også når et vedlikeholdsvindu slutter og noe fortsatt er nede.
+        foreach ($mons as $id => $m) {
+            if (!isset($all[$id])) continue;
+            $s = &$all[$id];
+            $st = (string)$s['st'];
+            if (in_array($st, ['unknown', 'unreach'], true) || mon_in_maint($m, $conf, $now) !== null) { unset($s); continue; }
+            $ntf = $s['ntf'] ?? null;
+            if ($ntf === null && $st === 'up') { $s['ntf'] = 'up'; unset($s); continue; }   // ny sjekk som er oppe: ikke noe å si
+            if ($st !== $ntf && !($ntf === null && $st === 'up')) {
+                $name = $m['name'] !== '' ? $m['name'] : mon_target($m);
+                $ev = null;
+                foreach ($events as $e) if ($e['id'] === $id) $ev = $e;
+                $msg = $ev['msg'] ?? match ($st) { 'down' => 'Still down – ' . ($s['err'] ?: 'not responding'), 'up' => 'Up', 'warn' => 'Certificate warning', default => $st };
+                if ($st === 'up' && $ntf === null) { $s['ntf'] = 'up'; unset($s); continue; }
+                $notify[] = ['t' => $now, 'id' => $id, 'name' => $name, 'target' => mon_target($m), 'st' => $st, 'msg' => $msg];
+                $s['ntf'] = $st;
+            }
+            unset($s);
+        }
         // Sjekker som er fjernet eller slått av, glemmes i status
         foreach (array_keys($all) as $id) if (!isset($mons[$id])) unset($all[$id]);
         return $all;
@@ -365,10 +421,102 @@ function mon_tick(bool $all = false): int {
     mh_add($points);
     if ($events) {
         ev_add('mon', $events);
-        foreach ($events as $e) lplog('monitor', ['down' => 'err', 'up' => 'ok', 'warn' => 'warn'][$e['st']] ?? 'info', "{$e['name']} ({$e['target']}): {$e['msg']}");
-        if ($conf['settings']['notify']) mon_notify($events);
+        foreach ($events as $e) lplog('monitor', ['down' => 'err', 'up' => 'ok', 'warn' => 'warn'][$e['st']] ?? 'info', "{$e['name']} ({$e['target']}): {$e['msg']}" . (!empty($e['maint']) ? ' (maintenance)' : ''));
     }
+    if ($notify && $conf['settings']['notify']) mon_notify($notify);
     return count($due);
+}
+
+/** Sjekken $m avhenger av (id), eller null. Valgt for hånd, ellers ping-sjekken for samme vert. */
+function mon_parent(array $m, array $mons): ?string {
+    $p = (string)($m['parent'] ?? '');
+    if ($p === 'none') return null;
+    if ($p !== '' && $p !== $m['id'] && isset($mons[$p])) return $p;
+    if ($m['type'] === 'ping') return null;
+    foreach ($mons as $id => $x) if ($x['type'] === 'ping' && $x['host'] === $m['host'] && (string)$id !== $m['id']) return (string)$id;
+    return null;
+}
+
+// ---------------------------------------------------------------------
+//  Vedlikeholdsvinduer: sjekkene kjører som vanlig, men det varsles ikke
+// ---------------------------------------------------------------------
+const MON_DAYS = [1 => 'Mon', 2 => 'Tue', 3 => 'Wed', 4 => 'Thu', 5 => 'Fri', 6 => 'Sat', 7 => 'Sun'];
+
+/** Vinduet som gjelder for $m nå, eller null */
+function mon_in_maint(array $m, array $conf, int $now): ?array {
+    foreach ((array)($conf['maint'] ?? []) as $w) {
+        if (!mon_maint_active($w, $now)) continue;
+        if (mon_maint_covers($w, $m)) return $w;
+    }
+    return null;
+}
+function mon_maint_active(array $w, int $now): bool {
+    if (($w['kind'] ?? '') === 'once') return $now >= (int)$w['from'] && $now < (int)$w['to'];
+    if (($w['kind'] ?? '') !== 'weekly') return false;
+    [$sh, $sm] = array_map('intval', explode(':', (string)$w['start']));
+    [$eh, $em] = array_map('intval', explode(':', (string)$w['end']));
+    $start = $sh * 60 + $sm; $end = $eh * 60 + $em;
+    $min = (int)date('G', $now) * 60 + (int)date('i', $now);
+    $dow = (int)date('N', $now);
+    $days = array_map('intval', (array)$w['days']);
+    if ($start <= $end) return in_array($dow, $days, true) && $min >= $start && $min < $end;
+    // Over midnatt (f.eks. 23:00–02:00): enten etter start i dag, eller før slutt dagen etter en valgt dag
+    $yesterday = $dow === 1 ? 7 : $dow - 1;
+    return (in_array($dow, $days, true) && $min >= $start) || (in_array($yesterday, $days, true) && $min < $end);
+}
+function mon_maint_covers(array $w, array $m): bool {
+    $scope = trim((string)($w['scope'] ?? ''));
+    if ($scope === '' || $scope === '*') return true;
+    $group = strtolower(mon_group($m));
+    foreach (preg_split('/[\s,]+/', strtolower($scope)) ?: [] as $x) {
+        if ($x === '') continue;
+        if ($x === $m['host'] || $x === $group || (str_contains($x, '/') && mon_ip_in($m['host'], $x))) return true;
+    }
+    return false;
+}
+function mon_ip_in(string $ip, string $cidr): bool {
+    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false) return false;
+    [$net, $bits] = explode('/', $cidr) + [1 => '32'];
+    if (filter_var($net, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false || !ctype_digit($bits) || (int)$bits > 32) return false;
+    $mask = (int)$bits === 0 ? 0 : (~0 << (32 - (int)$bits)) & 0xFFFFFFFF;
+    return (ip2long($ip) & $mask) === (ip2long($net) & $mask);
+}
+/** Lagre et vindu fra skjema */
+function mon_maint_save(array $in): void {
+    $kind = ($in['kind'] ?? '') === 'weekly' ? 'weekly' : 'once';
+    $w = ['id' => bin2hex(random_bytes(4)), 'name' => str_cut(trim(preg_replace('/[\x00-\x1f]/', '', (string)($in['name'] ?? '')) ?? ''), 80),
+          'kind' => $kind, 'scope' => str_cut(trim(preg_replace('/[^A-Za-z0-9.:\/,* _-]/', '', (string)($in['scope'] ?? '')) ?? ''), 500)];
+    if ($kind === 'once') {
+        $from = strtotime((string)($in['from'] ?? '')); $to = strtotime((string)($in['to'] ?? ''));
+        if (!$from || !$to || $to <= $from) throw new RuntimeException('Choose a start and an end after the start.');
+        if ($to - $from > 31 * 86400) throw new RuntimeException('A one-off window can last at most 31 days.');
+        $w += ['from' => $from, 'to' => $to];
+    } else {
+        $days = array_values(array_intersect(array_map('intval', (array)($in['days'] ?? [])), array_keys(MON_DAYS)));
+        $start = (string)($in['start'] ?? ''); $end = (string)($in['end'] ?? '');
+        if (!$days) throw new RuntimeException('Choose at least one weekday.');
+        if (!preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $start) || !preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $end) || $start === $end) throw new RuntimeException('Choose a start and end time (HH:MM).');
+        $w += ['days' => $days, 'start' => $start, 'end' => $end];
+    }
+    if ($w['name'] === '') $w['name'] = $kind === 'once' ? 'Maintenance ' . date('d.m H:i', (int)$w['from']) : 'Weekly maintenance';
+    update_json('monitors.json', function ($d) use ($w) {
+        $d['maint'] = array_values(array_filter((array)($d['maint'] ?? []), fn($x) => ($x['kind'] ?? '') !== 'once' || (int)$x['to'] > time() - 86400));
+        $d['maint'][] = $w;
+        return $d;
+    });
+}
+function mon_maint_delete(string $id): void {
+    update_json('monitors.json', function ($d) use ($id) {
+        $d['maint'] = array_values(array_filter((array)($d['maint'] ?? []), fn($x) => ($x['id'] ?? '') !== $id));
+        return $d;
+    });
+}
+/** Lesbar beskrivelse av når et vindu gjelder */
+function mon_maint_when(array $w): string {
+    if (($w['kind'] ?? '') === 'once') return date('d.m.Y H:i', (int)$w['from']) . ' – ' . date((date('Ymd', (int)$w['from']) === date('Ymd', (int)$w['to']) ? 'H:i' : 'd.m.Y H:i'), (int)$w['to']);
+    $d = array_map('intval', (array)$w['days']);
+    $days = $d === [1, 2, 3, 4, 5, 6, 7] ? 'Every day' : ($d === [1, 2, 3, 4, 5] ? 'Weekdays' : implode(', ', array_map(fn($x) => MON_DAYS[$x], $d)));
+    return "$days {$w['start']}–{$w['end']}";
 }
 
 function mon_fmt_dur(int $s): string {
@@ -379,7 +527,7 @@ function mon_fmt_dur(int $s): string {
 function mon_notify(array $events): void {
     try {
         require_once __DIR__ . '/sec_core.php';
-        if ((sec_settings()['notify']['url'] ?? '') === '') return;
+        if (!sec_notify_configured()) return;
         $lines = array_map(fn($e) => (['down' => '🔴', 'up' => '🟢', 'warn' => '🟡'][$e['st']] ?? '•') . " {$e['name']} ({$e['target']}): {$e['msg']}", $events);
         $down = count(array_filter($events, fn($e) => $e['st'] === 'down'));
         sec_notify_send($down ? "Link Portal: $down service" . ($down > 1 ? 's' : '') . ' down' : 'Link Portal: monitoring change', $lines, $events);

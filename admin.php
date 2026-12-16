@@ -300,11 +300,19 @@ if ($a !== '') {
                 break;
             case 'mon_settings':
                 mon_update(function ($c) {
-                    $c['settings'] = ['links' => isset($_POST['links']), 'notify' => isset($_POST['notify']),
+                    $c['settings'] = ['links' => isset($_POST['links']), 'notify' => isset($_POST['notify']), 'deps' => isset($_POST['deps']),
                                       'fails' => max(1, min(5, (int)($_POST['fails'] ?? 2))), 'timeout' => max(2, min(15, (int)($_POST['timeout'] ?? 5)))];
                     return $c;
                 });
                 flash('Saved.');
+                break;
+            case 'mon_maint_add':
+                mon_maint_save($_POST);
+                flash('Maintenance window saved.');
+                break;
+            case 'mon_maint_delete':
+                mon_maint_delete((string)($_POST['id'] ?? ''));
+                flash('Maintenance window removed.');
                 break;
             case 'mon_run':
                 @set_time_limit(60);
@@ -609,7 +617,8 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     <p class="muted small"><?= count($mons) ?> checks · <?= count(array_filter($mons, fn($m) => !empty($m['enabled']))) ?> active · last run <?= $lastRun ? h(date('d.m H:i:s', $lastRun)) : 'never' ?> · <a href="index.php#monitor">Open Monitor</a></p>
     <form method="post" class="grid"><?= csrf_field() ?><input type="hidden" name="a" value="mon_settings"><input type="hidden" name="p" value="mon">
       <label class="check wide"><input type="checkbox" name="links" <?= $mc['settings']['links'] ? 'checked' : '' ?>> Monitor all links automatically <?= help('Links are checked on the service in the address (https://, ssh://, rdp:// …) or with ping if the address is just a name/IP. Applies to both IP addresses and hostnames, including external ones like www.google.com. A new link shows up immediately and gets its first result within a minute. Single links can be turned off in the list below.') ?></label>
-      <label class="check wide"><input type="checkbox" name="notify" <?= $mc['settings']['notify'] ? 'checked' : '' ?>> Notify when something goes down or comes back up <?= help('Uses the webhook under Security → Settings → Notifications (Teams/Slack). The notification is sent immediately, not batched hourly.') ?></label>
+      <label class="check wide"><input type="checkbox" name="notify" <?= $mc['settings']['notify'] ? 'checked' : '' ?>> Notify when something goes down or comes back up <?= help('Uses the notification channels under Security → Settings → Notifications: webhook (Teams/Slack) and/or e-mail. Sent immediately, not batched hourly. Nothing is sent during a maintenance window – if something is still down when the window ends, you are notified then.') ?></label>
+      <label class="check wide"><input type="checkbox" name="deps" <?= !empty($mc['settings']['deps']) ? 'checked' : '' ?>> Use dependencies <?= help("When a check depends on another check that is down, it is shown as Unreachable and no separate notification is sent – one alert for the firewall instead of one per service behind it.\nAutomatic: TCP/HTTP checks depend on the ping check for the same host. Choose another parent (e.g. the firewall or the VPN) per check under Depends on.") ?></label>
       <label>Down after<select name="fails"><?php for ($i = 1; $i <= 5; $i++): ?><option value="<?= $i ?>" <?= (int)$mc['settings']['fails'] === $i ? 'selected' : '' ?>><?= $i ?> failed check<?= $i > 1 ? 's' : '' ?> in a row</option><?php endfor; ?></select></label>
       <label>Timeout<select name="timeout"><?php foreach ([2, 3, 5, 10, 15] as $i): ?><option value="<?= $i ?>" <?= (int)$mc['settings']['timeout'] === $i ? 'selected' : '' ?>><?= $i ?> s</option><?php endforeach; ?></select></label>
       <div class="wide form-actions"><button class="btn primary">Save</button></div>
@@ -627,10 +636,43 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
       <label>Path (HTTP)<input name="path" class="mono" value="<?= h($edit['path'] ?? '/') ?>"></label>
       <label>Up when<select name="expect"><option value="any">The web server answers (any code)</option><option value="ok" <?= ($edit['expect'] ?? '') === 'ok' ? 'selected' : '' ?>>Response below 400 (not 4xx/5xx)</option></select></label>
       <label>Interval<select name="interval"><?php foreach (MON_INTERVALS as $k => $v): ?><option value="<?= $k ?>" <?= (int)($edit['interval'] ?? 60) === $k ? 'selected' : '' ?>><?= $v ?></option><?php endforeach; ?></select></label>
+      <label>Depends on <?= help('If the check you choose here is down, this check is shown as Unreachable and no separate notification is sent. Automatic = the ping check for the same host, if there is one.') ?><select name="parent">
+        <option value="">Automatic (ping for the same host)</option><option value="none" <?= ($edit['parent'] ?? '') === 'none' ? 'selected' : '' ?>>Nothing</option>
+        <?php foreach ($mons as $pid => $pm): if ($edit && (string)$pid === $edit['id']) continue; ?><option value="<?= h((string)$pid) ?>" <?= ($edit['parent'] ?? '') === (string)$pid ? 'selected' : '' ?>><?= h(($pm['name'] !== '' ? $pm['name'] . ' – ' : '') . mon_target($pm)) ?></option><?php endforeach; ?>
+      </select></label>
       <div class="wide form-actions"><button class="btn primary"><?= $edit ? 'Save' : 'Add' ?></button><?php if ($edit): ?> <a class="btn ghost" href="?p=mon">Cancel</a><?php endif; ?></div>
     </form>
   </div>
 </div>
+</div>
+
+<?php $mw = (array)($mc['maint'] ?? []); $now = time(); ?>
+<div class="card" id="maint">
+  <h2>Maintenance windows <?= help("During a maintenance window the checks keep running and the history is kept, but no notifications are sent. If something is still down when the window ends, you are notified then.\nApplies to: empty or * = all checks. Otherwise hosts, IPs, networks (10.1.0.0/24) or device names, comma-separated.") ?></h2>
+  <?php if ($mw): ?>
+  <table class="list admin maint-list">
+    <thead><tr><th>Name</th><th>When</th><th>Applies to</th><th></th><th></th></tr></thead>
+    <tbody>
+    <?php foreach ($mw as $w): $act = mon_maint_active($w, $now); $past = ($w['kind'] ?? '') === 'once' && (int)$w['to'] <= $now; ?>
+      <tr class="<?= $past ? 'off' : '' ?>"><td><?= h((string)$w['name']) ?></td><td class="small"><?= h(mon_maint_when($w)) ?></td><td class="small mono"><?= h(($w['scope'] ?? '') !== '' ? (string)$w['scope'] : 'all checks') ?></td>
+        <td><?= $act ? '<span class="tag maint">ACTIVE</span>' : ($past ? '<span class="tag">ended</span>' : '') ?></td>
+        <td class="r"><form method="post" class="inline" data-confirm="Remove this maintenance window?"><?= csrf_field() ?><input type="hidden" name="a" value="mon_maint_delete"><input type="hidden" name="p" value="mon"><input type="hidden" name="id" value="<?= h((string)$w['id']) ?>"><button class="btn small ghost danger-t">Remove</button></form></td></tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+  <?php else: ?><p class="muted small">No maintenance windows.</p><?php endif; ?>
+  <form method="post" class="grid maint-form"><?= csrf_field() ?><input type="hidden" name="a" value="mon_maint_add"><input type="hidden" name="p" value="mon">
+    <label>Name<input name="name" maxlength="80" placeholder="E.g. Patching night"></label>
+    <label>Applies to<input name="scope" class="mono" maxlength="500" placeholder="* or 10.1.0.0/24, fw01 …"></label>
+    <label>Kind<select name="kind" id="maint-kind"><option value="once">One-off</option><option value="weekly">Every week</option></select></label>
+    <span></span>
+    <label data-kind="once">From<input type="datetime-local" name="from" value="<?= h(date('Y-m-d\TH:00', $now + 3600)) ?>"></label>
+    <label data-kind="once">To<input type="datetime-local" name="to" value="<?= h(date('Y-m-d\TH:00', $now + 3 * 3600)) ?>"></label>
+    <div class="wide days-pick" data-kind="weekly" hidden><?php foreach (MON_DAYS as $k => $v): ?><label class="check"><input type="checkbox" name="days[]" value="<?= $k ?>"> <?= $v ?></label><?php endforeach; ?></div>
+    <label data-kind="weekly" hidden>Start<input type="time" name="start" value="23:00"></label>
+    <label data-kind="weekly" hidden>End<input type="time" name="end" value="02:00"></label>
+    <div class="wide form-actions"><button class="btn primary">Add window</button> <span class="muted small">Times are the server's local time (<?= h(date_default_timezone_get()) ?>).</span></div>
+  </form>
 </div>
 
 <div class="card" id="pick">
@@ -667,7 +709,7 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     <thead><tr><th>Status</th><th>Name</th><th>Target</th><th>Source</th><th>Interval</th><th class="nosort"></th></tr></thead>
     <tbody>
     <?php foreach ($mons as $id => $m): $s = $mst[$id] ?? []; $st = empty($m['enabled']) ? 'off' : (string)($s['st'] ?? 'unknown'); ?>
-      <tr class="<?= empty($m['enabled']) ? 'off' : '' ?>"><td><span class="badge <?= ['up' => 'up', 'down' => 'down', 'warn' => 'warn'][$st] ?? '' ?>" title="<?= h((string)($s['err'] ?? '')) ?>"><?= h(MON_STATE_EN[$st] ?? $st) ?></span></td>
+      <tr class="<?= empty($m['enabled']) ? 'off' : '' ?>"><td><span class="badge <?= ['up' => 'up', 'down' => 'down', 'warn' => 'warn', 'unreach' => 'unreach'][$st] ?? '' ?>" title="<?= h((string)($s['err'] ?? '')) ?>"><?= h(MON_STATE_EN[$st] ?? $st) ?></span><?= mon_in_maint($m, $mc, time()) ? ' <span class="tag maint">MAINT</span>' : '' ?></td>
         <td><?= h($m['name'] !== '' ? $m['name'] : mon_group($m)) ?><?php if (($s['st'] ?? '') === 'down' && !empty($s['err'])): ?><div class="small bad"><?= h((string)$s['err']) ?></div><?php endif; ?></td>
         <td class="mono small"><?= h(mon_target($m)) ?></td>
         <td class="small"><?= ['link' => 'Link', 'scan' => 'Scan', 'manual' => 'Manual'][$m['src']] ?? h($m['src']) ?></td>

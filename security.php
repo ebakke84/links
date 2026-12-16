@@ -207,8 +207,19 @@ if ($a !== '') {
                 flash('Notifications saved.');
                 break;
             case 'notify_test':
-                sec_notify_send('Link Portal: test notification', ['Notifications from Security work 👍', 'Sent ' . date('d.m.Y H:i')]);
+                sec_notify_send('Link Portal: test notification', ['Notifications from Security work 👍', 'Sent ' . date('d.m.Y H:i')], [], 'webhook');
                 flash('Test notification sent.');
+                break;
+            case 'mail_save':
+                require_once __DIR__ . '/mail.php';
+                mail_save($_POST);
+                flash('E-mail settings saved.');
+                break;
+            case 'mail_test':
+                require_once __DIR__ . '/mail.php';
+                $mc = mail_conf();
+                mail_send('Link Portal: test e-mail', "E-mail notifications from Link Portal work.\n\nSent " . date('d.m.Y H:i') . ' from ' . gethostname() . '.', null, $mc + ['enabled' => true]);
+                flash('Test e-mail sent to ' . implode(', ', (array)$mc['to']) . '.');
                 break;
             case 'feeds_save':
                 sec_save_settings(['feeds' => ['kev' => isset($_POST['kev']), 'epss' => isset($_POST['epss'])]]);
@@ -825,7 +836,7 @@ elseif ($t === 'innst'):
 </div>
 <div class="sec-col">
   <div class="card">
-    <h2>Notifications <?= help('Teams: create a Workflow “Post to a channel when a webhook request is received” and paste the address. Slack: Incoming Webhook. Notifications are sent batched once an hour from linkportal-sec.timer. The webhook address is stored only on the server.') ?></h2>
+    <h2>Notifications <?= help('Teams: create a Workflow “Post to a channel when a webhook request is received” and paste the address. Slack: Incoming Webhook. Notifications are sent batched once an hour from linkportal-sec.timer. The webhook address is stored only on the server. You can also send by e-mail (below).') ?></h2>
     <form method="post" class="grid"><?= csrf_field() ?><input type="hidden" name="a" value="notify_save"><input type="hidden" name="t" value="innst">
       <label class="wide">Webhook address<input name="url" class="mono" value="<?= h($ss['notify']['url']) ?>" placeholder="https://… (Teams Workflows, Slack or custom)"></label>
       <label>Type<select name="type"><?php foreach (['teams' => 'Microsoft Teams (Workflows)', 'slack' => 'Slack', 'json' => 'Generic JSON'] as $k => $v): ?><option value="<?= $k ?>" <?= $ss['notify']['type'] === $k ? 'selected' : '' ?>><?= $v ?></option><?php endforeach; ?></select></label>
@@ -835,6 +846,25 @@ elseif ($t === 'innst'):
       <label class="check wide"><input type="checkbox" name="kev" <?= !empty($ss['notify']['kev']) ? 'checked' : '' ?>> Always notify about actively exploited vulnerabilities (KEV), regardless of severity</label>
       <div class="wide form-actions"><button class="btn primary">Save</button><?php if ($ss['notify']['url'] !== ''): ?> <button class="btn small" form="f-notify-test">Send test notification</button><?php endif; ?></div>
     </form>
+  </div>
+
+  <?php require_once __DIR__ . '/mail.php'; $ml = mail_conf(); ?>
+  <div class="card" id="mail">
+    <h2>E-mail (SMTP) <?= help("Notifications are also sent by e-mail when this is on: new findings and the daily summary from Security, and down/up from monitoring. The same rules as above decide what is sent.\nMicrosoft 365: smtp.office365.com, STARTTLS 587, a mailbox with SMTP AUTH allowed. Google: smtp.gmail.com with an app password. Internal relay: port 25 without sign-in.\nThe password is stored only on the server (mail.json, 0600) and is never shown again.") ?></h2>
+    <form method="post" class="grid"><?= csrf_field() ?><input type="hidden" name="a" value="mail_save"><input type="hidden" name="t" value="innst">
+      <label class="check wide"><input type="checkbox" name="enabled" <?= !empty($ml['enabled']) ? 'checked' : '' ?>> Send notifications by e-mail</label>
+      <label>SMTP server<input name="host" class="mono" value="<?= h($ml['host']) ?>" placeholder="smtp.office365.com"></label>
+      <label>Encryption<select name="security"><?php foreach (MAIL_SECURITY as $k => $v): ?><option value="<?= $k ?>" <?= $ml['security'] === $k ? 'selected' : '' ?>><?= h($v) ?></option><?php endforeach; ?></select></label>
+      <label>Port<input type="number" name="port" min="1" max="65535" value="<?= (int)$ml['port'] ?>"></label>
+      <label class="check"><input type="checkbox" name="verify" <?= !empty($ml['verify']) ? 'checked' : '' ?>> Verify the server certificate</label>
+      <label>User name <span class="muted">(empty = no sign-in)</span><input name="user" autocomplete="off" value="<?= h($ml['user']) ?>"></label>
+      <label>Password<input type="password" name="pass" autocomplete="new-password" placeholder="<?= $ml['pass'] !== '' ? 'unchanged' : '' ?>"></label>
+      <label>From<input name="from" value="<?= h($ml['from']) ?>" placeholder="portal@example.com"></label>
+      <label>To <span class="muted">(comma-separated)</span><input name="to" value="<?= h(implode(', ', (array)$ml['to'])) ?>" placeholder="noc@example.com"></label>
+      <?php if ($ml['pass'] !== ''): ?><label class="check wide"><input type="checkbox" name="clear_pass"> Remove the stored password</label><?php endif; ?>
+      <div class="wide form-actions"><button class="btn primary">Save</button><?php if ($ml['host'] !== '' && $ml['to']): ?> <button class="btn small" form="f-mail-test">Send test e-mail</button><?php endif; ?></div>
+    </form>
+    <form method="post" id="f-mail-test" hidden><?= csrf_field() ?><input type="hidden" name="a" value="mail_test"><input type="hidden" name="t" value="innst"></form>
   </div>
 
   <div class="card">

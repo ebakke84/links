@@ -4,6 +4,10 @@
 // ---------------------------------------------------------------
 //  Felles for alle sider: lys/mørk og bekreftelse på skjema
 // ---------------------------------------------------------------
+// Skjema med felt som bare gjelder ett valg (f.eks. vedlikeholdsvindu: engang / ukentlig)
+document.getElementById('maint-kind')?.addEventListener('change', (ev) => {
+  ev.target.form.querySelectorAll('[data-kind]').forEach((el) => { el.hidden = el.dataset.kind !== ev.target.value; });
+});
 document.getElementById('theme')?.addEventListener('click', () => {
   const r = document.documentElement;
   const dark = r.dataset.theme ? r.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
@@ -1021,8 +1025,8 @@ function portal(CFG) {
   //  Monitor: overvåking kjørt av serveren (bin/mon-check.php) – lenker, tjenester fra skann og egne sjekker
   // -------------------------------------------------------------
   let monData = [], monTimer = null, monFilter = 'all', monQ = '', monBusy = false;
-  const MON_NO = { up: 'UP', down: 'DOWN', warn: 'WARNING', unknown: 'PENDING', off: 'OFF' };
-  const MON_CLS = { up: 'up', down: 'down', warn: 'warn' };
+  const MON_NO = { up: 'UP', down: 'DOWN', warn: 'WARNING', unknown: 'PENDING', off: 'OFF', unreach: 'UNREACHABLE' };
+  const MON_CLS = { up: 'up', down: 'down', warn: 'warn', unreach: 'unreach' };
   const fmtUp = (v) => (v == null ? '–' : (v >= 99.995 ? '100' : v.toFixed(v >= 99 ? 2 : 1)) + ' %');
   const fmtAgo = (ts) => {
     if (!ts) return '–';
@@ -1041,12 +1045,15 @@ function portal(CFG) {
     finally { monBusy = false; }
   }
   function paintMonitor() {
-    const c = { up: 0, down: 0, warn: 0, other: 0 };
+    const c = { up: 0, down: 0, warn: 0, unreach: 0, other: 0 };
     monData.forEach((m) => { c[m.st in c ? m.st : 'other']++; });
+    const nMaint = monData.filter((m) => m.maint).length;
     $('mon-sum').innerHTML = `<span class="ms-k up"><b>${c.up}</b> up</span><span class="ms-k down"><b>${c.down}</b> down</span><span class="ms-k warn"><b>${c.warn}</b> warning</span>`
-      + (c.other ? `<span class="ms-k"><b>${c.other}</b> pending/off</span>` : '');
+      + (c.unreach ? `<span class="ms-k unreach" title="Down because a check they depend on is down"><b>${c.unreach}</b> unreachable</span>` : '')
+      + (c.other ? `<span class="ms-k"><b>${c.other}</b> pending/off</span>` : '')
+      + (nMaint ? `<span class="ms-k maint" title="In a maintenance window – no notifications"><b>${nMaint}</b> in maintenance</span>` : '');
     const q = monQ.toLowerCase();
-    const rows = monData.filter((m) => (monFilter === 'all' || (monFilter === 'bad' ? m.st === 'down' || m.st === 'warn' : m.st === monFilter))
+    const rows = monData.filter((m) => (monFilter === 'all' || (monFilter === 'bad' ? m.st === 'down' || m.st === 'warn' || m.st === 'unreach' : m.st === monFilter))
       && (!q || `${m.name} ${m.target} ${m.group} ${m.host}`.toLowerCase().includes(q)));
     const tb = $('mon').tBodies[0];
     if (!rows.length) {
@@ -1063,8 +1070,8 @@ function portal(CFG) {
       }
       const cert = m.cert_end ? Math.floor((m.cert_end - Date.now() / 1000) / 86400) : null;
       html += `<tr class="mon-row" data-mon="${esc(m.id)}" tabindex="0">
-        <td><span class="badge ${MON_CLS[m.st] || ''}" title="${esc(m.err || '')}">${MON_NO[m.st] || esc(m.st)}</span></td>
-        <td><span class="mon-name">${esc(m.name)}</span> <span class="tag mon-type">${esc(m.type.toUpperCase())}</span>${cert !== null && cert < 30 ? ` <span class="tag ${cert < 14 ? 'gone' : 'warn'}" title="Certificate expires">${cert < 0 ? 'cert. expired' : 'cert. ' + cert + ' d'}</span>` : ''}${m.st === 'down' && m.err ? `<div class="small bad">${esc(m.err)}</div>` : ''}</td>
+        <td><span class="badge ${MON_CLS[m.st] || ''}" title="${esc(m.st === 'unreach' && m.parent ? 'Depends on ' + m.parent + ', which is down' : m.err || '')}">${MON_NO[m.st] || esc(m.st)}</span>${m.maint ? `<span class="tag maint" title="${esc('Maintenance window: ' + m.maint + ' – no notifications')}">MAINT</span>` : ''}</td>
+        <td><span class="mon-name">${esc(m.name)}</span> <span class="tag mon-type">${esc(m.type.toUpperCase())}</span>${cert !== null && cert < 30 ? ` <span class="tag ${cert < 14 ? 'gone' : 'warn'}" title="Certificate expires">${cert < 0 ? 'cert. expired' : 'cert. ' + cert + ' d'}</span>` : ''}${m.st === 'down' && m.err ? `<div class="small bad">${esc(m.err)}</div>` : ''}${m.st === 'unreach' && m.parent ? `<div class="small muted">Depends on ${esc(m.parent)}, which is down</div>` : ''}</td>
         <td class="mono small">${m.url ? `<a href="${esc(safeHref(m.url))}" target="_blank" rel="noopener noreferrer">${esc(m.target)}</a>` : esc(m.target)}</td>
         <td class="nowrap"><canvas class="spark" id="msp-${esc(m.id)}"></canvas> <span class="small muted mono">${m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</span></td>
         <td class="r small mono">${fmtUp(m.up24)}</td><td class="r small mono">${fmtUp(m.up7)}</td>

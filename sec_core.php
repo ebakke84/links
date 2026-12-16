@@ -561,7 +561,32 @@ function sec_offline_events(): array {
 
 // ---------- Varsler (webhook: Teams Workflows, Slack eller generisk JSON) ----------
 function sec_portal_url(): string { return rtrim((string)setting('base_url', ''), '/'); }
-function sec_notify_send(string $title, array $lines, array $raw = []): void {
+/** Er minst én varslingskanal satt opp (webhook eller e-post)? */
+function sec_notify_configured(): bool {
+    require_once __DIR__ . '/mail.php';
+    return (sec_settings()['notify']['url'] ?? '') !== '' || mail_ready();
+}
+
+/** Send til alle kanaler som er satt opp. Feiler bare hvis ingen kanal fikk sendt. */
+function sec_notify_send(string $title, array $lines, array $raw = [], ?string $only = null): void {
+    require_once __DIR__ . '/mail.php';
+    $n = sec_settings()['notify'];
+    $errors = []; $sent = 0;
+    if ($only !== 'mail' && ($n['url'] ?? '') !== '') {
+        try { sec_webhook_send($title, $lines, $raw); $sent++; } catch (Throwable $e) { $errors[] = 'Webhook: ' . $e->getMessage(); }
+    }
+    if ($only !== 'webhook' && mail_ready()) {
+        try {
+            $link = sec_portal_url() !== '' ? sec_portal_url() . '/security.php' : '';
+            mail_send($title, implode("\n", $lines) . ($link ? "\n\n$link\n" : "\n") . "\n– Link Portal");
+            $sent++;
+        } catch (Throwable $e) { $errors[] = 'E-mail: ' . $e->getMessage(); }
+    }
+    if (!$sent) throw new RuntimeException($errors ? implode(' · ', $errors) : 'No notification channel is set up (webhook or e-mail).');
+    if ($errors) lplog('sikkerhet', 'warn', 'Notification partly failed: ' . implode(' · ', $errors));
+}
+
+function sec_webhook_send(string $title, array $lines, array $raw = []): void {
     $n = sec_settings()['notify'];
     if (($n['url'] ?? '') === '' || !preg_match('#^https://#', $n['url'])) throw new RuntimeException('Missing webhook address (https://…)');
     $link = sec_portal_url() !== '' ? sec_portal_url() . '/security.php' : '';
@@ -581,13 +606,13 @@ function sec_notify_send(string $title, array $lines, array $raw = []): void {
         CURLOPT_HTTPHEADER => ['Content-Type: application/json'], CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 20]);
     $r = curl_exec($ch);
     $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-    if ($r === false || $code < 200 || $code >= 300) throw new RuntimeException('Webhook svarte ' . ($r === false ? curl_error($ch) : "HTTP $code: " . str_cut((string)$r, 200)));
+    if ($r === false || $code < 200 || $code >= 300) throw new RuntimeException('Webhook responded ' . ($r === false ? curl_error($ch) : "HTTP $code: " . str_cut((string)$r, 200)));
 }
 
 /** Send varsel for nye hendelser siden sist, og daglig oppsummering */
 function sec_notify_run(): string {
     $n = sec_settings()['notify'];
-    if (($n['url'] ?? '') === '') return 'not set up';
+    if (!sec_notify_configured()) return 'not set up';
     $st = read_json('sec-state.json', []);
     if (empty($st['notified'])) {   // første gang: ikke send alt som ble funnet ved oppstart
         $st['notified'] = time(); write_json('sec-state.json', $st);
