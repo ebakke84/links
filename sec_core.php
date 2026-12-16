@@ -693,7 +693,46 @@ function sec_asset_badges(array $a): string {
 const AGENT_ONLINE_SEC_FALLBACK = 3 * 3600;   // = AGENT_ONLINE_SEC (agents.php er ikke alltid lastet)
 
 /** Linjediagram (SVG) over åpne funn per alvorlighet. Ingen inline-stil – farger via CSS-klasser. */
-/** Trend som lagdelte flater (Low nederst, Critical øverst) – høyden er totalt antall åpne funn */
+/** Karakter-ring (A–E) med poengsum i midten – samme stil som CPU-/minneringene på FortiGate-kortet. Ren SVG, ingen style="". */
+function sec_grade_ring(string $grade, int $score, int $size = 132): string {
+    $p = max(0, min(100, $score));
+    return '<div class="gring grade-' . h($grade) . '" role="img" aria-label="Grade ' . h($grade) . ', score ' . $p . ' of 100">'
+         . '<svg viewBox="0 0 120 120" width="' . $size . '" height="' . $size . '" aria-hidden="true">'
+         . '<circle class="gr-bg" cx="60" cy="60" r="52" pathLength="100"/>'
+         . '<circle class="gr-fg" cx="60" cy="60" r="52" pathLength="100" stroke-dasharray="' . $p . ' 100" transform="rotate(-90 60 60)"/></svg>'
+         . '<span class="gr-c"><b>' . h($grade) . '</b><small>' . $p . '<i>/100</i></small></span></div>';
+}
+
+/** Monoton kubisk kurve (Fritsch–Carlson) gjennom punktene, aldri under $yMax (0-linjen). Samme som smoothPath() i app.js. */
+function sec_smooth_path(array $pts, float $yMax, bool $move = true): string {
+    $n = count($pts);
+    if (!$n) return '';
+    $f = fn($v) => number_format($v, 1, '.', '');
+    $c = fn($y) => min($yMax, $y);
+    $d = ($move ? 'M' : 'L') . $f($pts[0][0]) . ',' . $f($c($pts[0][1]));
+    if ($n < 2) return $d;
+    $sl = [];
+    for ($i = 0; $i < $n - 1; $i++) { $dx = $pts[$i + 1][0] - $pts[$i][0]; $sl[] = $dx ? ($pts[$i + 1][1] - $pts[$i][1]) / $dx : 0; }
+    $m = array_fill(0, $n, 0.0);
+    $m[0] = $sl[0]; $m[$n - 1] = $sl[$n - 2];
+    for ($i = 1; $i < $n - 1; $i++) $m[$i] = $sl[$i - 1] * $sl[$i] <= 0 ? 0 : ($sl[$i - 1] + $sl[$i]) / 2;
+    for ($i = 0; $i < $n - 1; $i++) {
+        if (!$sl[$i]) { $m[$i] = $m[$i + 1] = 0; continue; }
+        $a = $m[$i] / $sl[$i]; $b = $m[$i + 1] / $sl[$i]; $s = $a * $a + $b * $b;
+        if ($s > 9) { $t = 3 / sqrt($s); $m[$i] = $t * $a * $sl[$i]; $m[$i + 1] = $t * $b * $sl[$i]; }
+    }
+    for ($i = 0; $i < $n - 1; $i++) {
+        [$x0, $y0] = $pts[$i]; [$x1, $y1] = $pts[$i + 1]; $h = ($x1 - $x0) / 3;
+        $d .= 'C' . $f($x0 + $h) . ',' . $f($c($y0 + $m[$i] * $h)) . ' ' . $f($x1 - $h) . ',' . $f($c($y1 - $m[$i + 1] * $h)) . ' ' . $f($x1) . ',' . $f($c($y1));
+    }
+    return $d;
+}
+
+/**
+ * Trend som lagdelte flater med myke kurver (Low nederst, Critical øverst) – høyden er totalt antall åpne funn.
+ * Hvert lag tegnes som summen opp til og med laget, fra toppen og ned, med ugjennomsiktige farger (blandet
+ * med kortfargen i CSS), så lagene ikke blandes der de overlapper.
+ */
 function sec_trend_svg(array $trend, int $days): string {
     $from = date('Y-m-d', time() - $days * 86400);
     $pts = array_filter($trend, fn($k) => $k >= $from, ARRAY_FILTER_USE_KEY);
@@ -708,15 +747,18 @@ function sec_trend_svg(array $trend, int $days): string {
     $keys = array_keys($pts); $n = count($keys);
     $x = fn($i) => round($pl + ($W - $pl - 4) * $i / max(1, $n - 1), 1);
     $y = fn($v) => round($pt + ($H - $pt - $pb) * (1 - $v / $max), 1);
+    $y0 = $y(0);
     $o = '<svg class="trend" viewBox="0 0 ' . $W . ' ' . $H . '" role="img" aria-label="Open findings over time, by severity">';
     for ($v = 0; $v <= $max; $v += $step) $o .= '<line class="tg" x1="' . $pl . '" x2="' . $W . '" y1="' . $y($v) . '" y2="' . $y($v) . '"/><text class="tl" x="' . ($pl - 5) . '" y="' . ($y($v) + 3) . '" text-anchor="end">' . $v . '</text>';
     foreach (array_unique([0, intdiv($n - 1, 2), $n - 1]) as $i) $o .= '<text class="tl" x="' . $x($i) . '" y="' . ($H - 5) . '" text-anchor="' . ($i === 0 ? 'start' : ($i === $n - 1 ? 'end' : 'middle')) . '">' . h(date('d.m', strtotime($keys[$i]))) . '</text>';
-    $base = array_fill(0, $n, 0);
-    foreach ($layers as $s) {
-        $top = []; $bot = [];
-        foreach ($keys as $i => $k) { $v = (int)($pts[$k][$s] ?? 0); $bot[] = $x($i) . ',' . $y($base[$i]); $base[$i] += $v; $top[] = $x($i) . ',' . $y($base[$i]); }
-        $o .= '<polygon class="ta-' . $s . '" points="' . implode(' ', $top) . ' ' . implode(' ', array_reverse($bot)) . '"><title>' . VULN_SEV_NO[$s] . '</title></polygon>';
-        $o .= '<polyline class="tr-' . $s . '" points="' . implode(' ', $top) . '"/>';
+    // Kumulative summer per lag
+    $cum = []; $acc = array_fill(0, $n, 0);
+    foreach ($layers as $s) { foreach ($keys as $i => $k) $acc[$i] += (int)($pts[$k][$s] ?? 0); $cum[$s] = $acc; }
+    foreach (array_reverse($layers) as $s) {   // øverste lag først, de under tegnes over
+        $line = array_map(fn($i) => [$x($i), $y($cum[$s][$i])], range(0, $n - 1));
+        $curve = sec_smooth_path($line, $y0);
+        $o .= '<path class="ta-' . $s . '" d="' . $curve . 'L' . $x($n - 1) . ',' . $y0 . 'L' . $x(0) . ',' . $y0 . 'Z"><title>' . VULN_SEV_NO[$s] . '</title></path>';
+        $o .= '<path class="tr-' . $s . '" d="' . $curve . '"/>';
     }
     // Usynlige søyler per dag med verdiene som verktøytips
     $bw = ($W - $pl - 4) / max(1, $n - 1);
@@ -736,7 +778,7 @@ function sec_trend_svg(array $trend, int $days): string {
 function sec_resolution_stats(int $days = 90): array {
     $since = time() - $days * 86400;
     $dur = array_fill_keys(VULN_SEVERITIES, []); $all = [];
-    $src = [];
+    $src = []; $srcDur = [];
     foreach (sec_store() as $e) {
         if ($e['status'] === 'open') {
             $sid = (string)($e['src'] ?? '?');
@@ -749,6 +791,7 @@ function sec_resolution_stats(int $days = 90): array {
         if (!$opened) continue;
         $d = max(0, (int)$e['resolved_at'] - $opened);
         $dur[$e['severity']][] = $d; $all[] = $d;
+        $srcDur[(string)($e['src'] ?? '?')][] = $d;
     }
     $stat = function (array $v): ?array {
         if (!$v) return null;
@@ -756,10 +799,10 @@ function sec_resolution_stats(int $days = 90): array {
         $n = count($v);
         return ['n' => $n, 'mean' => (int)round(array_sum($v) / $n), 'median' => (int)($n % 2 ? $v[intdiv($n, 2)] : ($v[$n / 2 - 1] + $v[$n / 2]) / 2)];
     };
-    $labels = [];
-    foreach (sec_sources(true) as $sid => $s) $labels[$sid] = $s['label'];
+    $labels = []; $icons = [];
+    foreach (sec_sources(true) as $sid => $s) { $labels[$sid] = $s['label']; $icons[$sid] = $s['icon'] ?? 'shield'; }
     uksort($src, fn($a, $b) => array_sum($src[$b]) <=> array_sum($src[$a]));
-    return ['days' => $days, 'all' => $stat($all), 'sev' => array_map($stat, $dur), 'src' => $src, 'labels' => $labels];
+    return ['days' => $days, 'all' => $stat($all), 'sev' => array_map($stat, $dur), 'src' => $src, 'labels' => $labels, 'icons' => $icons, 'src_mttr' => array_map($stat, $srcDur)];
 }
 
 /** «3 d 4 h», «5 h», «12 min» */

@@ -2,6 +2,19 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.20.0 – 2026-12-16
+
+- **New look – “Obsidian Slate”:** a calmer dark and light theme with frosted cards, hairline borders, a soft indigo/cyan glow at the top, gently tinted KPI tiles (green, red, amber, cyan), thinner glowing CPU/memory rings and more room in cards and link rows.
+- **Smoother charts:** all curves (FortiGate details, front-page traffic, sparklines, Security trend) are drawn as smooth curves that never dip below zero, with dashed guide lines and soft gradient fills. Long periods are averaged so the lines are calm. The front-page traffic graph shows the current in/out values as small pills at the end of the curves.
+- **Time cursor:** a clear cyan line with a dot on each series and a clean value box, synchronised across all charts in a dialog.
+- **FortiGate card:** large CPU/RAM rings with the label inside, a row with IPsec, best SD-WAN latency and sessions, a larger WAN traffic graph with a time axis and in/out pills, and one chip per WAN link with speed and latency.
+- **Starlink telemetry on the card:** status, ping, obstruction, down/up, GPS satellites, failover status of the other WAN links and a small globe sky map.
+- **Starlink sky map as a globe:** the details show the sky as a glowing globe with elevation rings (15°–75°), a compass, glowing red obstruction areas with a label (direction, share and elevation), and a green dot for where the dish points. Below it: GPS satellites, azimuth, elevation and the share of clear sky. The Starlink API does not report where the satellites are, so no satellites are drawn – everything shown is real data from the dish.
+- **FortiGate details:** status pill in the title, small curves in the key-figure cards, Starlink charts on the left with the globe on the right, and a status line at the bottom.
+- **Front page:** sentence-case widget titles, UniFi sites as boxed rows with a status (“Healthy” / “1 offline”), and link groups as a table with an outlined category tag, host/IP, a latency pill and the protocol.
+- **Security overview:** a “Security posture” card with the grade ring, CISA KEV pill, asset coverage and when the findings were last evaluated; subtitles on the cards; “Fix first” rows with an icon and a short action; open findings per source with an icon, bar, share and median time to resolve per source; severity tiles with no findings stay neutral.
+- **Monitor:** rounded uptime bars with clearer hatching for maintenance.
+
 ## 1.19.0 – 2026-12-16
 
 - **End of life from endoflife.date:** support dates are fetched weekly for the operating systems the agents report (Ubuntu, Debian, RHEL, Rocky, Alma, Windows, Windows Server) and for the FortiOS branch on each FortiGate. Support ended = high, ends within 90 days = medium, within 180 days = low. Ubuntu findings also say when Ubuntu Pro (ESM) ends. Without data the built-in table is used as before. Under Security → Settings → Vendor vulnerabilities.

@@ -378,16 +378,25 @@ if ($t === 'oversikt'):
     });
     $agOff = array_filter(agents_list(), fn($x) => !$x['online']); ?>
 <div class="sec-top">
-  <div class="card sec-score grade-<?= h($sc['grade']) ?>">
-    <div class="ss-grade"><?= h($sc['grade']) ?></div>
-    <div><div class="ss-num"><?= (int)$sc['score'] ?><small>/100</small></div>
-      <div class="ss-lbl">Security score <?= help('100 = no open findings. Each open finding pulls the score down by severity, twice as much if it is actively exploited (KEV) and 50 % more if it is overdue. Pending updates count less each. The number is scaled by the number of devices. A ≥ 90, B ≥ 75, C ≥ 60, D ≥ 40, otherwise E.') ?></div><div class="muted small"><?= (int)$sum['assets'] ?> devices · <?= count($srcs) ?> sources</div></div>
+  <?php // Dekning: andel av maskinene som har agent eller ikke ser ut som en server/PC uten agent. Sist vurdert: nyeste «sist sett» i funnlageret.
+  $cov = $assets ? (int)round(100 * (count($assets) - count($noAgent)) / count($assets)) : null;
+  $lastEval = 0; foreach (sec_store() as $e) $lastEval = max($lastEval, (int)($e['last_seen'] ?? 0)); ?>
+  <div class="card sec-score sec-posture grade-<?= h($sc['grade']) ?>">
+    <div class="sp-head"><span class="ss-lbl">Security posture <?= help('100 = no open findings. Each open finding pulls the score down by severity, twice as much if it is actively exploited (KEV) and 50 % more if it is overdue. Pending updates count less each. The number is scaled by the number of devices. A ≥ 90, B ≥ 75, C ≥ 60, D ≥ 40, otherwise E.') ?></span>
+      <a class="kev-pill<?= $sum['kev'] ? ' hot' : '' ?>" href="?t=funn&amp;kev=1" title="Actively exploited vulnerabilities (CISA KEV)"><?= (int)$sum['kev'] ?> CISA KEV</a></div>
+    <div class="sp-body">
+      <?= sec_grade_ring($sc['grade'], (int)$sc['score'], 104) ?>
+      <dl class="sp-facts">
+        <div><dt>Devices</dt><dd><?= (int)$sum['assets'] ?> <small>· <?= count($srcs) ?> sources</small></dd></div>
+        <div><dt>Asset coverage</dt><dd class="<?= $cov !== null && $cov < 80 ? 'wn' : '' ?>"><?= $cov === null ? '–' : $cov . ' %' ?></dd></div>
+        <div><dt>Last evaluated</dt><dd><?= $lastEval ? h(date('d.m H:i', $lastEval)) : '–' ?></dd></div>
+      </dl>
+    </div>
   </div>
   <div class="sev-tiles sec-tiles">
     <?php foreach (VULN_SEVERITIES as $s): ?>
-    <a class="sev-tile sev-<?= $s ?>" href="?t=funn&amp;sev=<?= $s ?>"><b><?= (int)$sum['counts'][$s] ?></b><span><?= VULN_SEV_EN[$s] ?></span></a>
+    <a class="sev-tile sev-<?= $s ?><?= (int)$sum['counts'][$s] ? '' : ' zero' ?>" href="?t=funn&amp;sev=<?= $s ?>"><b><?= (int)$sum['counts'][$s] ?></b><span><?= VULN_SEV_EN[$s] ?></span></a>
     <?php endforeach; ?>
-    <a class="sev-tile tile-kev<?= $sum['kev'] ? ' hot' : '' ?>" href="?t=funn&amp;kev=1" title="Actively exploited vulnerabilities (CISA KEV)"><b><?= (int)$sum['kev'] ?></b><span>Actively exploited</span></a>
     <a class="sev-tile<?= $sum['overdue'] ? ' hot' : '' ?>" href="?t=funn&amp;overdue=1"><b><?= (int)$sum['overdue'] ?></b><span>Overdue</span></a>
     <a class="sev-tile" href="?t=funn&amp;status=accepted"><b><?= (int)$sum['accepted'] ?></b><span>Accepted</span></a>
   </div>
@@ -396,15 +405,22 @@ if ($t === 'oversikt'):
 <div class="sec-cols">
 <div class="sec-col">
   <div class="card">
-    <div class="card-head"><h2>Fix first <?= help('The open findings with the highest risk. Single findings are shown before pending updates, since updates are usually solved together with one apt upgrade / Windows Update.') ?></h2><a class="small" href="?t=funn">All findings →</a></div>
+    <div class="card-head"><h2>Fix first <?= help('The open findings with the highest risk. Single findings are shown before pending updates, since updates are usually solved together with one apt upgrade / Windows Update.') ?> <span class="h-sub">Highest risk first – act on these</span></h2><a class="small" href="?t=funn">All findings →</a></div>
     <?php // Enkeltfunn først – ventende oppdateringer fyller på (de løses gjerne samlet)
     $top = array_slice(array_merge(array_filter($open, fn($x) => $x['kind'] !== 'update' || $x['kev']), array_filter($open, fn($x) => $x['kind'] === 'update' && !$x['kev'])), 0, 8);
     if (!$top): ?><p class="muted small">No open findings. 👍</p><?php else: ?>
-    <table class="list admin sec-list mini"><tbody>
-    <?php foreach ($top as $x): ?>
-      <tr><td class="nowrap"><?= $sevPill($x['severity']) ?></td>
-        <td><a href="?t=funn&amp;f=<?= h($x['id']) ?>"><?= h($x['title']) ?></a> <?= $kevTag($x) ?> <?= $epssTag($x) ?><div class="muted small"><?= h($x['asset_name']) ?> · <?= h($srcLabel($x['src'])) ?></div></td>
-        <td class="r nowrap"><span class="risk" title="Risk 0–10: severity, KEV, EPSS, due date and how critical the device is"><?= h(number_format($x['risk'], 1, '.', '')) ?></span><div><?= $dueTxt($x) ?></div></td></tr>
+    <?php // Ikon og kort handling per type funn
+    $fixKind = fn(string $k) => match ($k) {
+        'update' => ['download', 'Install updates'], 'eol' => ['warn', 'Plan upgrade'], 'firmware' => ['wifi', 'Update firmware'],
+        'check' => ['lock', 'Harden'], 'port', 'net' => ['grid', 'Review exposure'], default => ['shield', 'Patch'],
+    }; ?>
+    <table class="list admin sec-list mini fix-first"><tbody>
+    <?php foreach ($top as $x): [$fxIco, $fxAct] = $fixKind((string)$x['kind']); ?>
+      <tr><td class="fx-ico sev-<?= h($x['severity']) ?>"><span><?= icon($fxIco) ?></span></td>
+        <td class="fx-main"><a href="?t=funn&amp;f=<?= h($x['id']) ?>"><?= h($x['title']) ?></a>
+          <div class="fx-meta"><?= $sevPill($x['severity']) ?> <?= $kevTag($x) ?> <?= $epssTag($x) ?> <span class="muted small"><?= h($x['asset_name']) ?> · <?= h($srcLabel($x['src'])) ?></span></div></td>
+        <td class="r nowrap fx-risk"><span class="risk" title="Risk 0–10: severity, KEV, EPSS, due date and how critical the device is"><?= h(number_format($x['risk'], 1, '.', '')) ?></span><div><?= $dueTxt($x) ?></div></td>
+        <td class="r fx-act"><a class="btn small ghost" href="?t=funn&amp;f=<?= h($x['id']) ?>" title="<?= h(str_cut((string)($x['fix'] ?? ''), 200)) ?>"><?= h($fxAct) ?></a></td></tr>
     <?php endforeach; ?>
     </tbody></table>
     <?php endif; ?>
@@ -449,13 +465,13 @@ if ($t === 'oversikt'):
 </div>
 <div class="sec-col">
   <div class="card">
-    <h2>Trend <span class="muted">– open findings by severity, last 90 days</span></h2>
+    <h2>Open findings trend <span class="h-sub">Last 90 days, stacked by severity</span></h2>
     <?= sec_trend_svg($trend, 90) ?>
   </div>
 
   <?php $rs = sec_resolution_stats(90); ?>
   <div class="card">
-    <h2>Time to resolve and sources <?= help("Time to resolve (MTTR): from a finding was opened (or reopened) until it was resolved, for findings resolved in the last 90 days. The median is less affected by a few very old findings.\nAccepted findings are not counted.\nOpen findings per source shows where the work is.") ?></h2>
+    <h2>Resolution time (MTTR) &amp; sources <?= help("Time to resolve (MTTR): from a finding was opened (or reopened) until it was resolved, for findings resolved in the last 90 days. The median is less affected by a few very old findings.\nAccepted findings are not counted.\nOpen findings per source shows where the work is.") ?></h2>
     <?php if ($rs['all']): ?>
     <div class="mttr">
       <div class="mttr-all"><span>Median time to resolve</span><b><?= h(sec_fmt_dur($rs['all']['median'])) ?></b><small>mean <?= h(sec_fmt_dur($rs['all']['mean'])) ?> · <?= $rs['all']['n'] ?> resolved in 90 days</small></div>
@@ -464,13 +480,15 @@ if ($t === 'oversikt'):
       <?php endforeach; ?>
     </div>
     <?php else: ?><p class="muted small">No findings resolved in the last 90 days yet.</p><?php endif; ?>
-    <?php if ($rs['src']): $smax = max(array_map('array_sum', $rs['src'])); ?>
+    <?php if ($rs['src']): $smax = max(array_map('array_sum', $rs['src'])); $sall = array_sum(array_map('array_sum', $rs['src'])); ?>
     <h3 class="sub">Open findings per source</h3>
-    <div class="src-bars">
-      <?php foreach ($rs['src'] as $sid => $c): $tot = array_sum($c); ?>
-      <div class="src-bar"><span class="src-n"><?= h($rs['labels'][$sid] ?? $sid) ?></span>
+    <div class="src-rows">
+      <?php foreach ($rs['src'] as $sid => $c): $tot = array_sum($c); $m = $rs['src_mttr'][$sid] ?? null; ?>
+      <div class="src-row"><span class="src-ico"><?= icon(['agent' => 'term', 'unifi' => 'wifi', 'net' => 'pulse', 'fortinet' => 'shield'][$sid] ?? ($rs['icons'][$sid] ?? 'shield')) ?></span>
+        <span class="src-n"><?= h($rs['labels'][$sid] ?? $sid) ?><small><?= $tot ?> open</small></span>
         <span class="src-track"><?php foreach (VULN_SEVERITIES as $sv): if (!$c[$sv]) continue; ?><i class="sb-<?= $sv ?>" data-w="<?= round(100 * $c[$sv] / $smax, 2) ?>" title="<?= h(VULN_SEV_NO[$sv] . ': ' . $c[$sv]) ?>"></i><?php endforeach; ?></span>
-        <span class="src-c mono"><?= $tot ?></span></div>
+        <span class="src-pct mono"><?= $sall ? round(100 * $tot / $sall) : 0 ?> %</span>
+        <span class="src-mttr" title="Median time to resolve for this source, last 90 days"><?= $m ? h(sec_fmt_dur($m['median'])) . ' <small>median MTTR</small>' : '<small>no MTTR yet</small>' ?></span></div>
       <?php endforeach; ?>
     </div>
     <?php endif; ?>
@@ -805,7 +823,7 @@ elseif ($t === 'rapport'):
   <header class="rp-head">
     <div><h2>Security report<?= $fCust !== '' ? ' – ' . h($orgs['customers'][$fCust]['name']) : '' ?></h2>
       <div class="muted small"><?= h(date('d.m.Y', $since)) ?> – <?= h(date('d.m.Y')) ?> · <?= count($scopeAssets) ?> devices · sources: <?= h(implode(', ', array_map(fn($s) => $s['label'], $srcs))) ?></div></div>
-    <div class="sec-score grade-<?= h($sc['grade']) ?>"><div class="ss-grade"><?= h($sc['grade']) ?></div><div class="ss-num"><?= (int)$sc['score'] ?><small>/100</small></div></div>
+    <div class="sec-score grade-<?= h($sc['grade']) ?>"><?= sec_grade_ring($sc['grade'], (int)$sc['score'], 96) ?></div>
   </header>
   <h3>Summary</h3>
   <p><?= array_sum($c) ? 'There are <strong>' . array_sum($c) . ' open findings</strong>: ' . h(implode(', ', array_filter(array_map(fn($s) => $c[$s] ? $c[$s] . ' ' . mb_strtolower(VULN_SEV_EN[$s]) : '', VULN_SEVERITIES)))) . '.' : 'No open findings.' ?>
