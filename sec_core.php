@@ -778,7 +778,7 @@ function sec_trend_svg(array $trend, int $days): string {
 function sec_resolution_stats(int $days = 90): array {
     $since = time() - $days * 86400;
     $dur = array_fill_keys(VULN_SEVERITIES, []); $all = [];
-    $src = [];
+    $src = []; $srcDur = [];
     foreach (sec_store() as $e) {
         if ($e['status'] === 'open') {
             $sid = (string)($e['src'] ?? '?');
@@ -791,6 +791,7 @@ function sec_resolution_stats(int $days = 90): array {
         if (!$opened) continue;
         $d = max(0, (int)$e['resolved_at'] - $opened);
         $dur[$e['severity']][] = $d; $all[] = $d;
+        $srcDur[(string)($e['src'] ?? '?')][] = $d;
     }
     $stat = function (array $v): ?array {
         if (!$v) return null;
@@ -798,10 +799,10 @@ function sec_resolution_stats(int $days = 90): array {
         $n = count($v);
         return ['n' => $n, 'mean' => (int)round(array_sum($v) / $n), 'median' => (int)($n % 2 ? $v[intdiv($n, 2)] : ($v[$n / 2 - 1] + $v[$n / 2]) / 2)];
     };
-    $labels = [];
-    foreach (sec_sources(true) as $sid => $s) $labels[$sid] = $s['label'];
+    $labels = []; $icons = [];
+    foreach (sec_sources(true) as $sid => $s) { $labels[$sid] = $s['label']; $icons[$sid] = $s['icon'] ?? 'shield'; }
     uksort($src, fn($a, $b) => array_sum($src[$b]) <=> array_sum($src[$a]));
-    return ['days' => $days, 'all' => $stat($all), 'sev' => array_map($stat, $dur), 'src' => $src, 'labels' => $labels];
+    return ['days' => $days, 'all' => $stat($all), 'sev' => array_map($stat, $dur), 'src' => $src, 'labels' => $labels, 'icons' => $icons, 'src_mttr' => array_map($stat, $srcDur)];
 }
 
 /** «3 d 4 h», «5 h», «12 min» */

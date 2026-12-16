@@ -1642,3 +1642,71 @@ svg.trend path[class^="tr-"] { fill:none; stroke-width:1.6; stroke-linejoin:roun
 @media (max-width: 900px) { .fd-slgrid { grid-template-columns:1fr; } }
 .ch-k.c-up { color:var(--up); } .ch-k.c-up::before { background:currentColor; }
 .kpi-spark.c-out { color:#a78bfa; } :root[data-theme=light] .kpi-spark.c-out { color:#7c3aed; }
+/* Forside etter referansen: rolige titler, boksede rader, lenketabell */
+.w-title { text-transform:none; letter-spacing:0; font-size:14px; font-weight:650; color:var(--fg); }
+.lgroup, .lgroup.health-up, .lgroup.health-warn, .lgroup.health-down { border-top:1px solid var(--line) !important; }
+.lgroup h2 { background:transparent; font-size:14px; padding:12px 14px 10px; }
+.lgroup h2 .gh-k { color:var(--mut); font-weight:500; }
+.lgroup h2 .sc { background:transparent; padding:0; font-size:12px; }
+.lrow { min-height:44px; padding:7px 10px 7px 14px; }
+.lrow .tag { background:transparent !important; border:1px solid currentColor; text-transform:uppercase; font-size:10px; letter-spacing:.06em; font-weight:650; padding:1px 7px; border-radius:6px; opacity:.9; }
+.lmeta { gap:8px; }
+.lhost { width:118px; font-size:11.5px; color:var(--mut); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:right; order:-1; }
+.lhost:empty { visibility:hidden; }
+.lms { border-radius:999px; padding:2px 9px; font-size:11px; border:1px solid color-mix(in srgb, currentColor 30%, transparent); }
+.proto { border-radius:6px; }
+@media (max-width: 700px) { .lhost { display:none; } }
+.w-compact .lhost { display:none; }
+/* UniFi-steder som boksede rader med status */
+.uf-sites { gap:6px; margin:4px 0 0; }
+.uf-site { grid-template-columns:auto minmax(0, 1fr) 90px 44px 72px 54px 86px; padding:9px 12px; border:1px solid var(--line); border-radius:11px; background:color-mix(in srgb, var(--hov) 60%, transparent); }
+.uf-site.bad { border-color:color-mix(in srgb, var(--dn) 35%, var(--line)); background:color-mix(in srgb, var(--dn) 6%, transparent); }
+.uf-st { justify-self:end; display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:600; white-space:nowrap; color:var(--mut); }
+.uf-st::before { content:""; width:7px; height:7px; border-radius:50%; background:currentColor; box-shadow:0 0 6px currentColor; }
+.uf-st.ok { color:var(--up); } .uf-st.dn { color:var(--dn); }
+.uf-down { margin:0 0 2px 24px; }
+.w-compact .uf-site { grid-template-columns:auto minmax(0, 1fr) 70px 46px 80px; }
+.w-compact .uf-site .uf-cl, .w-compact .uf-site > .tag, .w-compact .uf-site > span:empty { display:none; }
+@media (max-width: 700px) { .uf-site { grid-template-columns:auto minmax(0, 1fr) 60px 46px 80px; } .uf-site .uf-cl, .uf-site > .tag, .uf-site > span:empty { display:none; } }
+/* Starlink-brikker på én linje */
+.fw-sl .sl-chips { margin-top:8px; }
+.sl-chip small { color:var(--mut); font-size:11px; margin-right:3px; }
+.sl-chip.sl-fo { border:0; background:transparent; padding-right:0; }
+.lmeta { grid-template-columns:118px 70px 58px; align-items:center; }
+.lmeta .lhost { grid-column:1; grid-row:1; order:0; width:auto; max-width:118px; }
+.lmeta .lms { grid-column:2; grid-row:1; }
+.lmeta .proto { grid-column:3; grid-row:1; }
+.w-compact .lmeta { grid-template-columns:70px 58px; }
+.w-compact .lmeta .lms { grid-column:1; } .w-compact .lmeta .proto { grid-column:2; }
+@media (max-width: 700px) { .lmeta { grid-template-columns:64px 58px; } .lmeta .lms { grid-column:1; } .lmeta .proto { grid-column:2; } }
+/* Sikkerhetsoversikt etter referansen */
+.h-sub { display:block; font-size:12px; font-weight:450; color:var(--mut); margin-top:2px; letter-spacing:0; text-transform:none; }
+.card-head h2 .h-sub { display:block; }
+.sec-top { grid-template-columns:minmax(330px, 400px) 1fr; }
+.sec-posture { flex-direction:column; align-items:stretch; gap:12px; }
+.sp-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.sp-head .ss-lbl { font-size:14px; font-weight:650; }
+.kev-pill { padding:3px 10px; border-radius:999px; font-size:11.5px; font-weight:650; color:var(--up); background:color-mix(in srgb, var(--up) 12%, transparent); border:1px solid color-mix(in srgb, var(--up) 30%, transparent); white-space:nowrap; text-decoration:none; }
+.kev-pill.hot { color:var(--dn); background:color-mix(in srgb, var(--dn) 12%, transparent); border-color:color-mix(in srgb, var(--dn) 35%, transparent); }
+.sp-body { display:flex; align-items:center; gap:18px; }
+.sp-facts { margin:0; display:flex; flex-direction:column; gap:8px; min-width:0; }
+.sp-facts div { display:flex; flex-direction:column; }
+.sp-facts dt { font-size:11px; color:var(--mut); }
+.sp-facts dd { margin:0; font-size:15px; font-weight:650; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.sp-facts dd small { font-size:12px; font-weight:450; color:var(--mut); }
+.sp-facts dd.wn { color:var(--wn); }
+.src-rows { display:flex; flex-direction:column; gap:8px; }
+.src-row { display:grid; grid-template-columns:32px minmax(90px, 130px) minmax(0, 1fr) 44px 128px; align-items:center; gap:10px; padding:8px 10px; border:1px solid var(--line); border-radius:11px; background:color-mix(in srgb, var(--hov) 60%, transparent); }
+.src-ico { width:32px; height:32px; border-radius:9px; display:grid; place-items:center; color:var(--cyan); background:color-mix(in srgb, var(--cyan) 12%, transparent); }
+.src-row .src-n { display:flex; flex-direction:column; font-weight:600; font-size:13px; min-width:0; }
+.src-row .src-n small { font-weight:450; color:var(--mut); font-size:11px; }
+.src-row .src-track { height:7px; }
+.src-pct { text-align:right; font-size:12px; color:var(--mut); }
+.src-mttr { justify-self:end; padding:3px 9px; border-radius:8px; font-size:12px; font-weight:650; white-space:nowrap; background:color-mix(in srgb, var(--indigo, #818cf8) 14%, transparent); color:var(--fg); }
+.src-mttr small { font-weight:450; color:var(--mut); font-size:10.5px; }
+@media (max-width: 760px) { .src-row { grid-template-columns:32px minmax(0, 1fr) 44px; } .src-row .src-track, .src-row .src-mttr { grid-column:2 / -1; } }
+.sec-top .sev-tiles { grid-template-columns:repeat(auto-fit, minmax(96px, 1fr)); align-content:stretch; }
+.sec-top .sev-tile { min-height:0; }
+.sec-top .sev-tiles { grid-template-columns:repeat(3, minmax(0, 1fr)); grid-auto-rows:1fr; }
+.sec-top .sev-tile { justify-content:center; }
+@media (max-width: 760px) { .sec-top .sev-tiles { grid-template-columns:repeat(2, minmax(0, 1fr)); } }

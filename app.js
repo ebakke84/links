@@ -852,11 +852,13 @@ function portal(CFG) {
           const dot = liveStatus && hasHost(l.url) ? `<span class="dot" id="dot-${id}"></span>` : '';
           const proto = protoLabel(l.url);
           const cat = l.category ? `<span class="tag ${catClass(l.category)}">${esc(l.category)}</span>` : '';
+          const host = (String(l.url || '').match(/^[a-z][a-z0-9+.\-]*:\/\/(?:[^@\/\s]*@)?(\[[^\]]+\]|[^\/:\s?#]+)/i) || [])[1] || '';
           return `<div class="lrow" data-id="${id}">
             <span class="lmain">${dot}<span class="lic">${icon(linkIcon(l.url))}</span><a class="ltitle" href="${esc(safeHref(l.url))}"${tgt} title="${esc(l.url)}">${esc(l.title)}</a>${cat}</span>
             <span class="lmeta">
               ${liveStatus && hasHost(l.url) ? `<span class="lms" id="ms-${id}"></span>` : ''}
               ${proto ? `<span class="proto">${esc(proto)}</span>` : ''}
+              <span class="lhost mono" title="${esc(host)}">${esc(host)}</span>
             </span>
             <span class="lact">
               <button type="button" data-act="copy" title="${esc(L('links.copy'))}">${icon('copy')}</button>
@@ -864,7 +866,7 @@ function portal(CFG) {
               <button type="button" data-act="del" class="edit-only danger" title="${esc(L('links.delete'))}">${icon('trash')}</button>
             </span></div>`;
         }).join('');
-        return `<div class="w w-grp lgroup" data-w="grp:${esc(g)}"><h2><span class="gh-dot"></span>${esc(g)}<span class="sc">${groups[g].length}</span></h2>${rows}</div>`;
+        return `<div class="w w-grp lgroup" data-w="grp:${esc(g)}"><h2><span class="gh-dot"></span><span class="gh-k">Links ·</span> ${esc(g)}<span class="sc">${groups[g].length} ${groups[g].length === 1 ? 'service' : 'services'}</span></h2>${rows}</div>`;
       }).join(''), allGroups);
     }
 
@@ -1964,14 +1966,12 @@ function portal(CFG) {
     return `<div class="fw-sl lvl-${esc(sl.level)}" title="${esc(`Starlink ${sl.sw || ''}${sl.hw ? ' · ' + sl.hw : ''}`)}">
         <div class="sl-main">
           <div class="sl-head"><b>Starlink telemetry</b>${hw ? `<span class="muted small">(${esc(hw)})</span>` : ''}<span class="sl-pill">${esc(pill)}</span>${sl.outage ? `<span class="muted small">${esc(sl.outage.cause)}</span>` : ''}</div>
-          <div class="sl-groups">
-            <div class="sl-grp"><small>Dish · ${esc(sl.if || '')}</small><div class="sl-chips">
-              <span class="sl-chip">${sl.lat != null ? Math.round(sl.lat) + ' ms ping' : 'ping –'}</span>
-              <span class="sl-chip ${obsPct != null && obsPct >= 1 ? 'wn' : ''}">${fmtPct(obsPct, obsPct != null && obsPct < 1 ? 2 : 1)} obstructed</span>
-              <span class="sl-chip"><span class="c-in">↓ ${fmtBps(sl.down)}</span> <span class="c-out2">↑ ${fmtBps(sl.up)}</span></span>
-              <span class="sl-chip ${sl.gps_ok === false ? 'wn' : ''}">${sl.gps_sats != null ? sl.gps_sats + ' GPS sats' : 'GPS –'}</span>
-            </div></div>
-            <div class="sl-grp"><small>Failover</small><div class="sl-chips">${fo}</div></div>
+          <div class="sl-chips">
+            <span class="sl-chip"><small>Ping</small> ${sl.lat != null ? Math.round(sl.lat) + ' ms' : '–'}</span>
+            <span class="sl-chip ${obsPct != null && obsPct >= 1 ? 'wn' : ''}"><small>Obstructed</small> ${fmtPct(obsPct, obsPct != null && obsPct < 1 ? 2 : 1)}</span>
+            <span class="sl-chip"><span class="c-in">↓ ${fmtBps(sl.down)}</span> <span class="c-out2">↑ ${fmtBps(sl.up)}</span></span>
+            <span class="sl-chip ${sl.gps_ok === false ? 'wn' : ''}"><small>GPS</small> ${sl.gps_sats != null ? sl.gps_sats + ' sats' : '–'}</span>
+            <span class="sl-chip sl-fo"><small>Failover</small></span>${fo}
           </div>
           ${(sl.alerts || []).length ? `<div class="sl-alerts">${sl.alerts.map((x) => `<span class="tag warn">${esc(x)}</span>`).join('')}</div>` : ''}
         </div>
@@ -1999,7 +1999,7 @@ function portal(CFG) {
       return `<button type="button" class="uf-site${s.down_n ? ' bad' : ''}" data-ufsite="${esc(s.name)}" data-ufsite-id="${esc(s.id)}" title="${esc(kinds)} – click for history and devices">
           <span class="dot ${s.down_n ? 'down' : s.devices ? 'up' : ''}"></span><span class="uf-sn">${esc(s.name)}</span>
           <span class="uf-bar"><i data-pct="${pct}"></i></span><span class="uf-num mono">${s.online}/${s.devices}</span>
-          <span class="uf-cl muted">${s.clients == null ? '' : s.clients + ' clients'}</span>${s.updates ? `<span class="tag warn" title="Devices with a firmware update available">${s.updates} upd.</span>` : '<span></span>'}</button>`
+          <span class="uf-cl muted">${s.clients == null ? '' : s.clients + ' clients'}</span>${s.updates ? `<span class="tag warn" title="Devices with a firmware update available">${s.updates} upd.</span>` : '<span></span>'}<span class="uf-st ${s.down_n ? 'dn' : s.devices ? 'ok' : ''}">${s.down_n ? s.down_n + ' offline' : s.devices ? 'Healthy' : 'No devices'}</span></button>`
         + (s.down.length ? '<ul class="uf-down">' + s.down.map((d) => `<li><span class="tag gone">${esc(d.state)}</span> ${esc(d.name)} <span class="muted">${esc(d.model)}${d.ip ? ' · ' + esc(d.ip) : ''}</span></li>`).join('') + (s.down_n > s.down.length ? `<li class="muted">+ ${s.down_n - s.down.length} more</li>` : '') + '</ul>' : '');
     }).join('') + '</div>';
     return h;

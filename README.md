@@ -65,7 +65,7 @@ Kalkulatorene og verktøyene har hver sin undermeny, slik at bare ett verktøy v
 
 ### Tilpasse forsiden
 
-**Utseende:** «Obsidian Slate» – rolig mørk og lys modus med frosta kort, hårfine rammer, svakt fargetonede nøkkeltall og myke kurver (monoton kubisk interpolasjon, som aldri går under 0 eller lager falske topper). Alt er ren CSS og SVG/canvas uten inline-stil eller eksterne biblioteker, så den strenge CSP-en gjelder fortsatt. Bytt modus med knappen øverst til høyre.
+**Utseende:** «Obsidian Slate» – rolig mørk og lys modus med frosta kort, hårfine rammer, svakt fargetonede nøkkeltall og myke kurver (monoton kubisk interpolasjon, som aldri går under 0 eller lager falske topper). Alt er ren CSS og SVG/canvas uten inline-stil eller eksterne biblioteker, så den strenge CSP-en gjelder fortsatt. Forsiden har setningstitler på widgetene, UniFi-steder som boksede rader med status («Healthy» / «1 offline») og lenkegrupper som en tabell med kategori, host/IP, svartid og protokoll. Sikkerhetsoversikten har et «Security posture»-kort med karakterring, CISA KEV, dekning og når funnene sist ble vurdert, og åpne funn per kilde med andel og median løsningstid (MTTR). Bytt modus med knappen øverst til høyre.
 
 Lås opp (hengelåsen) og trykk **Tilpass**:
 
@@ -376,7 +376,7 @@ Huk av **Starlink bak denne brannmuren** på enheten i **Admin → FortiGate**. 
 - **GPS:** gyldig posisjon og antall satellitter.
 - **Hendelser:** ute/tilkoblet igjen, hindret/fri sikt, nye og borte varsler, ny programvare og omstart av parabolen.
 
-**På forsiden** får brannmurkortet et Starlink-panel: status, ping, blokkert andel, ned/opp, GPS-satellitter, failover (de andre SD-WAN-medlemmene, f.eks. fiber eller 4G, og om de er oppe) og et lite himmelkart. Kartet hentes fra parabolen høyst hvert 10. minutt, nedskaleres til 32×32 og lagres i `sl-map-<id>.json`, så forsidens oppdatering hvert 10. sekund forblir lett. Panelet skjules når kortet er i kompakt modus. I detaljvinduet viser det store himmelkartet høydegrader (75°, 45°, 30°, 15°), kompass, blokkerte felt i rødt og hvor stor del av himmelen som er klar.
+**På forsiden** får brannmurkortet et panel «Starlink telemetry»: status, ping, blokkert andel, ned/opp, GPS-satellitter, failover (de andre SD-WAN-medlemmene, f.eks. fiber eller 4G, og om de er oppe) og en liten jordklode med himmelkartet. Kartet hentes fra parabolen høyst hvert 10. minutt, nedskaleres til 32×32 og lagres i `sl-map-<id>.json`, så forsidens oppdatering hvert 10. sekund forblir lett. Panelet skjules når kortet er i kompakt modus. I detaljvinduet står Starlink-grafene til venstre og himmelkartet som en stor, glødende jordklode til høyre: høydegrader (75°, 45°, 30°, 15°), kompass, blokkerte felt i glødende rødt med en merkelapp (retning, andel og høyde), en grønn prikk der parabolen peker (azimut/elevasjon), og under kloden antall GPS-satellitter, azimut, elevasjon og hvor stor del av himmelen som er klar. Starlink-API-et oppgir ikke hvor satellittene er, så det tegnes ingen satellitter – alt som vises er ekte data fra parabolen.
 
 **Oppsett på FortiGate:** alle paraboler har adressen 192.168.100.1. Portalen når derfor parabolen via en port på brannmuren: en VIP på `internal` port 9201 → 192.168.100.1:9201, og en regel som bare slipper portalserveren gjennom til wan2. Ferdige kommandoer står i Admin → FortiGate. Standard er gRPC-web på port 9201. Port 9200 (gRPC over HTTP/2) kan også brukes.
 
