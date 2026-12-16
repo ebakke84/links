@@ -11,6 +11,7 @@
 // Ny kilde: legg en fil i sources/ som kaller sec_register_source() – se sources/README.md.
 declare(strict_types=1);
 require_once __DIR__ . '/vuln.php';
+require_once __DIR__ . '/store.php';
 
 const SEC_SLA_DEFAULT  = ['critical' => 7, 'high' => 30, 'medium' => 90, 'low' => 180];
 const SEC_BASE_RISK    = ['critical' => 9.0, 'high' => 7.0, 'medium' => 4.5, 'low' => 2.0];
@@ -85,8 +86,15 @@ function sec_site_for_ips(array $ips): ?string {
 // =====================================================================
 function sec_assets(bool $reload = false): array {
     static $c = null;
-    if ($c === null || $reload) $c = (array)(read_json('sec-assets.json', [])['assets'] ?? []);
+    if ($c === null || $reload) $c = kv_all('assets');
     return $c;
+}
+/** Oppdater enhetene. $fn får og returnerer ['assets' => [...]] (samme form som den gamle sec-assets.json) */
+function sec_assets_update(callable $fn): void {
+    kv_update('assets', function ($assets) use ($fn) {
+        $d = $fn(['assets' => $assets]);
+        return (array)($d['assets'] ?? []);
+    });
 }
 function sec_asset_site(array $a): ?string { return ($a['site'] ?? '') !== '' ? $a['site'] : sec_site_for_ips(array_keys((array)($a['ips'] ?? []))); }
 function sec_asset_customer(array $a): ?string {
@@ -164,7 +172,7 @@ function sec_merge_assets(array &$assets, string $keep, string $drop): void {
 function sec_fid(string $src, string $key): string { return substr(sha1($src . '|' . $key), 0, 16); }
 function sec_store(bool $reload = false): array {
     static $c = null;
-    if ($c === null || $reload) $c = (array)read_json('sec-findings.json', []);
+    if ($c === null || $reload) $c = kv_all('findings');
     return $c;
 }
 
@@ -201,7 +209,7 @@ function sec_apply(string $src, array $res): array {
     $now = time();
     $refToAsset = [];
     $GLOBALS['SEC_MERGED'] = [];
-    update_json('sec-assets.json', function ($d) use ($src, $res, $now, &$refToAsset) {
+    sec_assets_update(function ($d) use ($src, $res, $now, &$refToAsset) {
         $assets = (array)($d['assets'] ?? []);
         foreach ((array)$res['assets'] as $obs) $refToAsset[(string)$obs['ref']] = sec_match_asset($assets, $src, $obs, $now);
         // To enheter med samme IP der den ene har agent og den andre bare er sett i skann: slå sammen
@@ -222,7 +230,7 @@ function sec_apply(string $src, array $res): array {
     $covers = $res['covers'] ?? fn($ref) => false;
     $events = [];
     $assetsNow = sec_assets();
-    update_json('sec-findings.json', function ($store) use ($src, $res, $now, $refToAsset, $covers, $merged, &$events, $assetsNow) {
+    kv_update('findings', function ($store) use ($src, $res, $now, $refToAsset, $covers, $merged, &$events, $assetsNow) {
         $cur = [];
         foreach ((array)$res['findings'] as $f) {
             $fid = sec_fid($src, (string)$f['key']);
@@ -285,8 +293,8 @@ function sec_apply(string $src, array $res): array {
 
 /** Glem alt fra én referanse i en kilde (f.eks. en agent som slettes) */
 function sec_forget(string $src, string $ref): void {
-    update_json('sec-findings.json', fn($st) => array_filter($st, fn($e) => !($e['src'] === $src && (string)$e['ref'] === $ref)));
-    update_json('sec-assets.json', function ($d) use ($src, $ref) {
+    kv_update('findings', fn($st) => array_filter($st, fn($e) => !($e['src'] === $src && (string)$e['ref'] === $ref)));
+    sec_assets_update(function ($d) use ($src, $ref) {
         foreach ((array)($d['assets'] ?? []) as $id => $a) {
             if (($a['links'][$src] ?? null) !== $ref) continue;
             unset($a['links'][$src], $a['data'][$src], $a['seen'][$src]);
@@ -300,12 +308,12 @@ function sec_forget(string $src, string $ref): void {
 }
 /** Slett en enhet manuelt (funnene den har, forsvinner også) */
 function sec_asset_delete(string $aid): void {
-    update_json('sec-assets.json', function ($d) use ($aid) { unset($d['assets'][$aid]); return $d; });
-    update_json('sec-findings.json', fn($st) => array_filter($st, fn($e) => ($e['asset'] ?? '') !== $aid));
+    sec_assets_update(function ($d) use ($aid) { unset($d['assets'][$aid]); return $d; });
+    kv_update('findings', fn($st) => array_filter($st, fn($e) => ($e['asset'] ?? '') !== $aid));
     sec_store(true); sec_assets(true);
 }
 function sec_asset_save(string $aid, array $in): void {
-    update_json('sec-assets.json', function ($d) use ($aid, $in) {
+    sec_assets_update(function ($d) use ($aid, $in) {
         if (!isset($d['assets'][$aid])) throw new RuntimeException('Unknown device.');
         $a = &$d['assets'][$aid];
         $a['name'] = str_cut(trim(preg_replace('/[\x00-\x1f]/', '', (string)($in['name'] ?? '')) ?? ''), 80);
@@ -321,7 +329,7 @@ function sec_asset_save(string $aid, array $in): void {
 
 // ---------- Handlinger på funn ----------
 function sec_update_findings(array $fids, callable $fn): void {
-    update_json('sec-findings.json', function ($store) use ($fids, $fn) {
+    kv_update('findings', function ($store) use ($fids, $fn) {
         foreach ($fids as $fid) if (isset($store[$fid])) $store[$fid] = $fn($store[$fid]);
         return $store;
     });
@@ -426,28 +434,14 @@ function sec_score(array $open, int $nAssets): array {
 // =====================================================================
 //  Hendelser og trend
 // =====================================================================
+const SEC_EVENTS_KEEP = 50000;
 function sec_events_append(array $events): void {
-    $f = data_file('sec-events.jsonl');
-    $lines = implode("\n", array_map(fn($e) => json_encode($e, JSON_UNESCAPED_UNICODE), $events)) . "\n";
-    file_put_contents($f, $lines, FILE_APPEND | LOCK_EX);
-    if (filesize($f) > 2_000_000) {   // behold de siste ~10 000
-        $all = file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
-        file_put_contents($f, implode("\n", array_slice($all, -10000)) . "\n", LOCK_EX);
-    }
+    ev_add('sec', $events);
+    if (random_int(1, 50) === 1) ev_prune('sec', SEC_EVENTS_KEEP);
 }
+/** Nyeste først */
 function sec_events(int $since = 0, int $max = 200, ?callable $filter = null): array {
-    $f = data_file('sec-events.jsonl');
-    if (!is_file($f)) return [];
-    $out = [];
-    foreach (array_reverse(file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: []) as $l) {
-        $e = json_decode($l, true);
-        if (!is_array($e)) continue;
-        if ($e['t'] < $since) break;
-        if ($filter && !$filter($e)) continue;
-        $out[] = $e;
-        if (count($out) >= $max) break;
-    }
-    return $out;
+    return ev_get('sec', $since, $max, $filter);
 }
 
 /** Dagens tall (åpne per alvorlighet, godkjente, forfalte, KEV) – ett punkt per dag i et år */

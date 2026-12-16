@@ -35,7 +35,7 @@ SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly SRC_DIR
 # Valgfrie filer: signerte agentoppdateringer (lages med bin/sign-agent.sh på en maskin du stoler på)
 readonly OPT_FILES=(agent/signing-pub.pem agent/signing-pub.xml agent/linkportal-agent.sh.sig agent/linkportal-agent.ps1.sig)
-readonly APP_FILES=(index.php api.php admin.php lib.php dns.php fortigate.php scanner.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE bin/set-password.php bin/scan.php bin/fgt-collect.php agent.php agents.php vuln.php starlink.php agent/linkportal-agent.sh agent/linkportal-agent.ps1 security.php sec_core.php sources/net.php sources/agents.php views/sec-net.php views/sec-agents.php bin/sec-maint.php CHANGELOG.md monitor.php bin/mon-check.php backup.php bin/backup.php)
+readonly APP_FILES=(index.php api.php admin.php lib.php dns.php fortigate.php scanner.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE bin/set-password.php bin/scan.php bin/fgt-collect.php agent.php agents.php vuln.php starlink.php agent/linkportal-agent.sh agent/linkportal-agent.ps1 security.php sec_core.php sources/net.php sources/agents.php views/sec-net.php views/sec-agents.php bin/sec-maint.php CHANGELOG.md monitor.php bin/mon-check.php backup.php bin/backup.php store.php)
 # Navn vi bruker i nginx sin felles http-kontekst – må ikke finnes fra før
 readonly NGINX_NAMES='linkportal_(post_key|post|admin|api|ssl|noquery|from_proxy|https)'
 
@@ -419,8 +419,8 @@ check_php() {
         ok "bruker eksisterende PHP $PHPV med egen pool"
     else
         PHPV=""
-        PKGS+=(php-fpm php-curl php-snmp)
-        plan "installere php-fpm, php-curl og php-snmp (distribusjonens standardversjon)"
+        PKGS+=(php-fpm php-curl php-snmp php-sqlite3)
+        plan "installere php-fpm, php-curl, php-snmp og php-sqlite3 (distribusjonens standardversjon)"
     fi
 
     if [[ -n $PHPV ]]; then
@@ -430,6 +430,10 @@ check_php() {
             plan "installere php$PHPV-curl (blir tilgjengelig for alle PHP $PHPV-pooler, endrer ikke oppførselen deres)"
         fi
         [[ -x /usr/bin/php$PHPV ]] || { PKGS+=("php$PHPV-cli"); plan "installere php$PHPV-cli (trengs for å sette admin-passord)"; }
+        if ! pkg_installed "php$PHPV-sqlite3"; then
+            PKGS+=("php$PHPV-sqlite3")
+            plan "installere php$PHPV-sqlite3 (databasen for funn, hendelser og overvåkingshistorikk)"
+        fi
         if ! pkg_installed "php$PHPV-snmp"; then
             PKGS+=("php$PHPV-snmp")
             plan "installere php$PHPV-snmp (FortiGate-data via SNMPv3; blir tilgjengelig for alle PHP $PHPV-pooler, endrer ikke oppførselen deres)"
@@ -697,6 +701,8 @@ verify_php_modules() {
     [[ -x /usr/bin/php$PHPV ]] || die "/usr/bin/php$PHPV mangler etter installasjon (php$PHPV-cli)"
     local mods; mods=$("/usr/bin/php$PHPV" -m 2>/dev/null || true)
     grep -qix 'json' <<<"$mods" || die "json mangler for php$PHPV-cli"
+    grep -qix 'pdo_sqlite' <<<"$mods" || die "pdo_sqlite mangler for php$PHPV-cli (php$PHPV-sqlite3)"
+    compgen -G "/etc/php/$PHPV/fpm/conf.d/*pdo_sqlite*" >/dev/null || die "pdo_sqlite er ikke aktivert for PHP $PHPV-FPM (php$PHPV-sqlite3)"
     if compgen -G "/etc/php/$PHPV/fpm/conf.d/*snmp*" >/dev/null; then ok "PHP $PHPV med curl og snmp"
     else ok "PHP $PHPV med curl"; warn "snmp er ikke aktivert for PHP $PHPV-FPM – FortiGate-data på forsiden virker ikke"; fi
 }
@@ -1254,7 +1260,7 @@ verify() {
     [[ $TLS == selfsigned ]] && k=(--cacert "$TLS_DIR/ca.crt")
     local base="$scheme://$DOMAIN"
     _get() { curl -s "${k[@]}" --resolve "$DOMAIN:$port:127.0.0.1" -o /dev/null -w '%{http_code}' --max-time 10 "$base/$1" 2>/dev/null || true; }
-    for f in lib.php config.php bin/set-password.php .git/config README.md install.sh deploy/php-fpm-linkportal.conf links.json settings.json dns.json dns.php fortigate.php fortigate.json scanner.php scan.json bin/scan.php agents.php agents.json accepted.json vuln.php bin/fgt-collect.php starlink.php sec_core.php sources/net.php views/sec-net.php bin/sec-maint.php sec-findings.json monitor.php monitors.json bin/mon-check.php backup.php bin/backup.php backup.json; do
+    for f in lib.php config.php bin/set-password.php .git/config README.md install.sh deploy/php-fpm-linkportal.conf links.json settings.json dns.json dns.php fortigate.php fortigate.json scanner.php scan.json bin/scan.php agents.php agents.json accepted.json vuln.php bin/fgt-collect.php starlink.php sec_core.php sources/net.php views/sec-net.php bin/sec-maint.php sec-findings.json monitor.php monitors.json bin/mon-check.php backup.php bin/backup.php backup.json store.php linkportal.db; do
         code=$(_get "$f"); if [[ $code == 200 ]]; then warn "/$f svarer 200 – skal ikke være tilgjengelig!"; bad=1; fi
     done
     (( bad == 0 )) && ok "interne filer er ikke tilgjengelige"

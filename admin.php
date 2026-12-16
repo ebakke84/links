@@ -396,6 +396,8 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
   <div class="tile"><b><?= count($links) ?></b><span>Links</span></div>
   <div class="tile"><b><?= count(array_unique(array_map(fn($l) => $l['client'] ?: '-', $links))) ?></b><span>Customers / sites</span></div>
   <div class="tile"><b><?= count($backups) ?></b><span>Backups (max <?= BACKUP_KEEP ?>)</span></div>
+  <?php try { require_once __DIR__ . '/store.php'; $ss = store_stats(); } catch (Throwable $e) { $ss = null; } ?>
+  <?php if ($ss): ?><div class="tile" title="<?= h(number_format($ss['findings']) . ' findings, ' . number_format($ss['assets']) . ' devices, ' . number_format($ss['events']) . ' events, ' . number_format($ss['mon_points']) . ' monitoring points') ?>"><b><?= h(number_format($ss['bytes'] / 1048576, 1)) ?> MB</b><span>Database (SQLite)</span></div><?php endif; ?>
 </div>
 
 <div class="card">

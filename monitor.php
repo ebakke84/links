@@ -79,9 +79,8 @@ function mon_save(string $id, array $in): void {
 }
 function mon_delete(string $id): void {
     mon_update(function ($c) use ($id) { unset($c['monitors'][$id]); return $c; });
-    $dir = data_file('mon-hist/' . $id);
-    foreach (glob("$dir/*") ?: [] as $f) @unlink($f);
-    @rmdir($dir);
+    require_once __DIR__ . '/store.php';
+    mh_delete($id);
     update_json('mon-state.json', function ($s) use ($id) { unset($s[$id]); return $s; });
 }
 function mon_toggle(string $id): void {
@@ -170,7 +169,6 @@ function mon_suggest(string $ip, array $ports): array {
 //  Status og historikk
 // ---------------------------------------------------------------------
 function mon_state(): array { static $c = null; return $c ??= (array)read_json('mon-state.json', []); }
-function mon_hist_dir(string $id): string { return data_file('mon-hist/' . preg_replace('/[^a-z0-9]/', '', $id)); }
 
 /** Oppetid i % for de siste $days dagene ut fra døgntellerne i state */
 function mon_uptime(array $st, int $days): ?float {
@@ -183,15 +181,8 @@ function mon_uptime(array $st, int $days): ?float {
 function mon_history(string $id, string $range): array {
     $span = ['1h' => 3600, '6h' => 21600, '24h' => 86400, '7d' => 604800][$range] ?? 86400;
     $from = time() - $span;
-    $rows = [];
-    for ($t = $from - 86400; $t <= time() + 60; $t += 86400) {
-        $f = mon_hist_dir($id) . '/' . date('Ymd', $t) . '.jsonl';
-        if (!is_readable($f)) continue;
-        foreach (file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $l) {
-            $r = json_decode($l, true);
-            if (is_array($r) && $r[0] >= $from) $rows[] = $r;
-        }
-    }
+    require_once __DIR__ . '/store.php';
+    $rows = mh_range($id, $from);
     $b = max(60, (int)ceil($span / 360));
     $buckets = [];
     foreach ($rows as [$t, $ms]) {
@@ -208,16 +199,8 @@ function mon_history(string $id, string $range): array {
     return $out;
 }
 function mon_events(?string $id = null, int $max = 50): array {
-    $f = data_file('mon-events.jsonl');
-    if (!is_readable($f)) return [];
-    $out = [];
-    foreach (array_reverse(file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: []) as $l) {
-        $e = json_decode($l, true);
-        if (!is_array($e) || ($id !== null && $e['id'] !== $id)) continue;
-        $out[] = $e;
-        if (count($out) >= $max) break;
-    }
-    return $out;
+    require_once __DIR__ . '/store.php';
+    return ev_get('mon', 0, $max, null, $id);
 }
 
 /** Til Monitor-fanen (forsiden): status, svartid, oppetid og de siste målingene */
@@ -344,8 +327,8 @@ function mon_tick(bool $all = false): int {
     if (!$due) return 0;
     $res = mon_run($due, max(2, min(15, (int)$conf['settings']['timeout'])));
     $failsDown = max(1, min(5, (int)$conf['settings']['fails']));
-    $events = [];
-    update_json('mon-state.json', function ($all) use ($res, $due, $now, $failsDown, &$events, $mons) {
+    $events = []; $points = [];
+    update_json('mon-state.json', function ($all) use ($res, $due, $now, $failsDown, &$events, &$points, $mons) {
         foreach ($res as $id => $r) {
             $m = $due[$id];
             $s = $all[$id] ?? ['st' => 'unknown', 'since' => $now, 'fails' => 0, 'hist' => [], 'days' => []];
@@ -372,16 +355,16 @@ function mon_tick(bool $all = false): int {
             $s['days'][$day] = [($s['days'][$day][0] ?? 0) + ($r['ok'] ? 1 : 0), ($s['days'][$day][1] ?? 0) + 1];
             $s['days'] = array_slice((array)$s['days'], -31, null, true);
             $all[$id] = $s;
-            $dir = mon_hist_dir($id);
-            if (!is_dir($dir)) @mkdir($dir, 0750, true);
-            @file_put_contents("$dir/$day.jsonl", json_encode([$now, $r['ok'] ? $r['ms'] : null]) . "\n", FILE_APPEND | LOCK_EX);
+            $points[] = [$id, $now, $r['ok'] ? $r['ms'] : null];
         }
         // Sjekker som er fjernet eller slått av, glemmes i status
         foreach (array_keys($all) as $id) if (!isset($mons[$id])) unset($all[$id]);
         return $all;
     });
+    require_once __DIR__ . '/store.php';
+    mh_add($points);
     if ($events) {
-        file_put_contents(data_file('mon-events.jsonl'), implode("\n", array_map(fn($e) => json_encode($e, JSON_UNESCAPED_UNICODE), $events)) . "\n", FILE_APPEND | LOCK_EX);
+        ev_add('mon', $events);
         foreach ($events as $e) lplog('monitor', ['down' => 'err', 'up' => 'ok', 'warn' => 'warn'][$e['st']] ?? 'info', "{$e['name']} ({$e['target']}): {$e['msg']}");
         if ($conf['settings']['notify']) mon_notify($events);
     }
@@ -406,15 +389,9 @@ function mon_notify(array $events): void {
 }
 
 function mon_prune(): void {
-    $cut = date('Ymd', time() - MON_HIST_DAYS * 86400);
-    foreach (glob(data_file('mon-hist') . '/*', GLOB_ONLYDIR) ?: [] as $dir) {
-        foreach (glob("$dir/*.jsonl") ?: [] as $f) if (basename($f, '.jsonl') < $cut) @unlink($f);
-    }
-    $f = data_file('mon-events.jsonl');
-    if (is_file($f) && filesize($f) > 1_000_000) {
-        $all = file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
-        file_put_contents($f, implode("\n", array_slice($all, -3000)) . "\n", LOCK_EX);
-    }
+    require_once __DIR__ . '/store.php';
+    mh_prune(time() - MON_HIST_DAYS * 86400);
+    ev_prune('mon', 5000);
 }
 
 function mon_ping_bin(): string {
