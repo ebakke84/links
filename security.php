@@ -228,7 +228,7 @@ if ($a !== '') {
             case 'vendor_save':
                 require_once __DIR__ . '/fgt_vulns.php';
                 $nh = (int)($_POST['nvd_hours'] ?? 24);
-                sec_save_settings(['feeds' => ['fortios' => isset($_POST['fortios']), 'unifi' => isset($_POST['unifi']), 'nvd_hours' => in_array($nh, FGTV_TTLS, true) ? $nh : 24] + sec_settings()['feeds']]);
+                sec_save_settings(['feeds' => ['fortios' => isset($_POST['fortios']), 'unifi' => isset($_POST['unifi']), 'eol' => isset($_POST['eol']), 'nvd_hours' => in_array($nh, FGTV_TTLS, true) ? $nh : 24] + sec_settings()['feeds']]);
                 if (isset($_POST['nvd_clear'])) nvd_key_save('');
                 elseif (trim((string)($_POST['nvd_key'] ?? '')) !== '') nvd_key_save(trim((string)$_POST['nvd_key']));
                 lplog('sikkerhet', 'info', 'Vendor vulnerability settings saved');
@@ -240,6 +240,10 @@ if ($a !== '') {
                 $msg = [];
                 if (sec_settings()['feeds']['fortios'] && fgt_devices()) {
                     try { $msg[] = 'FortiOS: ' . fgtv_refresh(true); } catch (Throwable $e) { $msg[] = 'FortiOS failed: ' . $e->getMessage(); }
+                }
+                if (sec_settings()['feeds']['eol'] ?? true) {
+                    require_once __DIR__ . '/eol.php';
+                    try { $msg[] = 'End of life: ' . eol_refresh(true); } catch (Throwable $e) { $msg[] = 'End of life failed: ' . $e->getMessage(); }
                 }
                 require_once __DIR__ . '/unifi.php';
                 if (sec_settings()['feeds']['unifi'] && unifi_controllers()) {
@@ -550,15 +554,15 @@ elseif ($t === 'funn' && preg_match('/^[a-f0-9]{16}$/', (string)($_GET['f'] ?? '
     <form method="post" class="accept-form"><?= csrf_field() ?><input type="hidden" name="a" value="f_bulk"><input type="hidden" name="t" value="funn"><input type="hidden" name="fid" value="<?= h($fid) ?>"><input type="hidden" name="fids[]" value="<?= h($fid) ?>">
       <?= accept_fields() ?><button class="btn small"><?= icon('check') ?> Accept</button></form>
     <?php elseif ($x['status'] === 'accepted'): ?>
-    <p class="small">Accepted <?= h(date('d.m.Y', (int)$x['acc']['at'])) ?> – <?= h(SEC_REASONS[$x['acc']['reason']] ?? '') ?><?= $x['acc']['note'] !== '' ? ': «' . h($x['acc']['note']) . '»' : '' ?><?= !empty($x['acc']['until']) ? ' · valid until ' . h(date('d.m.Y', (int)$x['acc']['until'])) : ' · no expiry' ?></p>
+    <p class="small">Accepted <?= h(date('d.m.Y', (int)$x['acc']['at'])) ?><?= !empty($x['acc']['by']) ? ' by ' . h($x['acc']['by']) : '' ?> – <?= h(SEC_REASONS[$x['acc']['reason']] ?? '') ?><?= $x['acc']['note'] !== '' ? ': «' . h($x['acc']['note']) . '»' : '' ?><?= !empty($x['acc']['until']) ? ' · valid until ' . h(date('d.m.Y', (int)$x['acc']['until'])) : ' · no expiry' ?></p>
     <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="f_bulk"><input type="hidden" name="op" value="reopen"><input type="hidden" name="t" value="funn"><input type="hidden" name="fid" value="<?= h($fid) ?>"><input type="hidden" name="fids[]" value="<?= h($fid) ?>"><button class="btn small">Undo acceptance</button></form>
     <?php endif; ?>
   </div>
   <div class="card">
     <h2>History</h2>
     <ul class="sec-events">
-      <?php foreach (array_reverse($x['hist']) as [$ts, $what, $txt]): ?>
-      <li><span class="muted small nowrap"><?= h(date('d.m.Y H:i', (int)$ts)) ?></span> <span class="ev-<?= h($what) ?>"><?= h(SEC_EVENT_EN[$what] ?? $what) ?></span> <span class="small"><?= h($txt) ?></span></li>
+      <?php foreach (array_reverse($x['hist']) as $hh): [$ts, $what, $txt] = $hh; $who = (string)($hh[3] ?? ''); ?>
+      <li><span class="muted small nowrap"><?= h(date('d.m.Y H:i', (int)$ts)) ?></span> <span class="ev-<?= h($what) ?>"><?= h(SEC_EVENT_EN[$what] ?? $what) ?></span> <span class="small"><?= h($txt) ?></span><?= $who !== '' ? ' <span class="muted small">by ' . h($who) . '</span>' : '' ?></li>
       <?php endforeach; ?>
     </ul>
   </div>
@@ -837,7 +841,7 @@ elseif ($t === 'rapport'):
   <table class="list admin"><thead><tr><th>Finding</th><th>Device</th><th>Reason</th><th>Valid until</th></tr></thead><tbody>
   <?php foreach ($accd as $x): ?>
     <tr><td class="small"><?= $sevPill($x['severity']) ?> <?= h($x['title']) ?></td><td class="small"><?= h($x['asset_name']) ?></td>
-      <td class="small"><?= h(SEC_REASONS[$x['acc']['reason'] ?? 'risk'] ?? '') ?><?= ($x['acc']['note'] ?? '') !== '' ? ': ' . h($x['acc']['note']) : '' ?></td>
+      <td class="small"><?= h(SEC_REASONS[$x['acc']['reason'] ?? 'risk'] ?? '') ?><?= ($x['acc']['note'] ?? '') !== '' ? ': ' . h($x['acc']['note']) : '' ?><?= !empty($x['acc']['by']) ? ' <span class="muted">· ' . h($x['acc']['by']) . '</span>' : '' ?></td>
       <td class="small nowrap"><?= !empty($x['acc']['until']) ? h(date('d.m.Y', (int)$x['acc']['until'])) : 'no expiry' ?></td></tr>
   <?php endforeach; ?>
   </tbody></table>
@@ -893,6 +897,9 @@ elseif ($t === 'innst'):
                  . (!empty($vd['error']) ? ' · <span class="txt-err">last lookup failed: ' . h(str_cut((string)$vd['error'], 120)) . '</span>' : '');
           } ?></span></span></label>
       <?php require_once __DIR__ . '/unifi.php'; ?>
+      <?php require_once __DIR__ . '/eol.php'; $eolD = eol_data(); $eolN = count((array)($eolD['products'] ?? [])); ?>
+      <label class="check wide"><input type="checkbox" name="eol" <?= ($ss['feeds']['eol'] ?? true) ? 'checked' : '' ?>> <span><strong>End of life (endoflife.date)</strong> – support dates for the operating systems the agents report (Ubuntu, Debian, RHEL, Rocky, Alma, Windows, Windows Server) and the FortiOS branch on each FortiGate. A finding when support has ended (high), ends within 90 days (medium) or within 180 days (low). Fetched weekly – only product names are sent.
+        <span class="muted small">Status: <?= !empty($eolD['fetched']) ? $eolN . ' products, fetched ' . h($ago((int)$eolD['fetched'])) : 'not fetched yet – the built-in table for Ubuntu, Debian and Windows is used meanwhile' ?><?= !empty($eolD['error']) ? ' · <span class="txt-err">' . h(str_cut((string)$eolD['error'], 120)) . '</span>' : '' ?></span></span></label>
       <label class="check wide"><input type="checkbox" name="unifi" <?= $ss['feeds']['unifi'] ? 'checked' : '' ?>> <span><strong>UniFi</strong> – devices with a firmware update available, from the controllers under <a href="admin.php?p=unifi">Admin → UniFi</a>.
         <span class="muted small">Status: <?= unifi_vendor_status() ?></span></span></label>
       <label>Check FortiOS against NVD every<select name="nvd_hours"><?php foreach (FGTV_TTLS as $hh): ?><option value="<?= $hh ?>" <?= (int)($ss['feeds']['nvd_hours'] ?? 24) === $hh ? 'selected' : '' ?>><?= $hh ?> hours</option><?php endforeach; ?></select></label>

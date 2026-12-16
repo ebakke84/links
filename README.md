@@ -87,7 +87,7 @@ Hengelåsen øverst bestemmer om lenkene kan endres. Er den låst, vises verken 
 - **Innstillinger:** sidetittel og undertittel, intervall for statussjekk, om siden er låst og om live status er på når den åpnes, og bytte av admin-passord.
 - **FortiGate:** legg til brannmurer med SNMPv3-bruker (authPriv: SHA256/SHA512 + AES), test tilkoblingen og velg hvilke grensesnitt som vises. Siden viser også FortiOS-kommandoene som trengs. Passordene lagres bare på serveren (`fortigate.json`, 600) og sendes aldri til nettleseren.
 - **Overvåking:** hva som overvåkes i Monitor-fanen – alle lenker (kan slås av), tjenester fra nettverksskannet og egne sjekker – og når noe regnes som nede og skal varsles. Se [Overvåking](#overvåking-monitor).
-- **Systemlogg:** endringer gjort i admin og Sikkerhet (med IP), innlogginger og feilede forsøk, og meldinger fra jobbene: nettverksskann, agentrapporter og avviste agenter, FortiGate-hendelser (SD-WAN, VPN, HA, Starlink, svarer ikke), synk/KEV/EPSS/varsler fra Sikkerhet, overvåking (nede/oppe) og installasjoner. Filtrer på kilde, nivå, periode og tekst; nye linjer dukker opp av seg selv. Lagres som én JSON-linje per hendelse i `/var/lib/linkportal/log/` (skanneren i `/var/lib/linkportal-scan/log/`) og ryddes etter 30 dager. Passord, nøkler og notater skrives aldri til loggen.
+- **Systemlogg:** endringer gjort i admin og Sikkerhet (med IP, og brukernavnet når nginx basic auth brukes – «by erik (10.0.0.5)»), innlogginger og feilede forsøk, og meldinger fra jobbene: nettverksskann, agentrapporter og avviste agenter, FortiGate-hendelser (SD-WAN, VPN, HA, Starlink, svarer ikke), synk/KEV/EPSS/varsler fra Sikkerhet, overvåking (nede/oppe) og installasjoner. Filtrer på kilde, nivå, periode og tekst; nye linjer dukker opp av seg selv. Lagres som én JSON-linje per hendelse i `/var/lib/linkportal/log/` (skanneren i `/var/lib/linkportal-scan/log/`) og ryddes etter 30 dager. Passord, nøkler og notater skrives aldri til loggen.
 - **What's new (Hva er nytt):** endringene i grove trekk, fra `CHANGELOG.md`. En rød prikk på Admin-knappen og i menyen viser at det har kommet en ny versjon siden du så sist.
 - **Hjelp:** små **?**-knapper ved valg og knapper som ikke sier seg selv – klikk for forklaring.
 - **Sårbarheter** har flyttet til egen side: **Sikkerhet** i toppmenyen. Se [Sikkerhet-siden](#sikkerhet-siden).
@@ -683,6 +683,20 @@ For hver FortiGate under **Admin → FortiGate** leses FortiOS-versjonen over SN
 - Feiler oppslaget, beholdes forrige svar – funnene blir ikke løst av en nettfeil.
 - Uten API-nøkkel tillater NVD 5 kall per 30 sekunder, som holder godt for noen få versjoner. En gratis nøkkel kan legges inn under **Security → Settings → Vendor vulnerabilities** (lagres bare i `nvd.json`, 0600).
 - Serveren må nå `services.nvd.nist.gov` (HTTPS ut). Hele listen er noen hundre CVE-er og hentes i noen få kall.
+
+### Livssyklus (End of life)
+
+Portalen henter støttedatoer fra [endoflife.date](https://endoflife.date) én gang i uka for operativsystemene agentene rapporterer – Ubuntu, Debian, RHEL, Rocky Linux, AlmaLinux, Windows (10/11, per versjon som 23H2, Enterprise/Education eller Home/Pro) og Windows Server – og for FortiOS-grenen på hver FortiGate (f.eks. 7.2). Bare produktnavnene sendes.
+
+- **Funn:** støtten er ute = høy, slutter innen 90 dager = middels, innen 180 dager = lav. Funnet ligger på maskinen eller brannmuren.
+- **Ubuntu:** funnet nevner når Ubuntu Pro (ESM) slutter, i tillegg til vanlig støtte.
+- **Uten data** (første kjøring, ingen nettilgang) brukes den innebygde tabellen for Ubuntu, Debian og Windows som før.
+- Når nye datoer kommer, regner timesjobben ut agentfunnene på nytt fra lagrede rapporter, så de ikke venter på neste agentrapport.
+- Slås av og på under **Security → Settings → Vendor vulnerabilities** (End of life), der status og **Check now** også ligger. Serveren må nå `endoflife.date` (HTTPS ut).
+
+### Hvem gjorde endringen
+
+Bruker du nginx basic auth med én bruker per person, logges brukernavnet sammen med IP-adressen: i systemloggen («by erik (10.0.0.5)»), ved godkjenning av funn («Accepted 16.12.2026 by erik») og i historikken på hvert funn (godkjent, gjenåpnet, notat, eier). Uten basic auth står IP-adressen der. nginx sender brukernavnet til PHP av seg selv (`REMOTE_USER`), så ingenting må settes opp.
 
 ### UniFi
 

@@ -52,7 +52,7 @@ function sec_settings(): array {
         'sla'    => array_merge(SEC_SLA_DEFAULT, array_map('intval', (array)($s['sla'] ?? []))),
         'notify' => array_merge(['url' => '', 'type' => 'teams', 'min_sev' => 'high', 'kev' => true, 'digest_hour' => 8, 'offline_hours' => 24, 'new_asset' => false],
                                 (array)($s['notify'] ?? [])),
-        'feeds'  => array_merge(['kev' => true, 'epss' => true, 'fortios' => true, 'unifi' => true], (array)($s['feeds'] ?? [])),
+        'feeds'  => array_merge(['kev' => true, 'epss' => true, 'fortios' => true, 'unifi' => true, 'eol' => true], (array)($s['feeds'] ?? [])),
     ];
 }
 function sec_save_settings(array $patch): void {
@@ -338,6 +338,8 @@ function sec_update_findings(array $fids, callable $fn): void {
     });
     sec_store(true);
 }
+/** Hvem gjorde endringen: brukernavn fra basic auth, ellers IP-adressen */
+function sec_who(): string { return web_user() !== '' ? web_user() : (PHP_SAPI === 'cli' ? '' : client_ip()); }
 function sec_accept(array $fids, string $note, string $reason, ?int $until): void {
     $now = time();
     $note = str_cut(trim($note), 500);
@@ -345,8 +347,8 @@ function sec_accept(array $fids, string $note, string $reason, ?int $until): voi
     sec_update_findings($fids, function ($e) use ($now, $note, $reason, $until) {
         if ($e['status'] === 'resolved') return $e;
         $e['status'] = 'accepted';
-        $e['acc'] = ['note' => $note, 'reason' => $reason, 'until' => $until, 'at' => $now];
-        $e['hist'][] = [$now, 'accepted', SEC_REASONS[$reason] . ($note !== '' ? ": $note" : '') . ($until ? ' (until ' . date('d.m.Y', $until) . ')' : '')];
+        $e['acc'] = ['note' => $note, 'reason' => $reason, 'until' => $until, 'at' => $now, 'by' => web_user(), 'ip' => client_ip()];
+        $e['hist'][] = [$now, 'accepted', SEC_REASONS[$reason] . ($note !== '' ? ": $note" : '') . ($until ? ' (until ' . date('d.m.Y', $until) . ')' : ''), sec_who()];
         return $e;
     });
     sec_events_append(array_map(fn($fid) => ['t' => $now, 'type' => 'accepted', 'fid' => $fid], $fids));
@@ -357,7 +359,7 @@ function sec_reopen(array $fids): void {
     sec_update_findings($fids, function ($e) use ($now) {
         if ($e['status'] !== 'accepted') return $e;
         $e['status'] = 'open'; unset($e['acc']);
-        $e['hist'][] = [$now, 'unaccepted', ''];
+        $e['hist'][] = [$now, 'unaccepted', '', sec_who()];
         return $e;
     });
     sec_trend_update();
@@ -366,8 +368,8 @@ function sec_set_note(string $fid, string $note, string $owner): void {
     $now = time();
     sec_update_findings([$fid], function ($e) use ($now, $note, $owner) {
         $note = str_cut(trim($note), 2000); $owner = str_cut(trim($owner), 80);
-        if ($note !== $e['note']) $e['hist'][] = [$now, 'note', str_cut($note, 120)];
-        if ($owner !== $e['owner']) $e['hist'][] = [$now, 'owner', $owner];
+        if ($note !== $e['note']) $e['hist'][] = [$now, 'note', str_cut($note, 120), sec_who()];
+        if ($owner !== $e['owner']) $e['hist'][] = [$now, 'owner', $owner, sec_who()];
         $e['note'] = $note; $e['owner'] = $owner;
         return $e;
     });

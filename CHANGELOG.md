@@ -2,6 +2,11 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.19.0 – 2026-12-16
+
+- **End of life from endoflife.date:** support dates are fetched weekly for the operating systems the agents report (Ubuntu, Debian, RHEL, Rocky, Alma, Windows, Windows Server) and for the FortiOS branch on each FortiGate. Support ended = high, ends within 90 days = medium, within 180 days = low. Ubuntu findings also say when Ubuntu Pro (ESM) ends. Without data the built-in table is used as before. Under Security → Settings → Vendor vulnerabilities.
+- **Who made the change:** with nginx basic auth, the user name is logged next to the IP in the System log, on accepted findings and in each finding's history (accepted, reopened, note, owner).
+
 ## 1.18.0 – 2026-12-16
 
 - **Uptime bars in Monitor:** one bar per half hour for the last 24 hours, or per 6 hours for the last 14 days, per service – green up, yellow failed checks, red down, grey unreachable, striped maintenance. Patterns like “drops out every night at 03:00” are visible at a glance. Hover a bar for the time and uptime. The percentage leaves out failures during maintenance. Switch with **24 h / 14 d** in the column header.
