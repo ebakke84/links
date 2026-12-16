@@ -147,6 +147,31 @@ if ($a !== '') {
                 flash('Links restored from ' . $file . '. The version you had is in the backups.');
                 break;
 
+            case 'fullbk_download':
+                require_once __DIR__ . '/backup.php';
+                $pass = (string)($_POST['pass'] ?? '');
+                if ($pass !== '' && (strlen($pass) < 12 || $pass !== (string)($_POST['pass2'] ?? ''))) throw new RuntimeException('The passphrase must be at least 12 characters and match in both fields.');
+                $f = fullbk_build($pass !== '' ? $pass : null);
+                lplog('admin', 'info', 'Full backup downloaded' . ($pass !== '' ? ' (encrypted)' : ' (unencrypted)'), ['ip' => client_ip()]);
+                fullbk_send($f, true);
+
+            case 'fullbk_get':
+                require_once __DIR__ . '/backup.php';
+                $path = fullbk_path((string)($_POST['file'] ?? ''));
+                if ($path === null) throw new RuntimeException('Backup not found.');
+                lplog('admin', 'info', 'Automatic backup downloaded: ' . basename($path), ['ip' => client_ip()]);
+                fullbk_send($path, false);
+
+            case 'fullbk_now':
+                require_once __DIR__ . '/backup.php';
+                $c = fullbk_conf();
+                if ($c['dir'] === '' || !is_dir($c['dir']) || !is_writable($c['dir'])) throw new RuntimeException('Automatic backups are not set up – run sudo ./install.sh.');
+                $tmp = fullbk_build(fullbk_auto_pass(), $c['dir']);
+                chmod($tmp, 0600);
+                foreach (array_slice(fullbk_list(), $c['keep']) as $old) @unlink($c['dir'] . '/' . $old['file']);
+                flash('Backup created: ' . basename($tmp) . ($c['encrypted'] ? ' (encrypted).' : '.'));
+                break;
+
             case 'oui_update':
                 if (!function_exists('curl_init')) throw new RuntimeException('The PHP extension curl is missing.');
                 @set_time_limit(120);
@@ -394,7 +419,7 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
 </div>
 
 <div class="card">
-  <h2>Backup <span class="muted">– taken automatically on every change</span> <?= help('A copy is saved before every change to the links. The last 10 are kept. Include /var/lib/linkportal in your regular backup for a copy off the server.') ?></h2>
+  <h2>Backup <span class="muted">– taken automatically on every change</span> <?= help('A copy of the links is saved before every change to them. The last 10 are kept. For everything else, use Full backup below.') ?></h2>
   <?php if (!$backups): ?><p class="muted small">No backups yet.</p><?php else: ?>
   <table class="list admin">
     <thead><tr><th>Time</th><th class="r">Links</th><th></th></tr></thead>
@@ -410,6 +435,36 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     <?php endforeach; ?>
     </tbody>
   </table>
+  <?php endif; ?>
+</div>
+
+<?php require_once __DIR__ . '/backup.php'; $fb = fullbk_conf(); $fbl = fullbk_list(); ?>
+<div class="card" id="fullbk">
+  <h2>Full backup <?= help("Everything needed to restore the portal on this or a new server: links, settings, Security (findings, devices, agents), monitoring, FortiGate, DNS and history. Caches, sessions and locks are left out.\nRestore with: sudo ./install.sh --restore FILE\nAn unencrypted backup contains secrets (SNMP passwords, agent tokens, webhook addresses, the admin password hash). Use a passphrase when the file leaves the server.") ?></h2>
+  <form method="post" class="grid">
+    <?= csrf_field() ?><input type="hidden" name="a" value="fullbk_download"><input type="hidden" name="p" value="data">
+    <label>Passphrase <span class="muted">(recommended, min. 12)</span><input type="password" name="pass" autocomplete="new-password" minlength="12"></label>
+    <label>Repeat passphrase<input type="password" name="pass2" autocomplete="new-password"></label>
+    <div class="wide"><button class="btn primary"><?= icon('download') ?> Download full backup</button>
+      <span class="muted small">Encrypted with AES-256 – open it without the portal with <code>openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -in FILE -out backup.tar.gz</code>. Without a passphrase the file is not encrypted.</span></div>
+  </form>
+  <h3>Automatic backups</h3>
+  <?php if (!$fb['enabled'] || $fb['dir'] === ''): ?>
+  <p class="muted small">Not set up. <code>sudo ./install.sh</code> sets up <code>linkportal-backup.timer</code> (daily, kept <?= (int)$fb['keep'] ?> days in <code>/var/backups/linkportal</code>). Choose another directory – e.g. a mounted NAS – with <code>--backup-dir</code>.</p>
+  <?php else: ?>
+  <p class="muted small">Daily from <code>linkportal-backup.timer</code> to <code><?= h($fb['dir']) ?></code>, the <?= (int)$fb['keep'] ?> newest are kept. Mount a NAS there, or fetch the files from another machine, to have a copy off the server.</p>
+  <?php if (!$fbl): ?><p class="muted small">No automatic backups yet.</p><?php else: ?>
+  <table class="list admin">
+    <thead><tr><th>Time</th><th class="r">Size</th><th>Encrypted</th><th></th></tr></thead>
+    <tbody>
+    <?php foreach (array_slice($fbl, 0, 10) as $b): ?>
+      <tr><td><?= h(date('d.m.Y H:i', $b['mtime'])) ?></td><td class="r"><?= h(number_format($b['size'] / 1048576, 1)) ?> MB</td><td><?= $b['enc'] ? 'yes' : 'no' ?></td>
+        <td class="r"><form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="fullbk_get"><input type="hidden" name="p" value="data"><input type="hidden" name="file" value="<?= h($b['file']) ?>"><button class="btn small">Download</button></form></td></tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+  <?php endif; ?>
+  <form method="post" class="row"><?= csrf_field() ?><input type="hidden" name="a" value="fullbk_now"><input type="hidden" name="p" value="data"><button class="btn small">Back up now</button><span class="muted small"><?= $fb['encrypted'] ? 'Encrypted with the passphrase from install.sh.' : 'Not encrypted – add --backup-pass-file to install.sh to encrypt the automatic backups.' ?></span></form>
   <?php endif; ?>
 </div>
 
