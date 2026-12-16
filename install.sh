@@ -1972,7 +1972,8 @@ restore_backup() {
     tar -xzf "$tgz" -C "$DATA_DIR" --no-same-owner --no-same-permissions
     rm -f "$DATA_DIR/manifest.json"
     # Det som hører til denne serveren, beholdes fra den gamle datamappa (TLS-info, backupoppsett)
-    for t in tls.json backup.json; do [[ -f $old/$t ]] && cp -p "$old/$t" "$DATA_DIR/$t"; done
+    # oui.csv ligger ikke i backupen (lastes ned) – ta den med fra den gamle mappa
+    for t in tls.json backup.json oui.csv; do [[ -f $old/$t ]] && cp -p "$old/$t" "$DATA_DIR/$t"; done
     install -d -o "$APP_USER" -g "$APP_USER" -m 750 "$DATA_DIR/sessions" "$DATA_DIR/backups"
     chown -R "$APP_USER:$APP_USER" "$DATA_DIR"
     find "$DATA_DIR" -type d -exec chmod 750 {} + ; find "$DATA_DIR" -type f -exec chmod 640 {} +

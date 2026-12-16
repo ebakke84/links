@@ -856,7 +856,7 @@ Funn, enheter, hendelser og overvåkingshistorikk ligger i SQLite-databasen `lin
 
 ### Full backup
 
-**Admin → Data → Full backup** laster ned hele datamappen som én fil: lenker, innstillinger, oppsett (DNS, FortiGate, overvåking, agenter), databasen og historikk. Sesjoner, låsefiler og cache tas ikke med. Databasen kopieres konsistent (`VACUUM INTO`), også mens den er i bruk.
+**Admin → Data → Full backup** laster ned hele datamappen som én fil: lenker, innstillinger, oppsett (DNS, FortiGate, overvåking, agenter), databasen og historikk. Sesjoner, låsefiler, cache og MAC-produsentlisten `oui.csv` (lastes ned på nytt) tas ikke med. Backupen bygges og krypteres i `tmp/` i datamappa, i biter, så den virker innenfor PHP-FPMs `open_basedir` og minnegrense uansett størrelse. Databasen kopieres konsistent (`VACUUM INTO`), også mens den er i bruk.
 
 - **Med passfrase** (minst 12 tegn, anbefalt): filen krypteres med AES-256 og kan bare åpnes med passfrasen. Den kan også dekrypteres uten portalen:
   ```bash

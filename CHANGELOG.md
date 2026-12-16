@@ -2,6 +2,13 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.17.1 – 2026-12-16
+
+- **Full backup from Admin → Data works under PHP-FPM.** It was built in `/tmp`, which PHP-FPM is not allowed to use, so the download failed. It is now built in `tmp/` inside the data folder.
+- **Encrypted backups no longer run out of memory.** Encryption is streamed in 1 MiB pieces instead of reading the whole file into memory, so large backups work within PHP-FPM's 64 MB limit. The file format is unchanged and still opens with `openssl`.
+- **Smaller backups:** the MAC vendor list (`oui.csv`, ~4 MB) is left out – it is downloaded again by `install.sh`, and `--restore` keeps the one already on the server.
+- Removed a call that is deprecated in PHP 8.5.
+
 ## 1.17.0 – 2026-12-16
 
 - **Full backup.** Admin → Data → Full backup downloads the whole data folder – links, settings, DNS/FortiGate/monitoring/agent setup, the database and history – as one file, optionally encrypted with a passphrase (AES-256, can also be opened with `openssl`).
