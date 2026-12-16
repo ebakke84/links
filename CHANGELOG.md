@@ -2,6 +2,12 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.17.2 – 2026-12-16
+
+- **FortiGate and UniFi are collected in parallel.** Each firewall and each UniFi controller is read in its own process (up to 8 firewalls and 6 controllers at a time), so a few devices that do not answer no longer use up the minute for the others. A firewall that takes more than 48 seconds is stopped and logged.
+- **Faster clean-up of monitoring history:** a new database index makes the hourly clean-up instant instead of reading the whole table. Added automatically.
+- **Choose how often FortiOS is checked against NVD:** every 6, 12, 24 or 48 hours under Security → Settings → Vendor vulnerabilities. After a failed lookup it tries again after an hour.
+
 ## 1.17.1 – 2026-12-16
 
 - **Full backup from Admin → Data works under PHP-FPM.** It was built in `/tmp`, which PHP-FPM is not allowed to use, so the download failed. It is now built in `tmp/` inside the data folder.

@@ -14,7 +14,7 @@
 declare(strict_types=1);
 
 const STORE_FILE    = 'linkportal.db';
-const STORE_VERSION = 1;
+const STORE_VERSION = 2;
 
 function db(): PDO {
     static $pdo = null;
@@ -46,6 +46,10 @@ function store_migrate(PDO $db, int $from): void {
             $db->exec('CREATE TABLE IF NOT EXISTS mon_hist (id TEXT NOT NULL, t INTEGER NOT NULL, ms REAL)');
             $db->exec('CREATE INDEX IF NOT EXISTS mon_hist_it ON mon_hist (id, t)');
             $n = store_import_json($db);
+        }
+        if ($from < 2) {
+            // Til opprydding (DELETE … WHERE t < ?) – med bare (id, t) måtte hele tabellen leses
+            $db->exec('CREATE INDEX IF NOT EXISTS mon_hist_t ON mon_hist (t)');
         }
         $db->exec('PRAGMA user_version = ' . STORE_VERSION);
         $db->exec('COMMIT');
