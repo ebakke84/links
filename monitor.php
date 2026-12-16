@@ -240,6 +240,21 @@ function mon_history(string $id, string $range): array {
     }
     return $out;
 }
+/** Oppetidsstolper: 24h = 48 × 30 min, 14d = 56 × 6 t. 14 d bufres i 5 min (leser mye). */
+const MON_BAR_RANGES = ['24h' => [48, 1800], '14d' => [56, 21600]];
+function mon_bars(string $range): array {
+    [$n, $step] = MON_BAR_RANGES[$range] ?? MON_BAR_RANGES['24h'];
+    require_once __DIR__ . '/store.php';
+    if ($range !== '14d') return mh_bars($n, $step);
+    $f = data_file('tmp/mon-bars-14d.json');
+    $c = is_file($f) ? json_decode((string)file_get_contents($f), true) : null;
+    if (is_array($c) && ($c['made'] ?? 0) > time() - 300) return $c;
+    $c = mh_bars($n, $step) + ['made' => time()];
+    if (!is_dir(dirname($f))) @mkdir(dirname($f), 0700, true);
+    @file_put_contents($f, json_encode($c), LOCK_EX);
+    return $c;
+}
+
 function mon_events(?string $id = null, int $max = 50): array {
     require_once __DIR__ . '/store.php';
     return ev_get('mon', 0, $max, null, $id);
@@ -454,7 +469,10 @@ function mon_tick(bool $all = false): int {
             $s['days'][$day] = [($s['days'][$day][0] ?? 0) + ($r['ok'] ? 1 : 0), ($s['days'][$day][1] ?? 0) + 1];
             $s['days'] = array_slice((array)$s['days'], -31, null, true);
             $all[$id] = $s;
-            $points[] = [$id, $now, $r['ok'] ? $r['ms'] : null];
+            // Statuskode til oppetidsstolpene (se mh_bars): vedlikehold vinner over nede/unreachable
+            $code = match ($new) { 'down' => 5, 'unreach' => 4, 'warn' => 2, 'up' => 1, default => $r['ok'] ? 1 : 2 };
+            if ($code >= 4 && mon_in_maint($m, $conf, $now) !== null) $code = 3;
+            $points[] = [$id, $now, $r['ok'] ? $r['ms'] : null, $code];
         }
         // 4. Varsling: når status avviker fra det som sist ble varslet – utenom vedlikehold og «unreachable».
         //    Slik kommer et varsel også når et vedlikeholdsvindu slutter og noe fortsatt er nede.

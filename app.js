@@ -8,6 +8,8 @@
 document.getElementById('maint-kind')?.addEventListener('change', (ev) => {
   ev.target.form.querySelectorAll('[data-kind]').forEach((el) => { el.hidden = el.dataset.kind !== ev.target.value; });
 });
+// Stolper med bredde fra data-w (prosent) – CSP tillater ikke style="" i HTML
+document.querySelectorAll('.src-track i[data-w]').forEach((el) => { el.style.width = el.dataset.w + '%'; });
 document.getElementById('theme')?.addEventListener('click', () => {
   const r = document.documentElement;
   const dark = r.dataset.theme ? r.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
@@ -1037,12 +1039,43 @@ function portal(CFG) {
     const d = Math.max(0, Date.now() / 1000 - ts);
     return d < 90 ? Math.round(d) + ' s' : d < 5400 ? Math.round(d / 60) + ' min' : d < 172800 ? Math.round(d / 3600) + ' h' : Math.round(d / 86400) + ' d';
   };
+  // Oppetidsstolper: 1 oppe, 2 advarsel/feilet, 3 vedlikehold, 4 unreachable, 5 nede (0 = ingen data)
+  const BAR_CLS = ['none', 'up', 'warn', 'maint', 'unreach', 'down'];
+  const BAR_TXT = ['no data', 'up', 'failed checks / warning', 'maintenance', 'unreachable', 'down'];
+  let monBars = { range: '24h', bars: {} };
+  try { monBars.range = localStorage.getItem('lp.monBars') === '14d' ? '14d' : '24h'; } catch (e) { /* privat modus */ }
+  function barsHtml(id) {
+    const b = monBars.bars[id];
+    if (!b) return '<span class="muted small">–</span>';
+    let ok = 0, tot = 0;
+    const fmt = (t) => new Date(t * 1000).toLocaleString('en-GB', monBars.step >= 21600 ? { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' } : { hour: '2-digit', minute: '2-digit' });
+    // Feil under vedlikehold teller ikke som nedetid
+    const spans = b.map(([c, o, n, mt = 0], i) => {
+      ok += o; tot += n - mt;
+      const t0 = monBars.from + i * monBars.step;
+      const tip = `${fmt(t0)}–${fmt(t0 + monBars.step)} · ${n - mt > 0 ? Math.round((o / (n - mt)) * 1000) / 10 + ' % · ' : ''}${BAR_TXT[c]}`;
+      return `<i class="b-${BAR_CLS[c] || 'none'}" title="${esc(tip)}"></i>`;
+    }).join('');
+    const pct = tot ? Math.round((ok / tot) * 1000) / 10 : null;
+    return `<span class="ubars${b.length > 50 ? ' dense' : ''}">${spans}</span><span class="ubars-pct mono small ${pct != null && pct < 99 ? (pct < 95 ? 'bad' : 'warn-t') : 'muted'}">${pct == null ? '–' : (pct === 100 ? '100' : pct.toFixed(1)) + ' %'}</span>`;
+  }
+  $('mon-bars-range')?.addEventListener('click', (e) => {
+    const r = e.target.closest('[data-r]')?.dataset.r;
+    if (!r || r === monBars.range) return;
+    monBars.range = r;
+    try { localStorage.setItem('lp.monBars', r); } catch (err) { /* ignore */ }
+    $('mon-bars-range').querySelectorAll('[data-r]').forEach((x) => x.classList.toggle('on', x.dataset.r === r));
+    loadMonitor();
+  });
+  $('mon-bars-range')?.querySelectorAll('[data-r]').forEach((x) => x.classList.toggle('on', x.dataset.r === monBars.range));
+
   async function loadMonitor() {
     if (monBusy) return;
     monBusy = true;
     try {
-      const d = await api({ a: 'mon' });
+      const d = await api({ a: 'mon', bars: monBars.range });
       monData = d.checks || [];
+      if (d.bars) monBars = { ...d.bars, bars: d.bars.bars || {} };
       $('mon-stale').hidden = !!d.running || !monData.length;
       paintMonitor();
     } catch (e) { $('mon-sum').textContent = 'Could not fetch status: ' + e.message; }
@@ -1061,7 +1094,7 @@ function portal(CFG) {
       && (!q || `${m.name} ${m.target} ${m.group} ${m.host}`.toLowerCase().includes(q)));
     const tb = $('mon').tBodies[0];
     if (!rows.length) {
-      tb.innerHTML = `<tr><td colspan="7" class="empty">${monData.length ? 'No checks match this filter.' : esc(L('mon.empty'))}</td></tr>`;
+      tb.innerHTML = `<tr><td colspan="6" class="empty">${monData.length ? 'No checks match this filter.' : esc(L('mon.empty'))}</td></tr>`;
       return;
     }
     let html = '', grp = null;
@@ -1073,7 +1106,7 @@ function portal(CFG) {
         const g = rows.filter((x) => gk(x) === grp);
         const bad = g.filter((x) => x.st === 'down').length;
         const uni = m.src === 'unifi';
-        html += `<tr class="mon-grp"><td colspan="7"><span class="dot ${bad ? 'down' : g.some((x) => x.st === 'warn') ? 'warn' : g.every((x) => x.st === 'up') ? 'up' : ''}"></span><b>${esc(m.group)}</b>${uni ? ' <span class="tag">UniFi</span>' : m.group !== m.host ? ` <span class="mono muted small">${esc(m.host)}</span>` : ''}<span class="muted small"> · ${g.length} ${uni ? 'device' : 'check'}${g.length > 1 ? 's' : ''}${bad ? ` · <span class="bad">${bad} down</span>` : ''}</span></td></tr>`;
+        html += `<tr class="mon-grp"><td colspan="6"><span class="dot ${bad ? 'down' : g.some((x) => x.st === 'warn') ? 'warn' : g.every((x) => x.st === 'up') ? 'up' : ''}"></span><b>${esc(m.group)}</b>${uni ? ' <span class="tag">UniFi</span>' : m.group !== m.host ? ` <span class="mono muted small">${esc(m.host)}</span>` : ''}<span class="muted small"> · ${g.length} ${uni ? 'device' : 'check'}${g.length > 1 ? 's' : ''}${bad ? ` · <span class="bad">${bad} down</span>` : ''}</span></td></tr>`;
       }
       const cert = m.cert_end ? Math.floor((m.cert_end - Date.now() / 1000) / 86400) : null;
       html += `<tr class="mon-row" data-mon="${esc(m.id)}" tabindex="0">
@@ -1081,7 +1114,7 @@ function portal(CFG) {
         <td><span class="mon-name">${esc(m.name)}</span> <span class="tag mon-type">${esc(m.type === 'unifi' ? (m.model || 'UniFi') : m.type.toUpperCase())}</span>${cert !== null && cert < 30 ? ` <span class="tag ${cert < 14 ? 'gone' : 'warn'}" title="Certificate expires">${cert < 0 ? 'cert. expired' : 'cert. ' + cert + ' d'}</span>` : ''}${m.st === 'down' && m.err ? `<div class="small bad">${esc(m.err)}</div>` : ''}${m.st === 'unreach' && m.parent ? `<div class="small muted">Depends on ${esc(m.parent)}, which is down</div>` : ''}</td>
         <td class="mono small">${m.url ? `<a href="${esc(safeHref(m.url))}" target="_blank" rel="noopener noreferrer">${esc(m.target)}</a>` : esc(m.target)}</td>
         <td class="nowrap"><canvas class="spark" id="msp-${esc(m.id)}"></canvas> <span class="small muted mono">${m.type === 'unifi' ? 'controller' : m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</span></td>
-        <td class="r small mono">${fmtUp(m.up24)}</td><td class="r small mono">${fmtUp(m.up7)}</td>
+        <td class="mon-up">${barsHtml(m.id)}</td>
         <td class="small muted nowrap" title="${m.since ? esc(new Date(m.since * 1000).toLocaleString('en-GB')) : ''}">${m.st === 'off' ? '' : fmtAgo(m.since)}</td></tr>`;
     });
     tb.innerHTML = html;
@@ -1870,7 +1903,7 @@ function portal(CFG) {
     h += '<div class="uf-sites">' + c.sites.map((s) => {
       const pct = s.devices ? Math.round((s.online / s.devices) * 100) : 0;
       const kinds = Object.entries(s.kinds).filter(([, n]) => n).map(([k, n]) => `${n} ${UF_KIND[k] || k}${n > 1 && k !== 'switch' ? 's' : n > 1 ? 'es' : ''}`).join(' · ');
-      return `<button type="button" class="uf-site${s.down_n ? ' bad' : ''}" data-ufsite="${esc(s.name)}" title="${esc(kinds)} – open in Monitor">
+      return `<button type="button" class="uf-site${s.down_n ? ' bad' : ''}" data-ufsite="${esc(s.name)}" data-ufsite-id="${esc(s.id)}" title="${esc(kinds)} – click for history and devices">
           <span class="dot ${s.down_n ? 'down' : s.devices ? 'up' : ''}"></span><span class="uf-sn">${esc(s.name)}</span>
           <span class="uf-bar"><i data-pct="${pct}"></i></span><span class="uf-num mono">${s.online}/${s.devices}</span>
           <span class="uf-cl muted">${s.clients == null ? '' : s.clients + ' clients'}</span>${s.updates ? `<span class="tag warn" title="Devices with a firmware update available">${s.updates} upd.</span>` : '<span></span>'}</button>`
@@ -1900,13 +1933,82 @@ function portal(CFG) {
     pollUnifi();
     setInterval(pollUnifi, CFG.unifi.interval * 1000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) pollUnifi(); });
-    // Klikk på en site: åpne Monitor filtrert på den
+    // Klikk på en site: detaljer med historikk
     document.addEventListener('click', (e) => {
       const b = e.target.closest('[data-ufsite]');
       if (!b || document.body.classList.contains('dash-edit')) return;
+      openUfSite(b.closest('[data-uc]').dataset.uc, b.dataset.ufsiteId, b.dataset.ufsite);
+    });
+  }
+
+  // ---- UniFi-site: historikk og enheter ----
+  const ufDlg = $('uf-dlg');
+  let ufCur = null, ufRange = '24h';
+  function openUfSite(ctrl, id, name) {
+    ufCur = { ctrl, id, name };
+    $('uf-name').textContent = name;
+    $('uf-sub').textContent = '';
+    $('uf-body').innerHTML = '<div class="fw-skel"></div>';
+    if (!ufDlg.open) ufDlg.showModal();
+    loadUfSite();
+  }
+  async function loadUfSite() {
+    if (!ufCur) return;
+    let d;
+    try { d = await api({ a: 'unifi_site', ctrl: ufCur.ctrl, site: ufCur.id, range: ufRange }); }
+    catch (e) { $('uf-body').innerHTML = errBox('Could not fetch data: ' + e.message); return; }
+    const h = d.hist, down = d.devices.filter((x) => x.up === false).length, upd = d.devices.filter((x) => x.upd).length;
+    $('uf-name').textContent = d.site;
+    $('uf-dot').className = 'dot ' + (down ? 'down' : 'up');
+    $('uf-sub').textContent = `UniFi · ${d.ctrl}${d.fetched ? ' · read ' + fmtAgo(d.fetched) + ' ago' : ''}`;
+    const bw = $('uf-body').clientWidth - 36, narrow = bw < 860;
+    const cw = { w: bw - 26, h: 200 }, hw = { w: narrow ? bw - 26 : (bw - 12) / 2 - 26, h: 170 };
+    const has = h.tot.some((v) => v != null);
+    const peak = Math.max(0, ...h.clmax.filter((v) => v != null));
+    const KIND = { gateway: 'Gateway', switch: 'Switch', ap: 'Access point', other: 'Device' };
+    $('uf-body').innerHTML = `
+      ${d.error ? `<div class="uf-err">${esc(d.error)}</div>` : ''}
+      <div class="fd-kpis uf-kpis5">
+        <div><span>Devices online</span><b class="${down ? 'dn' : 'ok'}">${d.devices.length - down} / ${d.devices.length}</b><small>${esc(Object.entries({ gateway: ['gateway', 'gateways'], switch: ['switch', 'switches'], ap: ['AP', 'APs'] }).map(([k, [one, many]]) => { const n = d.devices.filter((x) => x.kind === k).length; return n ? n + ' ' + (n === 1 ? one : many) : ''; }).filter(Boolean).join(' · ') || 'no devices')}</small></div>
+        <div><span>Offline</span><b class="${down ? 'dn' : ''}">${down}</b><small>${down ? esc(d.devices.filter((x) => x.up === false).map((x) => x.name).slice(0, 3).join(', ')) : 'all good'}</small></div>
+        <div><span>Clients now</span><b>${d.clients == null ? '–' : d.clients}</b><small>connected</small></div>
+        <div><span>Most clients</span><b>${has && peak ? peak : '–'}</b><small>in the period</small></div>
+        <div><span>Firmware updates</span><b class="${upd ? 'wn' : ''}">${upd}</b><small>${upd ? 'available' : 'up to date'}</small></div>
+      </div>
+      ${has ? `<div class="fd-charts">
+        <div class="fd-wide">${lineChart('Clients', h.t, [{ name: 'Average', cls: 'c-in', v: h.cl }, { name: 'Peak', cls: 'c-s2', v: h.clmax }], 'n', { area: true, range: ufRange, ...cw })}</div>
+        ${lineChart('Devices online', h.t, [{ name: 'Total', cls: 'c-s3', v: h.tot }, { name: 'Online', cls: 'c-s2', v: h.up }], 'n', { range: ufRange, ...hw })}
+        ${lineChart('Devices offline', h.t, [{ name: 'Offline', cls: 'c-s5', v: h.down }], 'n', { area: true, range: ufRange, ...hw })}
+      </div>` : '<p class="muted small">No history yet – a point is saved every 5 minutes.</p>'}
+      <h3 class="fd-sec">Devices <a class="btn small ghost uf-mon" href="#" data-ufmon="${esc(d.site)}">Open in Monitor</a></h3>
+      <table class="fd-table"><thead><tr><th>Name</th><th>Type</th><th>Model</th><th>IP</th><th>Status</th><th>Firmware</th></tr></thead><tbody>
+      ${d.devices.map((x) => `<tr><td><b>${esc(x.name)}</b></td><td class="muted">${esc(KIND[x.kind] || x.kind)}</td><td class="mono small">${esc(x.model)}</td><td class="mono small">${esc(x.ip || '–')}</td>
+        <td>${x.up === true ? '<span class="tag new">' + esc(x.state) + '</span>' : x.up === false ? '<span class="tag gone">' + esc(x.state) + '</span>' : '<span class="tag">' + esc(x.state) + '</span>'}</td>
+        <td class="mono small">${esc(x.fw || '–')}${x.upd ? ' <span class="tag warn">update</span>' : ''}</td></tr>`).join('')}
+      </tbody></table>`;
+  }
+  if (ufDlg) {
+    $('uf-close').addEventListener('click', () => ufDlg.close());
+    ufDlg.addEventListener('close', () => { ufCur = null; });
+    ufDlg.addEventListener('click', (e) => { if (e.target === ufDlg) ufDlg.close(); });
+    $('uf-range').addEventListener('click', (e) => {
+      const r = e.target.closest('[data-r]')?.dataset.r;
+      if (!r || r === ufRange) return;
+      ufRange = r;
+      $('uf-range').querySelectorAll('[data-r]').forEach((x) => x.classList.toggle('on', x.dataset.r === r));
+      loadUfSite();
+    });
+    ufDlg.addEventListener('mousemove', chartHover);
+    ufDlg.addEventListener('mouseleave', chartLeave);
+    // «Open in Monitor»: lukk og filtrer Monitor på siten
+    ufDlg.addEventListener('click', (e) => {
+      const a = e.target.closest('[data-ufmon]');
+      if (!a) return;
+      e.preventDefault();
+      ufDlg.close();
       setView('monitor');
       const q = $('mon-q');
-      if (q) { q.value = b.dataset.ufsite; monQ = b.dataset.ufsite; }
+      if (q) { q.value = a.dataset.ufmon; monQ = a.dataset.ufmon; }
       setTimeout(() => { if (monData.length) paintMonitor(); }, 50);
     });
   }
@@ -1946,6 +2048,7 @@ function portal(CFG) {
   let fdId = null, fdRange = '24h', fdTimer = null, fdIf = '', fdSky;
   const fmtTime = (t, range) => {
     const d = new Date(t * 1000);
+    if (range === '30d') return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
     return range === '7d' ? d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric' }) + ' ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
       : d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
   };
@@ -1985,23 +2088,47 @@ function portal(CFG) {
   }
   // Hover: finn nærmeste punkt og vis verdiene
   fwDlg?.addEventListener('mousemove', chartHover);
-  function chartHover(e) {
-    const w = e.target.closest('.ch-wrap');
-    e.currentTarget.querySelectorAll('.ch-wrap').forEach((o) => { if (o !== w) { o.querySelector('.ch-tip').hidden = true; o.querySelector('.ch-cursor').setAttribute('visibility', 'hidden'); } });
-    if (!w) return;
-    const d = JSON.parse(w.dataset.chart), r = w.getBoundingClientRect();
-    const sx = ((e.clientX - r.left) / r.width) * d.W;
-    const n = d.t.length; if (n < 2) return;
-    const i = Math.max(0, Math.min(n - 1, Math.round(((sx - d.L) / (d.W - d.L - d.R)) * (n - 1))));
-    const cx = d.L + (i / (n - 1)) * (d.W - d.L - d.R);
+  // Hover med synkronisert tidsmarkør: tidspunktet under musa vises i ALLE grafene i samme dialog,
+  // med verdiene for nærmeste punkt i hver graf. Grafen du peker i får full tidsstempel, de andre bare verdiene.
+  function chartData(w) {
+    if (!w._d) w._d = JSON.parse(w.dataset.chart);
+    return w._d;
+  }
+  function chartAt(w, i, full) {
+    const d = chartData(w), n = d.t.length;
+    const cx = d.L + (n > 1 ? (i / (n - 1)) * (d.W - d.L - d.R) : 0);
     const cur = w.querySelector('.ch-cursor'); cur.setAttribute('x1', cx); cur.setAttribute('x2', cx); cur.setAttribute('visibility', 'visible');
     const tip = w.querySelector('.ch-tip');
-    tip.innerHTML = `<b>${esc(new Date(d.t[i] * 1000).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}</b>` + d.s.map((s) => `<span class="ch-k ${s.c}">${esc(s.n)}: ${esc(fmtNum(s.v[i], d.unit))}</span>`).join('');
+    tip.classList.toggle('sync', !full);
+    tip.innerHTML = (full ? `<b>${esc(new Date(d.t[i] * 1000).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}</b>` : '')
+      + d.s.map((x) => `<span class="ch-k ${x.c}">${esc(x.n)}: ${esc(fmtNum(x.v[i], d.unit))}</span>`).join('');
     tip.hidden = false;
-    const px = (cx / d.W) * r.width;
-    tip.style.left = Math.min(r.width - tip.offsetWidth - 4, Math.max(4, px + 12)) + 'px';
+    const r = w.getBoundingClientRect(), px = (cx / d.W) * r.width;
+    // Til høyre for streken, eller til venstre når det ikke er plass
+    tip.style.left = (px + 12 + tip.offsetWidth > r.width - 4 ? Math.max(4, px - 12 - tip.offsetWidth) : px + 12) + 'px';
   }
-  fwDlg?.addEventListener('mouseleave', () => fwDlg.querySelectorAll('.ch-tip').forEach((t) => { t.hidden = true; }));
+  function chartHide(w) { w.querySelector('.ch-tip').hidden = true; w.querySelector('.ch-cursor').setAttribute('visibility', 'hidden'); }
+  function chartHover(e) {
+    const all = e.currentTarget.querySelectorAll('.ch-wrap');
+    const w = e.target.closest('.ch-wrap');
+    if (!w) { all.forEach(chartHide); return; }
+    const d = chartData(w), r = w.getBoundingClientRect(), n = d.t.length;
+    if (n < 2) return;
+    const sx = ((e.clientX - r.left) / r.width) * d.W;
+    const i = Math.max(0, Math.min(n - 1, Math.round(((sx - d.L) / (d.W - d.L - d.R)) * (n - 1))));
+    const t = d.t[i];
+    all.forEach((o) => {
+      if (o === w) { chartAt(o, i, true); return; }
+      const od = chartData(o), on = od.t.length;
+      if (on < 2 || t < od.t[0] - (od.t[1] - od.t[0]) || t > od.t[on - 1] + (od.t[1] - od.t[0])) { chartHide(o); return; }
+      // Nærmeste tidspunkt (tidene er sortert): binærsøk
+      let lo = 0, hi = on - 1;
+      while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (od.t[mid] <= t) lo = mid; else hi = mid; }
+      chartAt(o, Math.abs(od.t[hi] - t) < Math.abs(od.t[lo] - t) ? hi : lo, false);
+    });
+  }
+  function chartLeave(e) { e.currentTarget.querySelectorAll('.ch-wrap').forEach(chartHide); }
+  fwDlg?.addEventListener('mouseleave', chartLeave);
 
   async function loadFwDetail() {
     if (!fdId) return;
@@ -2217,7 +2344,7 @@ function portal(CFG) {
       loadMonDetail();
     });
     monDlg.addEventListener('mousemove', chartHover);
-    monDlg.addEventListener('mouseleave', () => monDlg.querySelectorAll('.ch-tip').forEach((t) => { t.hidden = true; }));
+    monDlg.addEventListener('mouseleave', chartLeave);
   }
 
   // -------------------------------------------------------------

@@ -144,7 +144,8 @@ if ($api === 'mon' || $api === 'mon_hist') {
     if ($api === 'mon') {
         $st = mon_state();
         $last = max([0, ...array_map(fn($s) => (int)($s['last'] ?? 0), $st)]);
-        out(['checks' => mon_public(), 'last_run' => $last, 'now' => time(), 'running' => $last > time() - 600]);
+        $br = ($_GET['bars'] ?? '24h') === '14d' ? '14d' : '24h';
+        out(['checks' => mon_public(), 'last_run' => $last, 'now' => time(), 'running' => $last > time() - 600, 'bars' => mon_bars($br) + ['range' => $br]]);
     }
     $id = (string)($_GET['id'] ?? '');
     $mons = mon_all();
@@ -172,6 +173,15 @@ if ($api === 'fgt_detail') {
 if ($api === 'unifi') {
     require __DIR__ . '/unifi.php';
     out(['ctrls' => unifi_settings()['front'] ? unifi_public() : [], 'interval' => unifi_settings()['interval']]);
+}
+
+if ($api === 'unifi_site') {
+    require __DIR__ . '/unifi.php';
+    if (!unifi_settings()['front']) fail(404, 'Not shown on the front page');
+    $range = in_array($_GET['range'] ?? '', array_keys(UNIFI_HIST_RANGES), true) ? $_GET['range'] : '24h';
+    $d = unifi_site_detail((string)($_GET['ctrl'] ?? ''), (string)($_GET['site'] ?? ''), $range);
+    if (!$d) fail(404, 'Unknown site');
+    out($d);
 }
 
 if ($api === 'fgt') {

@@ -56,7 +56,7 @@ Hele portalen – forsiden (Links, Monitor, Tools), Admin og Security – er **b
 | Fane | Innhold |
 |---|---|
 | **Lenker** (forsiden) | Widgets i et rutenett: ett kort per FortiGate (CPU, minne, sesjoner, HA og synk, IPsec-tunneler, oppetid, trafikkgraf og trafikk per WAN-grensesnitt, oppdateres hvert 10. sekund), **Tjenester** (oppe / tjeneste nede / helt nede / svartid – klikk for filter), **Sårbarheter** (funn per alvorlighetsgrad, siste og neste skanning) og én widget per kunde/site med lenkene. Se [Tilpasse forsiden](#tilpasse-forsiden). Lenker gruppert per kunde/site, med søk og kategori. Grønn/rød statusprikk per lenke (hvert 30. sekund, kan slås av med puls-knappen). Lenker med tjeneste (`https://`, `ssh://`, `rdp://`, egen port) sjekkes på tjenesteporten, mens rene IP-adresser pinges. |
-| **Monitor** | Overvåking som kjøres fra serveren hvert minutt: alle lenker, tjenester valgt fra nettverksskannet og egne sjekker. Gruppert per enhet, med status, svartid, oppetid 24 t/7 d og grafer. Se [Overvåking](#overvåking-monitor). |
+| **Monitor** | Overvåking som kjøres fra serveren hvert minutt: alle lenker, tjenester valgt fra nettverksskannet og egne sjekker. Gruppert per enhet, med status, svartid, oppetidsstolper (24 t / 14 d) og grafer. Se [Overvåking](#overvåking-monitor). |
 | **Verktøy** | Alle verktøyene samlet, med en gruppert meny til venstre og «Finn verktøy …»: **Nettverk** (portskanner for CIDR og område, ping med tap og jitter, DNS) · **Kalkulatorer** (VLSM, IP-oppslag og summering av nett, maske/wildcard/ACL for Cisco og FortiGate, MAC-formatering og produsent) · **E-post og sertifikater** (MX, SPF med telling av oppslag, DMARC, DKIM; SSL for én vert; SSL-oversikt over alle https-lenker) · **Annet** (passord/PSK, og config-diff side om side med markering av endrede ord – kan ignorere FortiOS-støy som header, `set uuid` og `ENC`-hemmeligheter, og kopiere som unified diff). Adressen viser verktøyet (`#tools/vlsm`), så du kan bokmerke det. |
 
 Lagring er beskyttet mot samtidige endringer: har lista blitt endret i en annen fane eller av en annen bruker, avvises lagringen. Lista lastes da på nytt, og ingenting overskrives.
@@ -348,6 +348,7 @@ Tillat SNMP bare på grensesnittet portalserveren når FortiGate gjennom. Begren
 Klikk på et brannmurkort for detaljvinduet:
 
 - Tilgjengelighet, trafikk inn og ut (snitt og topp), CPU, minne og oppetid for valgt periode: 1 t, 6 t, 24 t eller 7 d.
+- **Synkronisert tidsmarkør:** hold musa over et tidspunkt i én graf, så vises streken og verdiene for samme tidspunkt i alle grafene – nyttig for å se om en trafikktopp hang sammen med CPU, et VPN-brudd eller Starlink. Det samme gjelder i UniFi- og Monitor-detaljene.
 - Grafer for trafikk (sum WAN eller ett og ett grensesnitt), CPU og minne, sesjoner, nye sesjoner per sekund og VPN-tunneler, og for SD-WAN og Starlink når de finnes (se under). Hold musa over for verdier. Perioder uten svar er markert rødt.
 - **Hendelser:** enheten svarer ikke / svarer igjen, VPN-tunnel nede/oppe, grensesnitt nede/oppe, omstart, ny FortiOS-versjon, HA ute av synk og høy CPU (≥ 90 %).
 - Alle grensesnitt med hastighet og trafikk, alle IPsec-tunneler og HA-medlemmer.
@@ -616,7 +617,9 @@ Monitor-fanen viser overvåking som kjøres **fra serveren** av `linkportal-mon.
   - Lenken «Monitor →» i Sikkerhet → Nettverksskann og på en enhet går rett til den verten.
 - **Egne sjekker** med vert, type, port, sti og intervall (30 s, 1, 2 eller 5 min).
 
-**I Monitor-fanen:** sjekkene er gruppert per enhet, med status, svartid og sparkline, oppetid 24 t og 7 d, og hvor lenge statusen har vart. Klikk en rad for graf over svartid og tilgjengelighet (1 t, 6 t, 24 t eller 7 d) og hendelsene.
+**I Monitor-fanen:** sjekkene er gruppert per enhet, med status, svartid og sparkline, oppetidsstolper og hvor lenge statusen har vart.
+
+**Oppetidsstolper:** én stolpe per halvtime siste 24 timer, eller per 6 timer siste 14 dager (velg med **24 h / 14 d** i kolonneoverskriften – valget huskes i nettleseren). Stolpen viser det verste som skjedde i perioden: grønn = oppe, gul = feilede sjekker eller advarsel, rød = nede, grå = unreachable, skravert = vedlikehold. Hold musa over en stolpe for tid og oppetid. Prosenten ved siden av regner ikke med feil i vedlikeholdsvinduer. Mønstre som «faller ut hver natt kl. 03» blir synlige med en gang. Klikk en rad for graf over svartid og tilgjengelighet (1 t, 6 t, 24 t eller 7 d) og hendelsene.
 
 **Nede og varsling:**
 - En tjeneste regnes som nede etter et valgt antall feilede sjekker på rad (standard 2), så enkeltstående tap ikke gir alarm.
@@ -643,7 +646,7 @@ Monitor-fanen viser overvåking som kjøres **fra serveren** av `linkportal-mon.
 
 | Fane | Innhold |
 |---|---|
-| **Overview** | Sikkerhetsscore (0–100, karakter A–E), åpne funn per alvorlighet, aktivt utnyttede (KEV), over frist, «Prioriter først», trend siste 90 dager, mest utsatte enheter, dekning (maskiner uten agent, agenter som er borte), per kunde og siste hendelser |
+| **Overview** | Sikkerhetsscore (0–100, karakter A–E), åpne funn per alvorlighet, aktivt utnyttede (KEV), over frist, «Prioriter først», trend siste 90 dager (lagdelt per alvorlighet), tid til løst (median og snitt per alvorlighet, rødt når medianen er over fristen), åpne funn per kilde, mest utsatte enheter, dekning (maskiner uten agent, agenter som er borte), per kunde og siste hendelser |
 | **Findings** | Alle funn fra alle kilder i én liste. Filtrer på status, alvorlighet, kilde, kunde, lokasjon, KEV, over frist og fritekst/CVE. Velg flere og godkjenn eller gjenåpne på én gang. CSV-eksport. Hvert funn har egen side med detaljer, ansvarlig, notat og historikk |
 | **Devices** | Én enhet per maskin, satt sammen fra skann og agenter. Navn, hvor kritisk den er, lokasjon, merker og notat. Viser porter sett utenfra og porter som lytter på maskinen – og hvilke som lytter men ikke nås av skannet |
 | **Network scan** | Som før (status live, Skann nå/Stopp, mål, tidsplan), nå med kolonnen **Enhet**: har IP-en en agent, vises det med lenke og antall sikkerhetsoppdateringer; ser maskinen ut som en server/PC (SSH, RDP, SMB) uten agent, står det «ingen agent». Pluss **Sammenlign skanninger** mellom to lagrede kjøringer |
@@ -685,7 +688,7 @@ For hver FortiGate under **Admin → FortiGate** leses FortiOS-versjonen over SN
 
 UniFi er en egen integrasjon på linje med FortiGate, satt opp under **Admin → UniFi**. Den gir tre ting:
 
-- **Forsiden:** ett kort per kontroller med enheter online/totalt, antall offline, klienter og fastvareoppdateringer, og én rad per site. Enheter som er offline, står under siten med modell og IP. Klikk en site for å åpne den i Monitor.
+- **Forsiden:** ett kort per kontroller med enheter online/totalt, antall offline, klienter og fastvareoppdateringer, og én rad per site. Enheter som er offline, står under siten med modell og IP. Klikk en site for detaljer: klienter (snitt og topp), enheter online og offline over tid (24 t, 7 d eller 30 d), og alle enhetene med status og fastvare. **Open in Monitor** filtrerer Monitor på siten. Historikken lagres som ett punkt per site hvert 5. minutt i `linkportal.db` (30 dager).
 - **Overvåking:** hver enhet blir en sjekk under Monitoring, gruppert per site (alle enheter, bare gatewayer og svitsjer, eller ingen). Status kommer fra kontrolleren – portalen pinger ikke enhetene selv, så det virker også for kunder bak NAT. Du får varsel når noe går offline, med samme regler som ellers:
   - **Avhengigheter:** alt på en site avhenger av gatewayen der. Er gatewayen nede, er resten «Unreachable» og varsles ikke hver for seg.
   - **Vedlikeholdsvinduer:** `unifi` eller et site-navn i «Applies to» dekker enhetene.

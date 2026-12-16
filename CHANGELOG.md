@@ -2,6 +2,13 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.18.0 – 2026-12-16
+
+- **Uptime bars in Monitor:** one bar per half hour for the last 24 hours, or per 6 hours for the last 14 days, per service – green up, yellow failed checks, red down, grey unreachable, striped maintenance. Patterns like “drops out every night at 03:00” are visible at a glance. Hover a bar for the time and uptime. The percentage leaves out failures during maintenance. Switch with **24 h / 14 d** in the column header.
+- **UniFi history per site:** click a site on the front page for clients (average and peak) and devices online/offline over 24 hours, 7 days or 30 days, plus all devices with status and firmware. A point is saved every 5 minutes and kept for 30 days.
+- **Synchronised time cursor:** in the FortiGate, UniFi and Monitor details, hovering one chart shows the same moment and its values in all the charts – see at once whether a traffic peak matched CPU, a VPN drop or Starlink.
+- **Security overview:** the 90-day trend is stacked by severity, and a new card shows the median time to resolve findings (per severity, red when it is over the deadline) and open findings per source.
+
 ## 1.17.2 – 2026-12-16
 
 - **FortiGate and UniFi are collected in parallel.** Each firewall and each UniFi controller is read in its own process (up to 8 firewalls and 6 controllers at a time), so a few devices that do not answer no longer use up the minute for the others. A firewall that takes more than 48 seconds is stopped and logged.

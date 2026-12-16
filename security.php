@@ -445,8 +445,31 @@ if ($t === 'oversikt'):
 </div>
 <div class="sec-col">
   <div class="card">
-    <h2>Trend <span class="muted">– open findings, last 90 days</span></h2>
+    <h2>Trend <span class="muted">– open findings by severity, last 90 days</span></h2>
     <?= sec_trend_svg($trend, 90) ?>
+  </div>
+
+  <?php $rs = sec_resolution_stats(90); ?>
+  <div class="card">
+    <h2>Time to resolve and sources <?= help("Time to resolve (MTTR): from a finding was opened (or reopened) until it was resolved, for findings resolved in the last 90 days. The median is less affected by a few very old findings.\nAccepted findings are not counted.\nOpen findings per source shows where the work is.") ?></h2>
+    <?php if ($rs['all']): ?>
+    <div class="mttr">
+      <div class="mttr-all"><span>Median time to resolve</span><b><?= h(sec_fmt_dur($rs['all']['median'])) ?></b><small>mean <?= h(sec_fmt_dur($rs['all']['mean'])) ?> · <?= $rs['all']['n'] ?> resolved in 90 days</small></div>
+      <?php foreach (VULN_SEVERITIES as $sv): $x = $rs['sev'][$sv]; $sla = (int)(sec_settings()['sla'][$sv] ?? 0) * 86400; ?>
+      <div class="mttr-s sev-<?= $sv ?>" title="<?= h(VULN_SEV_NO[$sv] . ($x ? ': median ' . sec_fmt_dur($x['median']) . ', mean ' . sec_fmt_dur($x['mean']) : '') . ($sla ? ' · deadline ' . ($sla / 86400) . ' days' : '')) ?>"><span><?= h(VULN_SEV_NO[$sv]) ?></span><b class="<?= $x && $sla && $x['median'] > $sla ? 'bad' : '' ?>"><?= $x ? h(sec_fmt_dur($x['median'])) : '–' ?></b><small><?= $x ? $x['n'] . ' resolved' : 'none' ?></small></div>
+      <?php endforeach; ?>
+    </div>
+    <?php else: ?><p class="muted small">No findings resolved in the last 90 days yet.</p><?php endif; ?>
+    <?php if ($rs['src']): $smax = max(array_map('array_sum', $rs['src'])); ?>
+    <h3 class="sub">Open findings per source</h3>
+    <div class="src-bars">
+      <?php foreach ($rs['src'] as $sid => $c): $tot = array_sum($c); ?>
+      <div class="src-bar"><span class="src-n"><?= h($rs['labels'][$sid] ?? $sid) ?></span>
+        <span class="src-track"><?php foreach (VULN_SEVERITIES as $sv): if (!$c[$sv]) continue; ?><i class="sb-<?= $sv ?>" data-w="<?= round(100 * $c[$sv] / $smax, 2) ?>" title="<?= h(VULN_SEV_NO[$sv] . ': ' . $c[$sv]) ?>"></i><?php endforeach; ?></span>
+        <span class="src-c mono"><?= $tot ?></span></div>
+      <?php endforeach; ?>
+    </div>
+    <?php endif; ?>
   </div>
 
   <div class="card">

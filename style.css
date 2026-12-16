@@ -1306,3 +1306,54 @@ td.acts .acts-in { display:inline-flex; gap:6px; align-items:center; }
 }
 ol.steps { margin:0 0 10px; padding-left:18px; display:flex; flex-direction:column; gap:6px; }
 table.src-list .dot { margin-right:6px; }
+
+/* ---- Oppetidsstolper i Monitor ---- */
+.mon-up { white-space:nowrap; }
+.mon-up-h { white-space:nowrap; }
+.seg.mini { display:inline-flex; padding:2px; margin-left:6px; vertical-align:middle; border-radius:8px; }
+.seg.mini button { padding:1px 7px; font-size:11px; border-radius:6px; text-transform:none; letter-spacing:0; }
+.ubars { display:inline-flex; gap:2px; align-items:stretch; height:20px; vertical-align:middle; }
+.ubars i { display:block; width:4px; border-radius:1.5px; background:var(--grb); transition:transform .1s; }
+.ubars i:hover { transform:scaleY(1.2); }
+.ubars i.b-up { background:var(--up); opacity:.85; }
+.ubars i.b-warn { background:var(--wn); }
+.ubars i.b-down { background:var(--dn); }
+.ubars i.b-unreach { background:var(--gr); }
+.ubars i.b-maint { background:repeating-linear-gradient(135deg, var(--gr) 0 2px, transparent 2px 4px); }
+.ubars-pct { display:inline-block; min-width:44px; margin-left:8px; text-align:right; vertical-align:middle; }
+.warn-t { color:var(--wn); }
+@media (max-width: 1100px) { .ubars i { width:3px; } .ubars { gap:1px; } }
+@media (max-width: 760px) { .mon-up .ubars { display:none; } }
+.ubars.dense i { width:3px; }
+@media (max-width: 1100px) { .ubars.dense i { width:2px; } }
+.fd-kpis.uf-kpis5 { grid-template-columns:repeat(5, minmax(0, 1fr)); }
+.fd-kpis b.dn { color:var(--dn); } .fd-kpis b.ok { color:var(--up); }
+.fd-sec .uf-mon { margin-left:8px; vertical-align:middle; text-transform:none; letter-spacing:0; }
+@media (max-width: 760px) { .fd-kpis.uf-kpis5 { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
+/* Synkronisert tidsmarkør: de andre grafene viser bare verdiene, litt dempet */
+.ch-tip.sync { opacity:.88; padding:5px 8px; font-size:11.5px; }
+
+/* ---- Security: lagdelt trend, tid til løst og kilder ---- */
+svg.trend polygon { stroke:none; opacity:.42; }
+svg.trend .ta-critical { fill:#e11d48; } svg.trend .ta-high { fill:#ea580c; } svg.trend .ta-medium { fill:#d97706; } svg.trend .ta-low { fill:#2563eb; }
+svg.trend polyline { stroke-width:1.6; }
+svg.trend .thov { fill:transparent; }
+svg.trend .thov:hover { fill:var(--hov); }
+.mttr { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:8px; margin-bottom:6px; }
+.mttr .mttr-all { grid-column:1 / -1; flex-direction:row; align-items:baseline; gap:12px; flex-wrap:wrap; }
+.mttr > div { display:flex; flex-direction:column; gap:1px; padding:9px 11px; border-radius:11px; background:var(--grb); min-width:0; border-left:3px solid transparent; }
+.mttr span { font-size:10.5px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); }
+.mttr b { font-size:17px; font-weight:700; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.mttr b.bad { color:var(--dn); }
+.mttr small { font-size:11px; color:var(--mut); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.mttr-all b { font-size:21px; }
+.mttr-s.sev-critical { border-left-color:#e11d48; } .mttr-s.sev-high { border-left-color:#ea580c; } .mttr-s.sev-medium { border-left-color:#d97706; } .mttr-s.sev-low { border-left-color:#2563eb; }
+h3.sub { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); margin:16px 0 8px; font-weight:600; }
+.src-bars { display:flex; flex-direction:column; gap:7px; }
+.src-bar { display:grid; grid-template-columns:120px minmax(0, 1fr) 40px; gap:10px; align-items:center; font-size:13px; }
+.src-n { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.src-track { display:flex; height:10px; border-radius:5px; background:var(--grb); overflow:hidden; }
+.src-track i { display:block; height:100%; width:0; }
+.src-track .sb-critical { background:#e11d48; } .src-track .sb-high { background:#ea580c; } .src-track .sb-medium { background:#d97706; } .src-track .sb-low { background:#2563eb; }
+.src-c { text-align:right; font-size:12px; color:var(--mut); }
+@media (max-width: 900px) { .mttr { grid-template-columns:repeat(2, minmax(0, 1fr)); } .mttr-all { grid-column:1 / -1; } }

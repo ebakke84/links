@@ -288,7 +288,7 @@ function sec_apply(string $src, array $res): array {
         }
         unset($e);
         return array_filter($store, fn($e) => !($e['status'] === 'resolved' && ($e['resolved_at'] ?? $now) < $now - SEC_KEEP_RESOLVED)
-                                            && !($e['asset'] === null && $e['status'] !== 'open'));
+                                            && !(($e['asset'] ?? null) === null && $e['status'] !== 'open'));
     });
     sec_store(true);
     return $events;
@@ -691,27 +691,78 @@ function sec_asset_badges(array $a): string {
 const AGENT_ONLINE_SEC_FALLBACK = 3 * 3600;   // = AGENT_ONLINE_SEC (agents.php er ikke alltid lastet)
 
 /** Linjediagram (SVG) over åpne funn per alvorlighet. Ingen inline-stil – farger via CSS-klasser. */
+/** Trend som lagdelte flater (Low nederst, Critical øverst) – høyden er totalt antall åpne funn */
 function sec_trend_svg(array $trend, int $days): string {
     $from = date('Y-m-d', time() - $days * 86400);
     $pts = array_filter($trend, fn($k) => $k >= $from, ARRAY_FILTER_USE_KEY);
     if (count($pts) < 2) return '<p class="muted small">The trend builds up – one point per day. Come back tomorrow.</p>';
-    $W = 600; $H = 160; $pl = 34; $pb = 20; $pt = 8;
+    $W = 600; $H = 170; $pl = 34; $pb = 20; $pt = 8;
+    $layers = array_reverse(VULN_SEVERITIES);   // low, medium, high, critical
     $max = 1;
-    foreach ($pts as $p) $max = max($max, ...array_map(fn($s) => (int)($p[$s] ?? 0), VULN_SEVERITIES));
-    $step = $max <= 5 ? 1 : ($max <= 20 ? 5 : ($max <= 50 ? 10 : ($max <= 200 ? 50 : 100)));
+    foreach ($pts as $p) $max = max($max, array_sum(array_map(fn($s) => (int)($p[$s] ?? 0), VULN_SEVERITIES)));
+    $raw = $max / 4; $pow = 10 ** floor(log10(max(1, $raw))); $f = $raw / $pow;
+    $step = max(1, (int)(($f <= 1 ? 1 : ($f <= 2 ? 2 : ($f <= 2.5 ? 2.5 : ($f <= 5 ? 5 : 10)))) * $pow));
     $max = (int)(ceil($max / $step) * $step);
     $keys = array_keys($pts); $n = count($keys);
     $x = fn($i) => round($pl + ($W - $pl - 4) * $i / max(1, $n - 1), 1);
     $y = fn($v) => round($pt + ($H - $pt - $pb) * (1 - $v / $max), 1);
-    $o = '<svg class="trend" viewBox="0 0 ' . $W . ' ' . $H . '" role="img" aria-label="Open findings over time">';
+    $o = '<svg class="trend" viewBox="0 0 ' . $W . ' ' . $H . '" role="img" aria-label="Open findings over time, by severity">';
     for ($v = 0; $v <= $max; $v += $step) $o .= '<line class="tg" x1="' . $pl . '" x2="' . $W . '" y1="' . $y($v) . '" y2="' . $y($v) . '"/><text class="tl" x="' . ($pl - 5) . '" y="' . ($y($v) + 3) . '" text-anchor="end">' . $v . '</text>';
-    foreach ([0, intdiv($n - 1, 2), $n - 1] as $i) $o .= '<text class="tl" x="' . $x($i) . '" y="' . ($H - 5) . '" text-anchor="' . ($i === 0 ? 'start' : ($i === $n - 1 ? 'end' : 'middle')) . '">' . h(date('d.m', strtotime($keys[$i]))) . '</text>';
-    foreach (array_reverse(VULN_SEVERITIES) as $s) {
-        $line = [];
-        foreach ($keys as $i => $k) $line[] = $x($i) . ',' . $y((int)($pts[$k][$s] ?? 0));
-        $o .= '<polyline class="tr-' . $s . '" points="' . implode(' ', $line) . '"><title>' . VULN_SEV_NO[$s] . '</title></polyline>';
+    foreach (array_unique([0, intdiv($n - 1, 2), $n - 1]) as $i) $o .= '<text class="tl" x="' . $x($i) . '" y="' . ($H - 5) . '" text-anchor="' . ($i === 0 ? 'start' : ($i === $n - 1 ? 'end' : 'middle')) . '">' . h(date('d.m', strtotime($keys[$i]))) . '</text>';
+    $base = array_fill(0, $n, 0);
+    foreach ($layers as $s) {
+        $top = []; $bot = [];
+        foreach ($keys as $i => $k) { $v = (int)($pts[$k][$s] ?? 0); $bot[] = $x($i) . ',' . $y($base[$i]); $base[$i] += $v; $top[] = $x($i) . ',' . $y($base[$i]); }
+        $o .= '<polygon class="ta-' . $s . '" points="' . implode(' ', $top) . ' ' . implode(' ', array_reverse($bot)) . '"><title>' . VULN_SEV_NO[$s] . '</title></polygon>';
+        $o .= '<polyline class="tr-' . $s . '" points="' . implode(' ', $top) . '"/>';
+    }
+    // Usynlige søyler per dag med verdiene som verktøytips
+    $bw = ($W - $pl - 4) / max(1, $n - 1);
+    foreach ($keys as $i => $k) {
+        $tip = date('d.m.Y', strtotime($k)) . ' – ' . implode(', ', array_map(fn($s) => VULN_SEV_NO[$s] . ' ' . (int)($pts[$k][$s] ?? 0), VULN_SEVERITIES));
+        $o .= '<rect class="thov" x="' . round($x($i) - $bw / 2, 1) . '" y="' . $pt . '" width="' . round($bw, 1) . '" height="' . ($H - $pt - $pb) . '"><title>' . h($tip) . '</title></rect>';
     }
     $o .= '</svg><div class="trend-legend small">';
     foreach (VULN_SEVERITIES as $s) $o .= '<span class="tr-k tr-' . $s . '">' . VULN_SEV_NO[$s] . ' ' . (int)end($pts)[$s] . '</span>';
     return $o . '</div>';
+}
+
+/**
+ * Tid til løst (MTTR) for funn løst de siste $days dagene, per alvorlighet, og åpne funn per kilde.
+ * Tiden regnes fra siste gang funnet ble åpnet (ny eller gjenåpnet) til det ble løst.
+ */
+function sec_resolution_stats(int $days = 90): array {
+    $since = time() - $days * 86400;
+    $dur = array_fill_keys(VULN_SEVERITIES, []); $all = [];
+    $src = [];
+    foreach (sec_store() as $e) {
+        if ($e['status'] === 'open') {
+            $sid = (string)($e['src'] ?? '?');
+            $src[$sid] ??= array_fill_keys(VULN_SEVERITIES, 0);
+            $src[$sid][$e['severity']] = ($src[$sid][$e['severity']] ?? 0) + 1;
+        }
+        if ($e['status'] !== 'resolved' || (int)($e['resolved_at'] ?? 0) < $since) continue;
+        $opened = (int)($e['first_seen'] ?? 0);
+        foreach ((array)($e['hist'] ?? []) as $h) if (in_array($h[1] ?? '', ['new', 'reopened'], true) && (int)$h[0] <= (int)$e['resolved_at']) $opened = (int)$h[0];
+        if (!$opened) continue;
+        $d = max(0, (int)$e['resolved_at'] - $opened);
+        $dur[$e['severity']][] = $d; $all[] = $d;
+    }
+    $stat = function (array $v): ?array {
+        if (!$v) return null;
+        sort($v);
+        $n = count($v);
+        return ['n' => $n, 'mean' => (int)round(array_sum($v) / $n), 'median' => (int)($n % 2 ? $v[intdiv($n, 2)] : ($v[$n / 2 - 1] + $v[$n / 2]) / 2)];
+    };
+    $labels = [];
+    foreach (sec_sources(true) as $sid => $s) $labels[$sid] = $s['label'];
+    uksort($src, fn($a, $b) => array_sum($src[$b]) <=> array_sum($src[$a]));
+    return ['days' => $days, 'all' => $stat($all), 'sev' => array_map($stat, $dur), 'src' => $src, 'labels' => $labels];
+}
+
+/** «3 d 4 h», «5 h», «12 min» */
+function sec_fmt_dur(int $s): string {
+    if ($s >= 86400) { $d = intdiv($s, 86400); $h = intdiv($s % 86400, 3600); return $d . ' d' . ($h && $d < 10 ? " $h h" : ''); }
+    if ($s >= 3600) return intdiv($s, 3600) . ' h';
+    return max(1, intdiv($s, 60)) . ' min';
 }

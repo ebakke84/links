@@ -225,6 +225,7 @@ function label_groups(): array {
             'mon.target'       => 'Target',
             'mon.up24'         => 'Uptime 24 h',
             'mon.up7'          => 'Uptime 7 d',
+            'mon.uptime'       => 'Uptime',
             'mon.since'        => 'Since',
             'mon.empty'        => 'No checks yet. Links are monitored automatically – add services from the network scan under Manage.',
         ],
