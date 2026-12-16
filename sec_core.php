@@ -693,6 +693,16 @@ function sec_asset_badges(array $a): string {
 const AGENT_ONLINE_SEC_FALLBACK = 3 * 3600;   // = AGENT_ONLINE_SEC (agents.php er ikke alltid lastet)
 
 /** Linjediagram (SVG) over åpne funn per alvorlighet. Ingen inline-stil – farger via CSS-klasser. */
+/** Karakter-ring (A–E) med poengsum i midten – samme stil som CPU-/minneringene på FortiGate-kortet. Ren SVG, ingen style="". */
+function sec_grade_ring(string $grade, int $score, int $size = 132): string {
+    $p = max(0, min(100, $score));
+    return '<div class="gring grade-' . h($grade) . '" role="img" aria-label="Grade ' . h($grade) . ', score ' . $p . ' of 100">'
+         . '<svg viewBox="0 0 120 120" width="' . $size . '" height="' . $size . '" aria-hidden="true">'
+         . '<circle class="gr-bg" cx="60" cy="60" r="52" pathLength="100"/>'
+         . '<circle class="gr-fg" cx="60" cy="60" r="52" pathLength="100" stroke-dasharray="' . $p . ' 100" transform="rotate(-90 60 60)"/></svg>'
+         . '<span class="gr-c"><b>' . h($grade) . '</b><small>' . $p . '<i>/100</i></small></span></div>';
+}
+
 /** Monoton kubisk kurve (Fritsch–Carlson) gjennom punktene, aldri under $yMax (0-linjen). Samme som smoothPath() i app.js. */
 function sec_smooth_path(array $pts, float $yMax, bool $move = true): string {
     $n = count($pts);
