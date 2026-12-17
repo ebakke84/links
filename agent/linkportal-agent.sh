@@ -20,7 +20,7 @@
 set -uo pipefail
 umask 077
 
-readonly AGENT_VERSION=11
+readonly AGENT_VERSION=12
 readonly CONF=/etc/linkportal-agent.conf
 readonly CAFILE=/etc/linkportal-agent-ca.crt   # portalens egen CA (--tls selfsigned) – brukes bare av agenten
 readonly SIGNPEM=/etc/linkportal-agent-sign.pem # offentlig nøkkel som oppdateringer må være signert med (festet)
@@ -322,7 +322,9 @@ do_run() {
         info "stop it with: sudo systemctl kill --signal=KILL linkportal-agent.service; sudo pkill -9 -f linkportal-agent"
         return 0
     fi
-    local f; f=$(mktemp); trap 'rm -f "$f"' RETURN
+    # RETURN-trapen fjerner seg selv: ellers blir den stående etter do_run og slår til når do_poll returnerer,
+    # der $f ikke finnes – «f: unbound variable» med set -u, og hver timeskjøring endte med status 1
+    local f; f=$(mktemp); trap 'rm -f "${f-}"; trap - RETURN' RETURN
     build_report > "$f"
     step "sending report to $URL"
     http_post "$URL/agent.php?a=report" "$f" "Authorization: Bearer $TOKEN"
@@ -378,7 +380,8 @@ sign_fp() { have openssl || return 1; printf '%s' "$(openssl rsa -pubin -in "$1"
 pin_sign_key() { # $1 = forventet fingeravtrykk (tomt = første bruk)
     have openssl || { [[ -z $1 ]] && return 0; die "--sign-fp needs openssl"; }
     local tmp; tmp=$(mktemp)
-    if ! http_get "$URL/agent/signing-pub.pem" "$tmp" || ! grep -q 'BEGIN PUBLIC KEY' "$tmp"; then
+    # 404 er normalt når portalen ikke signerer – ikke skriv curl-feilen til loggen da
+    if ! http_get "$URL/agent/signing-pub.pem" "$tmp" 2>/dev/null || ! grep -q 'BEGIN PUBLIC KEY' "$tmp"; then
         rm -f "$tmp"; [[ -z $1 ]] && return 0; die "the portal has no signing key (agent/signing-pub.pem)"
     fi
     local fp; fp=$(sign_fp "$tmp")
