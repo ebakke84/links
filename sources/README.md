@@ -2,16 +2,16 @@
 
 Alt som finner sårbarheter eller enheter, kobles inn som en **kilde**. Hver kilde er én PHP-fil i
 denne mappen som kaller `sec_register_source()`. Resten – felles funndatabase med livsløp
-(åpen → godkjent/løst → gjenåpnet), frister, CISA KEV/EPSS-prioritering, risikoscore, enheter,
-kunder/lokasjoner, varsler, trend og rapport – kommer gratis fra `sec_core.php`.
+(åpen → godkjent/løst → gjenåpnet), frister, CISA KEV/EPSS-prioritering, risikoscore, livssyklus (EOL), enheter,
+kunder/lokasjoner, varsler, trend, løsningstid (MTTR) og rapport – kommer gratis fra `sec_core.php`.
 
 I dag finnes:
 
 | Fil | id | Hva |
 |---|---|---|
 | `net.php` | `net` | Nettverksskann (nmap + Nuclei) |
-| `agents.php` | `agent` | Agenter på Linux og Windows |
-| `fortinet.php` | `fortinet` | Kjente CVE-er i FortiOS-versjonen på hver FortiGate (versjon fra SNMP, CVE-er fra NVD) |
+| `agents.php` | `agent` | Agenter på Linux og Windows: pakker (OSV.dev), oppdateringer, herding og livssyklus for OS-et (`eol.php`) |
+| `fortinet.php` | `fortinet` | Kjente CVE-er i FortiOS-versjonen på hver FortiGate (versjon fra SNMP, CVE-er fra NVD), og livssyklus for FortiOS-grenen (`eol.php`) |
 | `unifi.php` | `unifi` | Enheter og tilgjengelige fastvareoppdateringer fra UniFi-kontrollere (Integration API) |
 
 ## En kilde
@@ -25,20 +25,20 @@ sec_register_source([
     'label'   => 'UniFi',
     'enabled' => fn() => (bool)setting('unifi', []),              // er kilden satt opp?
     'version' => fn() => (int)@filemtime(data_file('unifi-cache.json')),   // endres når det er nye data
-    'status'  => fn() => ['text' => '3 kontrollere · 212 enheter', 'level' => 'ok', 'link' => 'admin.php?p=unifi'],
+    'status'  => fn() => ['text' => '3 controllers · 212 devices', 'level' => 'ok', 'link' => 'admin.php?p=unifi'],
     'collect' => function (?string $only) {
         return [
             'ran'    => time(),
             // Enheter: slås sammen med det skann og agenter ser (samme MAC, IP eller agent = samme maskin)
             'assets' => [
-                ['ref' => 'mac:f4:92:bf:aa:bb:cc', 'name' => 'AP Lager', 'ips' => ['10.1.4.20'],
-                 'macs' => ['f4:92:bf:aa:bb:cc'], 'os' => 'UniFi U6-Pro 6.6.77', 'data' => ['site' => 'Lager']],
+                ['ref' => 'mac:f4:92:bf:aa:bb:cc', 'name' => 'AP Warehouse', 'ips' => ['10.1.4.20'],
+                 'macs' => ['f4:92:bf:aa:bb:cc'], 'os' => 'UniFi U6-Pro 6.6.77', 'data' => ['site' => 'Warehouse']],
             ],
             // Funn: key må være stabil mellom kjøringer, ref peker på en enhet over
             'findings' => [
                 ['key' => 'fw:f4:92:bf:aa:bb:cc', 'ref' => 'mac:f4:92:bf:aa:bb:cc',
-                 'title' => 'Utdatert fastvare på AP', 'severity' => 'medium', 'cves' => [],
-                 'detail' => 'Kjører 6.6.77, siste er 6.7.10', 'fix' => 'Oppgrader fra UniFi Network', 'kind' => 'firmware'],
+                 'title' => 'Firmware update available: AP Warehouse', 'severity' => 'medium', 'cves' => [],
+                 'detail' => 'Running 6.6.77, latest is 6.7.10', 'fix' => 'Update from UniFi Network', 'kind' => 'firmware'],
             ],
             // Hvilke enheter kilden faktisk så på nå: bare deres funn markeres som løst når de forsvinner
             'covers' => fn(string $ref) => true,
@@ -46,6 +46,8 @@ sec_register_source([
     },
 ]);
 ```
+
+Tekstene i funn og status vises i Security og skrives på engelsk, som resten av portalen.
 
 Feltene i et funn: `key`, `ref`, `title`, `severity` (`critical|high|medium|low`) og valgfritt `cves`,
 `detail`, `fix`, `kind`, `where`, `refs` (lenker).

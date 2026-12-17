@@ -2,6 +2,11 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.20.1 – 2026-12-17
+
+- **Starlink panel:** the text in the panel on the FortiGate card is no longer green when everything is OK – only the status pill is.
+- **Tidy-up:** removed code and styles left over from the old FortiGate card, Starlink panel and Security overview, and merged the 1.20 style changes into the rest of the stylesheet (about 8 % smaller, same look). The README is updated (English page names, current agent version, new files, test data, shorter upgrade notes).
+
 ## 1.20.0 – 2026-12-16
 
 - **New look – “Obsidian Slate”:** a calmer dark and light theme with frosted cards, hairline borders, a soft indigo/cyan glow at the top, gently tinted KPI tiles (green, red, amber, cyan), thinner glowing CPU/memory rings and more room in cards and link rows.

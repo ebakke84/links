@@ -1906,14 +1906,6 @@ function portal(CFG) {
           <span class="sp-pill p-out" data-y="${Math.max(10, Math.min(90, yOut + apart[1])).toFixed(1)}"><small>Out</small>${fmtBps(last[2])}</span></div>
         <div class="sp-axis">${ticks}</div></div>`;
   }
-  // Stolpene viser trafikk i forhold til toppen siden siden ble åpnet (synker sakte), ikke linkhastigheten –
-  // ellers er de tomme ved vanlig trafikk på en gigabit-link
-  const ifPeak = new Map();
-  function peakOf(key, a, b) {
-    const p = Math.max((ifPeak.get(key) || 0) * 0.985, a || 0, b || 0, 8000);
-    ifPeak.set(key, p);
-    return p;
-  }
   function fwCard(d) {
     if (!d.ok) {
       return `<header class="fw-top"><span class="dot down"></span><div class="fw-id"><b>${esc(d.name)}</b><span class="muted small mono">${esc(d.host)}</span></div><span class="tag gone">${esc(L('fgt.offline'))}</span></header>

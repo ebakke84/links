@@ -62,8 +62,6 @@ function pb_decode(string $b): array {
     }
     return $out;
 }
-function pb_f32(?array $m, int $f): ?float { $x = $m[$f][0] ?? null; return $x && $x[0] === 5 ? (float)unpack('g', $x[1])[1] : null; }
-function pb_f64(?array $m, int $f): ?float { $x = $m[$f][0] ?? null; return $x && $x[0] === 1 ? (float)unpack('e', $x[1])[1] : null; }
 function pb_num(?array $m, int $f): ?float {   // float, double eller heltall – det som står der
     $x = $m[$f][0] ?? null;
     if (!$x) return null;

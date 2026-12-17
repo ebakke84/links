@@ -20,11 +20,12 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 |---|---|
 | `install.sh` | Installerer og oppdaterer alt på Ubuntu/Debian med nginx |
 | `CHANGELOG.md` | Hva er nytt – oppdateres for hver versjon og vises i Admin → What's new (på engelsk) |
-| `index.php` | Portalen (lenker, monitor, kalkulatorer, verktøy, diff) |
+| `index.php` | Forsiden: Links, Monitor og Tools |
 | `api.php` | JSON-API for lenker, statussjekk og nettverksverktøy |
 | `admin.php` | Admin-panel: tekster, innstillinger, data, DNS, FortiGate, UniFi, overvåking, systemlogg og Hva er nytt |
 | `security.php` | Sikkerhet: samlet sårbarhetsoversikt – funn, enheter, nettverksskann, agenter, rapport og innstillinger |
-| `sec_core.php`, `sources/`, `views/` | Rammeverket bak Sikkerhet (funndatabase, enheter, frister, KEV/EPSS, varsler) og kildene som fyller det |
+| `sec_core.php`, `sources/` | Rammeverket bak Sikkerhet (funndatabase, enheter, frister, KEV/EPSS, varsler) og kildene som fyller det – se `sources/README.md` |
+| `views/` | Fanene Network scan (`sec-net.php`) og Agents (`sec-agents.php`) i Security |
 | `bin/sec-maint.php` | Vedlikehold av Sikkerhet hver time (systemd: `linkportal-sec.timer`) |
 | `monitor.php`, `bin/mon-check.php` | Overvåking fra serveren: ping, TCP, HTTP/HTTPS, avhengigheter og vedlikeholdsvinduer (systemd: `linkportal-mon.timer`, hvert minutt) |
 | `store.php` | SQLite-databasen `linkportal.db`: funn, enheter, hendelser og overvåkingshistorikk |
@@ -32,7 +33,8 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `mail.php` | E-postvarsling via SMTP (STARTTLS/TLS) |
 | `fgt_vulns.php` | Kjente CVE-er i FortiOS (NVD) som kilde i Sikkerhet |
 | `unifi.php`, `bin/unifi-collect.php` | UniFi-kontrollere: forsidekort, enheter i overvåkingen og fastvarefunn (systemd: `linkportal-unifi.timer`) |
-| `agent.php`, `agents.php`, `vuln.php` | Mottak fra agentene, behandling av rapporter (OSV.dev, EOL) og felles funksjoner for funn |
+| `agent.php`, `agents.php`, `vuln.php` | Mottak fra agentene, behandling av rapporter (OSV.dev) og felles funksjoner for funn |
+| `eol.php` | Livssyklus fra endoflife.date for operativsystemene og FortiOS (innebygd tabell som reserve) |
 | `agent/` | Agentene: `linkportal-agent.sh` (Linux) og `linkportal-agent.ps1` (Windows) |
 | `starlink.php`, `bin/fgt-collect.php` | Starlink-telemetri og FortiGate-historikk hvert minutt (systemd: `linkportal-fgt.timer`) |
 | `lib.php` | Felles funksjoner: sikkerhetsheadere, datafiler, tekster, innlogging og layout |
@@ -51,21 +53,21 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 
 ## Funksjoner
 
-Hele portalen – forsiden (Links, Monitor, Tools), Admin og Security – er **bare på engelsk**, og det samme er agentene (v8) og «What's new» (CHANGELOG.md). Denne README-en er fortsatt på norsk, men knapper og menyer står med de engelske navnene.
+Hele portalen – forsiden (Links, Monitor, Tools), Admin og Security – er **bare på engelsk**, og det samme er agentene (v9) og «What's new» (CHANGELOG.md). Denne README-en er fortsatt på norsk, men knapper og menyer står med de engelske navnene.
 
 | Fane | Innhold |
 |---|---|
-| **Lenker** (forsiden) | Widgets i et rutenett: ett kort per FortiGate (CPU, minne, sesjoner, HA og synk, IPsec-tunneler, oppetid, trafikkgraf og trafikk per WAN-grensesnitt, oppdateres hvert 10. sekund), **Tjenester** (oppe / tjeneste nede / helt nede / svartid – klikk for filter), **Sårbarheter** (funn per alvorlighetsgrad, siste og neste skanning) og én widget per kunde/site med lenkene. Se [Tilpasse forsiden](#tilpasse-forsiden). Lenker gruppert per kunde/site, med søk og kategori. Grønn/rød statusprikk per lenke (hvert 30. sekund, kan slås av med puls-knappen). Lenker med tjeneste (`https://`, `ssh://`, `rdp://`, egen port) sjekkes på tjenesteporten, mens rene IP-adresser pinges. |
+| **Links** (forsiden) | Widgets i et rutenett: ett kort per FortiGate (CPU- og minneringer, IPsec, SD-WAN, sesjoner, HA og synk, oppetid, WAN-trafikkgraf og én brikke per WAN-grensesnitt, og Starlink-telemetri med et lite himmelkart når det finnes – oppdateres hvert 10. sekund), ett kort per UniFi-kontroller (nøkkeltall og én rad per sted), **Services** (oppe / tjeneste nede / helt nede / svartid – klikk for filter), **Vulnerabilities** (funn per alvorlighetsgrad, siste og neste skanning) og én widget per kunde/site med lenkene. Se [Tilpasse forsiden](#tilpasse-forsiden). Lenkene vises som en tabell med statusprikk, kategori, host/IP, svartid og protokoll, med søk. Statusprikken oppdateres hvert 30. sekund og kan slås av med puls-knappen. Lenker med tjeneste (`https://`, `ssh://`, `rdp://`, egen port) sjekkes på tjenesteporten, mens rene IP-adresser pinges. |
 | **Monitor** | Overvåking som kjøres fra serveren hvert minutt: alle lenker, tjenester valgt fra nettverksskannet og egne sjekker. Gruppert per enhet, med status, svartid, oppetidsstolper (24 t / 14 d) og grafer. Se [Overvåking](#overvåking-monitor). |
-| **Verktøy** | Alle verktøyene samlet, med en gruppert meny til venstre og «Finn verktøy …»: **Nettverk** (portskanner for CIDR og område, ping med tap og jitter, DNS) · **Kalkulatorer** (VLSM, IP-oppslag og summering av nett, maske/wildcard/ACL for Cisco og FortiGate, MAC-formatering og produsent) · **E-post og sertifikater** (MX, SPF med telling av oppslag, DMARC, DKIM; SSL for én vert; SSL-oversikt over alle https-lenker) · **Annet** (passord/PSK, og config-diff side om side med markering av endrede ord – kan ignorere FortiOS-støy som header, `set uuid` og `ENC`-hemmeligheter, og kopiere som unified diff). Adressen viser verktøyet (`#tools/vlsm`), så du kan bokmerke det. |
+| **Tools** | Alle verktøyene samlet, med en gruppert meny til venstre og «Finn verktøy …»: **Nettverk** (portskanner for CIDR og område, ping med tap og jitter, DNS) · **Kalkulatorer** (VLSM, IP-oppslag og summering av nett, maske/wildcard/ACL for Cisco og FortiGate, MAC-formatering og produsent) · **E-post og sertifikater** (MX, SPF med telling av oppslag, DMARC, DKIM; SSL for én vert; SSL-oversikt over alle https-lenker) · **Annet** (passord/PSK, og config-diff side om side med markering av endrede ord – kan ignorere FortiOS-støy som header, `set uuid` og `ENC`-hemmeligheter, og kopiere som unified diff). Adressen viser verktøyet (`#tools/vlsm`), så du kan bokmerke det. |
+
+**Utseende:** «Obsidian Slate» – rolig mørk og lys modus med frosta kort, hårfine rammer, svakt fargetonede nøkkeltall og myke kurver (monoton kubisk interpolasjon, som aldri går under 0 eller lager falske topper). Alt er ren CSS og SVG/canvas uten inline-stil eller eksterne biblioteker, så den strenge CSP-en gjelder fortsatt. Forsiden har setningstitler på widgetene, UniFi-steder som boksede rader med status («Healthy» / «1 offline») og lenkegrupper som en tabell med kategori, host/IP, svartid og protokoll. Sikkerhetsoversikten har et «Security posture»-kort med karakterring, CISA KEV, dekning og når funnene sist ble vurdert, og åpne funn per kilde med andel og median løsningstid (MTTR). Bytt modus med knappen øverst til høyre.
 
 Lagring er beskyttet mot samtidige endringer: har lista blitt endret i en annen fane eller av en annen bruker, avvises lagringen. Lista lastes da på nytt, og ingenting overskrives.
 
 Kalkulatorene og verktøyene har hver sin undermeny, slik at bare ett verktøy vises om gangen. Valgt fane står i adressen (f.eks. `#tools/ping`), så den beholdes når du laster siden på nytt.
 
 ### Tilpasse forsiden
-
-**Utseende:** «Obsidian Slate» – rolig mørk og lys modus med frosta kort, hårfine rammer, svakt fargetonede nøkkeltall og myke kurver (monoton kubisk interpolasjon, som aldri går under 0 eller lager falske topper). Alt er ren CSS og SVG/canvas uten inline-stil eller eksterne biblioteker, så den strenge CSP-en gjelder fortsatt. Forsiden har setningstitler på widgetene, UniFi-steder som boksede rader med status («Healthy» / «1 offline») og lenkegrupper som en tabell med kategori, host/IP, svartid og protokoll. Sikkerhetsoversikten har et «Security posture»-kort med karakterring, CISA KEV, dekning og når funnene sist ble vurdert, og åpne funn per kilde med andel og median løsningstid (MTTR). Bytt modus med knappen øverst til høyre.
 
 Lås opp (hengelåsen) og trykk **Tilpass**:
 
@@ -482,7 +484,7 @@ sudo /usr/local/sbin/linkportal-agent --status
 ```
 
 ```
-Agent        : v8, portal https://portal.example.no (https-pinned)
+Agent        : v9, portal https://portal.example.no (https-pinned)
 Timer        : enabled / active
 Next         : Tue 2026-12-15 07:31:00 CET
 Last run     : Tue 2026-12-15 07:30:04 CET (status 0)
@@ -780,8 +782,8 @@ Nye funksjoner kommer først i en egen gren (en pull request). Slik prøver du d
 
 ```bash
 cd ~/links
-git fetch origin
-git checkout vuln-agents-fgt-history      # navnet på grenen står i pull requesten
+git fetch origin                          # henter nye grener – ellers: «pathspec … did not match»
+git checkout <gren>                       # navnet på grenen står i pull requesten
 git pull                                  # hent siste endring i grenen
 sudo ./install.sh
 ```
@@ -820,54 +822,9 @@ Data i `/var/lib/linkportal` (lenker, innstillinger, oppsett, historikk) røres 
 
 Husk å signere på nytt hver gang agentskriptene endres – ellers står agentene på gammel versjon til du gjør det.
 
-### Oppgradere til 1.15 (engelsk Security og agent v8)
+### Eldre versjoner (1.15 og tidligere)
 
-`git pull && sudo ./install.sh`. Security-siden blir engelsk, og agentene oppdaterer seg selv til v8 (engelske meldinger og `--status`) i løpet av et par minutter.
-- Første kjøring av `linkportal-sec.service` (startes av install.sh) regner ut agentfunnene på nytt fra rapportene som er lagret, så titler og tiltak blir engelske med en gang. Funn fra nettverksskannet får engelske titler ved neste synk.
-- Det som allerede er lagret som historikk – hendelser, gamle løste funn, notater og «Last run»-meldingen fra forrige skanning – beholder teksten det ble skrevet med.
-- Detaljene i Hardening-tabellen (f.eks. «ufw is active») kommer fra agenten selv og blir engelske når agenten har oppdatert seg til v8 og sendt en ny rapport. Trykk **Check all** under Security → Agents for å ta det med en gang.
-
-### Oppgradere til 1.14 (engelsk admin)
-
-Ingen ekstra steg: `git pull && sudo ./install.sh`. Admin blir engelsk. Linjer som allerede står i systemloggen, beholder teksten de ble skrevet med, og meldinger fra Sikkerhet, skann og agenter er fortsatt norske til Sikkerhet er oversatt.
-
-### Oppgradere til 1.13 (engelsk forside)
-
-Ingen ekstra steg: `git pull && sudo ./install.sh`. Forsiden blir engelsk. Egne tekster du har lagret under Admin → Texts vinner fortsatt over standardteksten, så tøm dem hvis noe står igjen på norsk. Hendelser som allerede er lagret (FortiGate- og overvåkingshistorikk) beholder teksten de ble lagret med; nye hendelser skrives på engelsk.
-
-### Oppgradere til 1.10 (agenter etter omstart)
-
-`sudo ./install.sh` på portalen. Agenter som har kontakt, oppdaterer seg selv til v7 i løpet av et par minutter. En Linux-agent som henger («already running») og ikke har vært på nett siden en omstart, klarer ikke å oppdatere seg selv. Rydd og legg inn nyeste agent for hånd, som beskrevet under [Feilsøking](#feilsøking).
-
-### Oppgradere til 1.9 (overvåking fra serveren)
-
-Ingen manuelle steg. `sudo ./install.sh` legger inn `monitor.php` og `bin/mon-check.php`, og starter `linkportal-mon.timer`. Alle lenker overvåkes automatisk fra første minutt. Tjenester fra nettverksskannet legger du til under **Admin → Monitoring**. Sjekk at timeren går med `systemctl status linkportal-mon.timer`.
-
-### Oppgradere til 1.7 (systemlogg, hjelp og Hva er nytt)
-
-Ingen manuelle steg. `sudo ./install.sh` legger inn `CHANGELOG.md`, og systemloggen starter av seg selv: `/var/lib/linkportal/log/` (eies av `linkportal`) og `/var/lib/linkportal-scan/log/` for skanneren. Den første linjen i loggen er selve oppgraderingen, med versjon og gren. Etter oppgraderingen vises en rød prikk på Admin-knappen til du har åpnet **Hva er nytt**.
-
-Sjekk etterpå:
-
-```bash
-systemctl list-timers 'linkportal-*'                         # mon og fgt (hvert minutt), sec (hver time), scan, tls-renew
-sudo systemctl start linkportal-sec.service && journalctl -u linkportal-sec -n 20 --no-pager
-sudo ls -l /var/lib/linkportal/log/
-```
-
-### Oppgradere til versjonen med Sikkerhet-siden
-
-Ingen manuelle steg – `sudo ./install.sh` legger inn de nye filene, slipper `security.php` inn i nginx og starter `linkportal-sec.timer`. Gamle lenker (`admin.php?p=scan` og `?p=agents`) sendes videre til Sikkerhet. Godkjente funn følger med. Funndatabasen bygges ved første besøk på siden (eller av timeren), så «først sett» blir tidspunktet for oppgraderingen. Trenden bygger seg opp med ett punkt per dag.
-
-### Oppgradere til versjonen med agenter og FortiGate-historikk
-
-Ingen manuelle steg. `sudo ./install.sh` gjør dette:
-
-- legger inn de nye filene (`agent.php`, `agents.php`, `vuln.php`, `bin/fgt-collect.php`, `agent/`)
-- legger til `agent.php` og agentskriptene i nginx-filen for portalen, utenfor basic auth. De andre nettstedene røres ikke.
-- oppretter og starter `linkportal-fgt.timer`, som logger FortiGate hvert minutt. Den gjør ingenting hvis du ikke har lagt inn noen FortiGate.
-
-Dette beholdes uendret: lenker, innstillinger, forsideoppsettet, FortiGate-enhetene, skanneresultater og DNS. Historikken i FortiGate-vinduet starter når timeren kommer i gang, og bygger seg opp over 7 dager. Agenter blir det først når du installerer dem på maskinene (Security → Agents).
+Ingen manuelle steg: `git pull && sudo ./install.sh` legger inn nye filer, nginx-endringer og systemd-timere, og agentene oppdaterer seg selv. Tekster som allerede er lagret (systemlogg, hendelser, notater, gamle funn), beholder språket de ble skrevet med. Har en Linux-agent hengt seg opp etter en omstart («already running»), se [Feilsøking](#feilsøking).
 
 ## Data og backup
 
@@ -901,6 +858,17 @@ printf 'testpassord1234\ntestpassord1234\n' | php bin/set-password.php
 php -S 127.0.0.1:8080
 # http://127.0.0.1:8080/ og /admin.php
 ```
+
+Testdata uten utstyr (miljøvariabler, kan ikke slås på fra nett):
+
+| Variabel | Gir |
+|---|---|
+| `LINKPORTAL_FGT_MOCK=1` | Simulerte FortiGate-er med Starlink (telemetri og himmelkart) |
+| `LINKPORTAL_UNIFI_MOCK=mappe` | UniFi-svar fra JSON-filer, én per API-sti |
+| `LINKPORTAL_NVD_MOCK=fil.json` | FortiOS-CVE-er fra en lagret NVD-respons |
+| `LINKPORTAL_EOL_MOCK=mappe` | endoflife.date-svar fra `<produkt>.json` |
+
+`PHP_CLI_SERVER_WORKERS=6` gjør at forsiden ikke venter på de parallelle kallene.
 
 `php -S` er bare for testing. Bruk aldri den innebygde serveren i drift.
 

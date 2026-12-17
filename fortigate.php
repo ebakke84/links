@@ -52,9 +52,6 @@ function fgt_save_devices(array $devices): void {
     update_json('fortigate.json', fn($d) => array_merge($d, ['devices' => array_values($devices)]));
     @chmod(data_file('fortigate.json'), 0600);   // SNMP-passord: bare portalens egen bruker
 }
-function fgt_public(array $d): array {   // uten passord
-    return array_intersect_key($d, array_flip(['id', 'name', 'host', 'port', 'user', 'auth_proto', 'priv_proto', 'interfaces', 'sl']));
-}
 /** Starlink-oppsett for enheten, eller null */
 function fgt_starlink(array $d): ?array {
     $sl = $d['sl'] ?? null;
