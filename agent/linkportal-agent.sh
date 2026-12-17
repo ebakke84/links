@@ -20,7 +20,7 @@
 set -uo pipefail
 umask 077
 
-readonly AGENT_VERSION=12
+readonly AGENT_VERSION=13
 readonly CONF=/etc/linkportal-agent.conf
 readonly CAFILE=/etc/linkportal-agent-ca.crt   # portalens egen CA (--tls selfsigned) – brukes bare av agenten
 readonly SIGNPEM=/etc/linkportal-agent-sign.pem # offentlig nøkkel som oppdateringer må være signert med (festet)
@@ -167,9 +167,12 @@ collect_packages() {
 collect_updates() {
     echo "@updates"
     if have apt-get; then
-        # Pakkelistene oppdateres av apt-daily; er de eldre enn et døgn, oppdaterer vi dem selv
-        local stamp=/var/lib/apt/periodic/update-success-stamp
-        if [[ ! -f $stamp ]] || (( $(date +%s) - $(stat -c %Y "$stamp") > 86400 )); then
+        # Pakkelistene oppdateres av apt-daily; er de eldre enn et døgn, oppdaterer vi dem selv.
+        # «Check now» i portalen og --run (FRESH=1) oppdaterer dem alltid, med mindre det ble gjort for under 10 min siden.
+        local stamp=/var/lib/apt/periodic/update-success-stamp max=86400
+        [[ ${FRESH:-0} == 1 ]] && max=600
+        if [[ ! -f $stamp ]] || (( $(date +%s) - $(stat -c %Y "$stamp") > max )); then
+            step "apt-get update"
             T 120 apt-get update -qq -o DPkg::Lock::Timeout=10 >/dev/null 2>&1 && touch "$stamp" 2>/dev/null
         fi
         LC_ALL=C T 120 apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null | awk '
@@ -181,8 +184,9 @@ collect_updates() {
                 print name "\t" cur "\t" new "\t" sec "\t\t\t"
             }'
     elif have dnf || have yum; then
-        local pm; pm=$(have dnf && echo dnf || echo yum)
-        local sec; sec=$(T 180 $pm -q updateinfo list --security 2>/dev/null | awk '{print $3}' | sed -E 's/-[^-]+-[^-]+$//' | sort -u)
+        local pm ref=(); pm=$(have dnf && echo dnf || echo yum)
+        [[ ${FRESH:-0} == 1 && $pm == dnf ]] && ref=(--refresh)   # «Check now»: hent ferske metadata
+        local sec; sec=$(T 180 $pm -q ${ref[@]+"${ref[@]}"} updateinfo list --security 2>/dev/null | awk '{print $3}' | sed -E 's/-[^-]+-[^-]+$//' | sort -u)
         T 180 $pm -q check-update 2>/dev/null | awk 'NF==3 && $1 ~ /\./ {print $1"\t"$2}' | while IFS=$'\t' read -r na ver; do
             local n=${na%.*} s=0
             grep -qxF "$n" <<<"$sec" && s=1
@@ -366,7 +370,7 @@ do_poll() {
         printf '%s %s\n' "$(date +%s)" "contact with the portal failed (HTTP $HTTP_CODE)${HTTP_BODY:+: ${HTTP_BODY:0:200}}" > "$STATE/last-error"
         return 0
     fi
-    if grep -qx 'run=1' <<<"$HTTP_BODY"; then info "the portal asked for a new check"; do_run; return; fi
+    if grep -qx 'run=1' <<<"$HTTP_BODY"; then info "the portal asked for a new check"; FRESH=1 do_run; return; fi
     self_update "$HTTP_BODY"
 }
 
@@ -550,7 +554,7 @@ case $MODE in
     install)   do_install ;;
     uninstall) do_uninstall ;;
     print)     build_report ;;
-    run)       do_run ;;
+    run)       FRESH=1 do_run ;;
     poll)      do_poll ;;
     setup)     load_conf; setup_units >/dev/null ;;
 esac

@@ -37,7 +37,7 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
     <div class="ah-check" data-live="agent" data-id="<?= h($aid) ?>" data-since="<?= (int)($d['received'] ?? 0) ?>" data-pending="<?= $pend ? 1 : 0 ?>">
       <?php if ($pend): ?><span class="dot wn pulse"></span><span id="agent-live" class="small">Waiting for the agent …</span>
       <?php else: ?><form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="agent_check"><input type="hidden" name="t" value="agents"><?= $hid ?>
-        <button class="btn small primary" title="The agent sends a new report within 1–2 minutes">⟳ Check now</button></form><?= help('Asks the agent to send a new report right away, instead of waiting for the next hour. Useful right after you have updated the machine. The agent asks the portal every minute (Windows: every 2 minutes), so it takes 1–2 minutes. The page updates by itself.') ?><?php endif; ?>
+        <button class="btn small primary" title="The agent sends a new report within 1–2 minutes">⟳ Check now</button></form><?= help('Asks the agent to send a new report right away, instead of waiting for the next hour. Useful right after you have updated the machine. On Linux the agent also refreshes the package lists first (apt-get update, or dnf --refresh), unless that was done in the last 10 minutes; Windows always asks Windows Update directly. The agent asks the portal every minute (Windows: every 2 minutes), so it takes 1–2 minutes. The page updates by itself.') ?><?php endif; ?>
     </div>
   </div>
   <?php $av = max($av, (int)($contact['version'] ?? 0));
@@ -203,9 +203,9 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
   <?php if (!$lg): ?>
   <p class="muted small">The agent sends its own log with each report from v11<?= ($ag['os_family'] ?? '') === 'windows' ? ' (agent.log)' : ' (journalctl -u linkportal-agent)' ?>. Press <b>Check now</b> to get a fresh report.</p>
   <?php else: ?>
-  <p class="muted small">The last <?= count($lg) ?> lines from <?= ($ag['os_family'] ?? '') === 'windows' ? '<code>agent.log</code>' : '<code>journalctl -u linkportal-agent</code>' ?> on the machine, newest at the bottom. Press <b>Check now</b> for a fresh copy. Anything that looks like a token or password is hidden.</p>
+  <p class="muted small">The last <?= count($lg) ?> lines from <?= ($ag['os_family'] ?? '') === 'windows' ? '<code>agent.log</code>' : '<code>journalctl -u linkportal-agent</code>' ?> on the machine, newest at the top. Press <b>Check now</b> for a fresh copy. Anything that looks like a token or password is hidden.</p>
   <div class="agent-logbox" tabindex="0"><table class="mono small"><tbody>
-  <?php foreach ($lg as $ln): $bad = preg_match('/\b(fail(ed|ure)?|error|invalid|denied|refused|timed out|hung|already running|unknown agent)\b/i', $ln['msg']); $ts = strtotime(str_replace('T', ' ', $ln['ts'])); ?>
+  <?php foreach (array_reverse($lg) as $ln): $bad = preg_match('/\b(fail(ed|ure)?|error|invalid|denied|refused|timed out|hung|already running|unknown agent)\b/i', $ln['msg']); $ts = strtotime(str_replace('T', ' ', $ln['ts'])); ?>
     <tr<?= $bad ? ' class="bad"' : '' ?>><td class="lg-ts muted"><?= h($ts ? date('d.m H:i:s', $ts) : $ln['ts']) ?></td><td><?= h($ln['msg']) ?></td></tr>
   <?php endforeach; ?>
   </tbody></table></div>

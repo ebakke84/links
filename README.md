@@ -53,7 +53,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 
 ## Funksjoner
 
-Hele portalen – forsiden (Links, Monitor, Tools), Admin og Security – er **bare på engelsk**, og det samme er agentene (v12) og «What's new» (CHANGELOG.md). Denne README-en er fortsatt på norsk, men knapper og menyer står med de engelske navnene.
+Hele portalen – forsiden (Links, Monitor, Tools), Admin og Security – er **bare på engelsk**, og det samme er agentene (v13) og «What's new» (CHANGELOG.md). Denne README-en er fortsatt på norsk, men knapper og menyer står med de engelske navnene.
 
 | Fane | Innhold |
 |---|---|
@@ -479,14 +479,14 @@ En agent regnes som **på nett** når portalen har hørt fra den de siste 10 min
 
 **Start alltid med `--status` på maskinen.** Den viser det meste i én oversikt:
 
-**Agentloggen i portalen (fra v11):** hver rapport tar med de siste 80 linjene av agentens egen logg – `journalctl -u linkportal-agent` på Linux (uten systemds start/stopp-linjer for vellykkede kjøringer) og `agent.log` på Windows. Den vises under **Security → Agents → maskinen → Agent log**, og åpnes av seg selv når de siste linjene inneholder en feil. Trykk **Check now** for en fersk kopi. Alt som ligner en token, et passord eller en nøkkel (`token=…`, `password: …`, `Bearer …`), skjules både i agenten og i portalen. Kommer ikke agenten i kontakt i det hele tatt, må loggen fortsatt leses på maskinen (se under).
+**Agentloggen i portalen (fra v11):** hver rapport tar med de siste 80 linjene av agentens egen logg – `journalctl -u linkportal-agent` på Linux (uten systemds start/stopp-linjer for vellykkede kjøringer) og `agent.log` på Windows. Den vises under **Security → Agents → maskinen → Agent log** med de nyeste linjene øverst, og åpnes av seg selv når de siste linjene inneholder en feil. Trykk **Check now** for en fersk kopi. **Check now** (og `linkportal-agent --run`) oppdaterer også pakkelistene først – `apt-get update` eller `dnf --refresh` – hvis det ikke er gjort de siste 10 minuttene. Ellers gjør agenten det bare når listene er over et døgn gamle (apt-daily tar dem vanligvis før det). Windows spør alltid Windows Update direkte. Alt som ligner en token, et passord eller en nøkkel (`token=…`, `password: …`, `Bearer …`), skjules både i agenten og i portalen. Kommer ikke agenten i kontakt i det hele tatt, må loggen fortsatt leses på maskinen (se under).
 
 ```bash
 sudo /usr/local/sbin/linkportal-agent --status
 ```
 
 ```
-Agent        : v12, portal https://portal.example.no (https-pinned)
+Agent        : v13, portal https://portal.example.no (https-pinned)
 Timer        : enabled / active
 Next         : Tue 2026-12-15 07:31:00 CET
 Last run     : Tue 2026-12-15 07:30:04 CET (status 0)
@@ -806,10 +806,10 @@ sudo ./install.sh
 
 Data i `/var/lib/linkportal` (lenker, innstillinger, oppsett, historikk) røres ikke av `git checkout` eller `install.sh`. Det er bare koden i `/var/www/linkportal` som byttes ut. Ny data som en nyere versjon har laget (f.eks. `agents.json` eller `fgt-hist/`), blir bare liggende ubrukt i en eldre versjon.
 
-### Oppgradere til 1.20.1 (agent v12)
+### Oppgradere til 1.20.1 (agent v13)
 
 1. Har du slått på signering: kjør `./bin/sign-agent.sh` på Mac-en, og commit og push `agent/*.sig`. Inntil da tilbyr portalen ingen oppdatering, så agentene blir stående på v9.
-2. `git pull && sudo ./install.sh` på portalen. Agentene oppdaterer seg selv til v12 ved neste kontakt, og herdingsfunn som har blitt løst og gjenåpnet om og om igjen, løses ved neste rapport.
+2. `git pull && sudo ./install.sh` på portalen. Agentene oppdaterer seg selv til v13 ved neste kontakt, og herdingsfunn som har blitt løst og gjenåpnet om og om igjen, løses ved neste rapport.
 
 ### Oppgradere til 1.17 (backup, SQLite, FortiOS, UniFi, avhengigheter, vedlikehold, e-post)
 
