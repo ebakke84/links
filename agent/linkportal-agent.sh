@@ -274,6 +274,19 @@ collect_checks() {
     else check disk_encryption info "no encrypted disks"; fi
 }
 
+# Agentens egen logg (journalen til tjenesten, siste 80 linjer), så den kan leses i Security → Agents.
+# Bare agentens egne meldinger og systemd-linjer for tjenesten; ingen filinnhold. Ser noe ut som en hemmelighet, skjules det.
+collect_log() {
+    echo "@log"
+    have journalctl || return 0
+    # Tjenesten startes hvert minutt; systemds start/stopp-linjer for vellykkede kjøringer tas bort, ellers fyller de alt
+    T 15 journalctl -u linkportal-agent.service -n 2000 -o short-iso --no-pager -q 2>/dev/null \
+      | grep -Ev 'systemd\[[0-9]+\]: (Start(ing|ed) |Finished |linkportal-agent\.service: (Deactivated successfully|Consumed ))' \
+      | tail -n 80 | tr -d '\r' | tr '\t' ' ' \
+      | sed -E 's/((token|key|secret|pass(word)?)[=:] ?|bearer )[^ &"]+/\1***/Ig' \
+      | awk '{ ts = $1; $1 = ""; $2 = ""; sub(/^ +/, ""); print ts "\t" substr($0, 1, 300) }' || true
+}
+
 build_report() {
     echo "LPAGENT $AGENT_VERSION"
     step "machine info";   collect_meta
@@ -282,6 +295,7 @@ build_report() {
     step "ports";        collect_ports
     step "users";        collect_users
     step "hardening";    collect_checks
+    collect_log
 }
 
 # ---------------------------------------------------------------------------

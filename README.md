@@ -479,6 +479,8 @@ En agent regnes som **på nett** når portalen har hørt fra den de siste 10 min
 
 **Start alltid med `--status` på maskinen.** Den viser det meste i én oversikt:
 
+**Agentloggen i portalen (fra v10):** hver rapport tar med de siste 80 linjene av agentens egen logg – `journalctl -u linkportal-agent` på Linux (uten systemds start/stopp-linjer for vellykkede kjøringer) og `agent.log` på Windows. Den vises under **Security → Agents → maskinen → Agent log**, og åpnes av seg selv når de siste linjene inneholder en feil. Trykk **Check now** for en fersk kopi. Alt som ligner en token, et passord eller en nøkkel (`token=…`, `password: …`, `Bearer …`), skjules både i agenten og i portalen. Kommer ikke agenten i kontakt i det hele tatt, må loggen fortsatt leses på maskinen (se under).
+
 ```bash
 sudo /usr/local/sbin/linkportal-agent --status
 ```

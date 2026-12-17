@@ -1362,3 +1362,9 @@ svg.trend path[class^="tr-"] { fill:none; stroke-width:1.6; stroke-linejoin:roun
 @media (max-width: 760px) {
   .sec-top .sev-tiles { grid-template-columns:repeat(2, minmax(0, 1fr)); }
 }
+/* Agentlogg i Security → Agents */
+.agent-logbox { max-height:420px; overflow:auto; border:1px solid var(--line); border-radius:10px; background:color-mix(in srgb, var(--hov) 50%, transparent); }
+.agent-logbox table { width:100%; border-collapse:collapse; }
+.agent-logbox td { padding:3px 10px; vertical-align:top; white-space:pre-wrap; word-break:break-word; border-bottom:1px solid color-mix(in srgb, var(--line) 50%, transparent); }
+.agent-logbox td.lg-ts { white-space:nowrap; width:1%; }
+.agent-logbox tr.bad td:last-child { color:var(--dn); }

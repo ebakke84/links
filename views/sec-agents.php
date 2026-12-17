@@ -197,6 +197,21 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
   </table>
 </details>
 
+<?php $lg = $rp['log'] ?? []; ?>
+<details class="card agent-log"<?= $lg && preg_match('/\b(fail|error|invalid|denied|refused|timed out|hung|already running)\b/i', implode("\n", array_column(array_slice($lg, -15), 'msg'))) ? ' open' : '' ?>>
+  <summary><h2>Agent log <span class="muted">– <?= $lg ? count($lg) . ' lines, as of the last report ' . h($ago($ag['last_seen'] ?? 0)) : 'none yet' ?></span></h2></summary>
+  <?php if (!$lg): ?>
+  <p class="muted small">The agent sends its own log with each report from v10<?= ($ag['os_family'] ?? '') === 'windows' ? ' (agent.log)' : ' (journalctl -u linkportal-agent)' ?>. Press <b>Check now</b> to get a fresh report.</p>
+  <?php else: ?>
+  <p class="muted small">The last <?= count($lg) ?> lines from <?= ($ag['os_family'] ?? '') === 'windows' ? '<code>agent.log</code>' : '<code>journalctl -u linkportal-agent</code>' ?> on the machine, newest at the bottom. Press <b>Check now</b> for a fresh copy. Anything that looks like a token or password is hidden.</p>
+  <div class="agent-logbox" tabindex="0"><table class="mono small"><tbody>
+  <?php foreach ($lg as $ln): $bad = preg_match('/\b(fail(ed|ure)?|error|invalid|denied|refused|timed out|hung|already running|unknown agent)\b/i', $ln['msg']); $ts = strtotime(str_replace('T', ' ', $ln['ts'])); ?>
+    <tr<?= $bad ? ' class="bad"' : '' ?>><td class="lg-ts muted"><?= h($ts ? date('d.m H:i:s', $ts) : $ln['ts']) ?></td><td><?= h($ln['msg']) ?></td></tr>
+  <?php endforeach; ?>
+  </tbody></table></div>
+  <?php endif; ?>
+</details>
+
 <div class="card danger-zone">
   <h2>Remove the agent</h2>
   <p class="muted small">Deletes all data and revokes the token. The agent on the machine gets “unknown agent” at its next report – uninstall it with <code><?= ($ag['os_family'] ?? '') === 'windows' ? '-Uninstall' : 'linkportal-agent --uninstall' ?></code>.</p>
