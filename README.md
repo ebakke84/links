@@ -53,7 +53,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 
 ## Funksjoner
 
-Hele portalen – forsiden (Links, Monitor, Tools), Admin og Security – er **bare på engelsk**, og det samme er agentene (v11) og «What's new» (CHANGELOG.md). Denne README-en er fortsatt på norsk, men knapper og menyer står med de engelske navnene.
+Hele portalen – forsiden (Links, Monitor, Tools), Admin og Security – er **bare på engelsk**, og det samme er agentene (v12) og «What's new» (CHANGELOG.md). Denne README-en er fortsatt på norsk, men knapper og menyer står med de engelske navnene.
 
 | Fane | Innhold |
 |---|---|
@@ -486,7 +486,7 @@ sudo /usr/local/sbin/linkportal-agent --status
 ```
 
 ```
-Agent        : v11, portal https://portal.example.no (https-pinned)
+Agent        : v12, portal https://portal.example.no (https-pinned)
 Timer        : enabled / active
 Next         : Tue 2026-12-15 07:31:00 CET
 Last run     : Tue 2026-12-15 07:30:04 CET (status 0)
@@ -806,10 +806,10 @@ sudo ./install.sh
 
 Data i `/var/lib/linkportal` (lenker, innstillinger, oppsett, historikk) røres ikke av `git checkout` eller `install.sh`. Det er bare koden i `/var/www/linkportal` som byttes ut. Ny data som en nyere versjon har laget (f.eks. `agents.json` eller `fgt-hist/`), blir bare liggende ubrukt i en eldre versjon.
 
-### Oppgradere til 1.20.1 (agent v11)
+### Oppgradere til 1.20.1 (agent v12)
 
 1. Har du slått på signering: kjør `./bin/sign-agent.sh` på Mac-en, og commit og push `agent/*.sig`. Inntil da tilbyr portalen ingen oppdatering, så agentene blir stående på v9.
-2. `git pull && sudo ./install.sh` på portalen. Agentene oppdaterer seg selv til v11 ved neste kontakt, og herdingsfunn som har blitt løst og gjenåpnet om og om igjen, løses ved neste rapport.
+2. `git pull && sudo ./install.sh` på portalen. Agentene oppdaterer seg selv til v12 ved neste kontakt, og herdingsfunn som har blitt løst og gjenåpnet om og om igjen, løses ved neste rapport.
 
 ### Oppgradere til 1.17 (backup, SQLite, FortiOS, UniFi, avhengigheter, vedlikehold, e-post)
 
