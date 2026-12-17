@@ -136,43 +136,6 @@ function fullbk_encrypt(string $in, string $out, string $pass): void {
     }
 }
 
-/** Dekrypter til fil (til tester og CLI) – samme format og samme biter som over */
-function fullbk_decrypt(string $in, string $pass, string $out): void {
-    $fi = fopen($in, 'rb');
-    if (!$fi) throw new RuntimeException('Could not read the backup.');
-    try {
-        $head = (string)fread($fi, 16);
-        if (!str_starts_with($head, 'Salted__') || strlen($head) !== 16) throw new RuntimeException('Not an encrypted backup.');
-        $km = hash_pbkdf2('sha256', $pass, substr($head, 8, 8), FULLBK_ITER, 48, true);
-        $key = substr($km, 0, 32); $iv = substr($km, 32, 16);
-        $fo = fopen($out, 'xb');
-        if (!$fo) throw new RuntimeException('Could not write ' . $out);
-        $prev = '';
-        try {
-        while (!feof($fi)) {
-            $chunk = (string)fread($fi, FULLBK_CHUNK);
-            if ($chunk === '') break;
-            if (strlen($chunk) % 16 !== 0) throw new RuntimeException('Damaged file.');
-            $pt = openssl_decrypt($chunk, 'aes-256-cbc', $key, OPENSSL_RAW_DATA | OPENSSL_ZERO_PADDING, $iv);
-            if ($pt === false) throw new RuntimeException('Wrong passphrase or damaged file.');
-            $iv = substr($chunk, -16);
-            fwrite($fo, $prev);
-            $prev = $pt;
-        }
-        $pad = ord(substr($prev, -1));
-        if ($prev === '' || $pad < 1 || $pad > 16 || substr($prev, -$pad) !== str_repeat(chr($pad), $pad)) throw new RuntimeException('Wrong passphrase or damaged file.');
-        fwrite($fo, substr($prev, 0, -$pad));
-        fclose($fo);
-        } catch (Throwable $e) {
-            if (is_resource($fo)) fclose($fo);
-            @unlink($out);
-            throw $e;
-        }
-    } finally {
-        fclose($fi);
-    }
-}
-
 /** Automatiske backuper i backupmappa, nyeste først: [['file','size','mtime','enc']] */
 function fullbk_list(): array {
     $c = fullbk_conf();

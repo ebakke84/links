@@ -8,7 +8,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/vuln.php';
 
 const AGENT_VERSION_MIN   = 1;
-const AGENT_LATEST        = 9;                 // agentene oppdaterer seg selv når portalen har en nyere versjon
+const AGENT_LATEST        = 13;                // agentene oppdaterer seg selv når portalen har en nyere versjon
 const AGENT_ONLINE_SEC    = 3 * 3600;          // rapporterer hver time – borte etter 3 t uten rapport (agenter før v2)
 const AGENT_CONTACT_SEC   = 10 * 60;           // spør hvert minutt – borte etter 10 min uten kontakt
 const AGENT_MAX_REPORT    = 8 * 1024 * 1024;
@@ -218,17 +218,19 @@ function agent_display(array $a): string { return ($a['name'] ?? '') !== '' ? $a
 //    @ports       proto \t adresse \t port \t prosess
 //    @users       navn \t admin(0/1) \t aktiv(0/1) \t detaljer
 //    @checks      id \t pass|fail|info|na \t detaljer
+//    @log         tidspunkt \t melding   (agentens egen logg, siste linjer – fra v11)
 // =====================================================================
 function agent_parse_report(string $raw): array {
     $raw = str_replace("\r", '', $raw);
     if (!str_starts_with($raw, 'LPAGENT ')) throw new RuntimeException('Unknown report format', 400);
-    $limits = ['packages' => 30000, 'updates' => 3000, 'ports' => 3000, 'users' => 2000, 'checks' => 200, 'meta' => 200];
+    $limits = ['packages' => 30000, 'updates' => 3000, 'ports' => 3000, 'users' => 2000, 'checks' => 200, 'meta' => 200, 'log' => 120];
     $cols = ['packages' => ['name', 'version', 'source', 'source_version', 'extra'],
              'updates'  => ['id', 'current', 'new', 'security', 'severity', 'title', 'cves'],
              'ports'    => ['proto', 'address', 'port', 'process'],
              'users'    => ['name', 'admin', 'enabled', 'detail'],
-             'checks'   => ['id', 'status', 'detail']];
-    $r = ['meta' => [], 'packages' => [], 'updates' => [], 'ports' => [], 'users' => [], 'checks' => []];
+             'checks'   => ['id', 'status', 'detail'],
+             'log'      => ['ts', 'msg']];
+    $r = ['meta' => [], 'packages' => [], 'updates' => [], 'ports' => [], 'users' => [], 'checks' => [], 'log' => []];
     $sec = null;
     foreach (explode("\n", $raw) as $i => $line) {
         if ($i === 0) { $r['format'] = (int)substr($line, 8); continue; }
@@ -242,7 +244,11 @@ function agent_parse_report(string $raw): array {
         }
         $f = explode("\t", $line);
         $row = [];
-        foreach ($cols[$sec] as $j => $c) $row[$c] = str_cut(trim((string)($f[$j] ?? '')), $c === 'title' || $c === 'detail' ? 300 : 200);
+        if ($sec === 'log') $f = [$f[0], implode(' ', array_slice($f, 1))];   // tab i meldingen
+        foreach ($cols[$sec] as $j => $c) $row[$c] = str_cut(trim((string)($f[$j] ?? '')), in_array($c, ['title', 'detail', 'msg'], true) ? 300 : 200);
+        if ($sec === 'log') {   // kontrolltegn ut, og skjul noe som ligner en hemmelighet også her (eldre/egne agenter)
+            $row['msg'] = (string)preg_replace(['/[\x00-\x08\x0b-\x1f\x7f]/', '/((?:token|key|secret|pass(?:word)?)[=:] ?|bearer )[^ &"]+/i'], ['', '$1***'], $row['msg']);
+        }
         if ($row[$cols[$sec][0]] === '') continue;
         $r[$sec][] = $row;
     }

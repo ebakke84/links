@@ -69,6 +69,13 @@ function toast(msg, type = 'ok', ms = 2600) {
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
   window.addEventListener('scroll', close, { passive: true });
 
+  // Admin → Status: last inn på nytt hvert minutt (ikke mens en hjelpeboks er åpen, eller fanen er skjult)
+  const ar = document.querySelector('[data-autoreload]');
+  if (ar) {
+    const sec = Math.max(30, +ar.dataset.autoreload || 60);
+    setInterval(() => { if (!document.hidden && !document.querySelector('.help-pop:not([hidden])')) location.reload(); }, sec * 1000);
+  }
+
   const tbl = document.querySelector('[data-live-log]');
   if (!tbl) return;
   const live = document.getElementById('log-live');
@@ -1905,14 +1912,6 @@ function portal(CFG) {
           <span class="sp-pill p-in" data-y="${Math.max(10, Math.min(90, yIn + apart[0])).toFixed(1)}"><small>In</small>${fmtBps(last[1])}</span>
           <span class="sp-pill p-out" data-y="${Math.max(10, Math.min(90, yOut + apart[1])).toFixed(1)}"><small>Out</small>${fmtBps(last[2])}</span></div>
         <div class="sp-axis">${ticks}</div></div>`;
-  }
-  // Stolpene viser trafikk i forhold til toppen siden siden ble åpnet (synker sakte), ikke linkhastigheten –
-  // ellers er de tomme ved vanlig trafikk på en gigabit-link
-  const ifPeak = new Map();
-  function peakOf(key, a, b) {
-    const p = Math.max((ifPeak.get(key) || 0) * 0.985, a || 0, b || 0, 8000);
-    ifPeak.set(key, p);
-    return p;
   }
   function fwCard(d) {
     if (!d.ok) {

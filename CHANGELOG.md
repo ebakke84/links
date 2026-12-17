@@ -2,6 +2,18 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.21.0 – 2026-12-17
+
+- **Admin → Status:** one page for everything that runs by itself. Scheduled jobs (monitoring, FortiGate, UniFi, Security, scan, backup, DNS sync, certificate) with schedule, last run and how long it took, next run, the result, and the newest warning from the System log. Services that run all the time (nginx, PHP-FPM, PowerDNS) with state, uptime, memory and restarts. Plus version, free disk, database size, last backup, certificate expiry and agents online. A red or yellow dot on Status in the menu shows that something has failed or needs a look. The data is collected every minute by a new `linkportal-status.timer` (read-only, as the portal user).
+- **Agent log in the portal:** from agent v11, each report includes the last 80 lines of the agent's own log (journalctl on Linux, agent.log on Windows). See it under Security → Agents → the machine → Agent log. It opens by itself when the latest lines contain an error. Anything that looks like a token or password is hidden.
+- **Report right after an update:** from v11, an agent that has updated itself sends a full report at its next run (within a couple of minutes), not up to an hour later.
+- **Check now refreshes the package lists (agent v13):** on Linux, Check now and `--run` first run `apt-get update` (or `dnf --refresh`) unless that was done in the last 10 minutes, so newly released updates show up at once. The hourly report still only refreshes lists that are over a day old.
+- **Agent log:** newest lines at the top.
+- **Agent v12 (Linux): hourly runs no longer end in an error.** After each full report the agent exited with “f: unbound variable” (status 1), so systemd marked every hourly run as failed even though the report was sent. A cleanup trap stayed active after it was done. It also no longer writes “curl: (22) … 404” to the log each hour when the portal does not sign agent updates. Both were found with the new agent log.
+- **Agent v11 (Linux):** the hardening checks for automatic security updates, firewall and disk encryption could fail at random even when the setting was on, so findings like “Automatic security updates are off” were resolved and reopened again and again. The agent now reads the whole command output before it checks it. Agents update themselves; re-sign the agents first if signing is on.
+- **Starlink panel:** the text in the panel on the FortiGate card is no longer green when everything is OK – only the status pill is.
+- **Tidy-up:** removed code and styles left over from the old FortiGate card, Starlink panel and Security overview, and merged the 1.20 style changes into the rest of the stylesheet (about 8 % smaller, same look). The README is updated (English page names, current agent version, new files, test data, shorter upgrade notes).
+
 ## 1.20.0 – 2026-12-16
 
 - **New look – “Obsidian Slate”:** a calmer dark and light theme with frosted cards, hairline borders, a soft indigo/cyan glow at the top, gently tinted KPI tiles (green, red, amber, cyan), thinner glowing CPU/memory rings and more room in cards and link rows.

@@ -20,7 +20,7 @@
 set -uo pipefail
 umask 077
 
-readonly AGENT_VERSION=9
+readonly AGENT_VERSION=13
 readonly CONF=/etc/linkportal-agent.conf
 readonly CAFILE=/etc/linkportal-agent-ca.crt   # portalens egen CA (--tls selfsigned) – brukes bare av agenten
 readonly SIGNPEM=/etc/linkportal-agent-sign.pem # offentlig nøkkel som oppdateringer må være signert med (festet)
@@ -38,6 +38,9 @@ die()  { echo "linkportal-agent: $*" >&2; [[ -d ${STATE:-/nonexistent} ]] && pri
 info() { echo "linkportal-agent: $*"; }
 # Alle kommandoer som kan henge (DNS, apt-lås, nettverksdisker, LDAP …) kjøres med tidsavbrudd
 T() { local s=$1; shift; timeout -k 5 "$s" "$@" 9>&-; }   # 9>&-: barn arver ikke låsen
+# Leser hele utdataen før den søker. «kommando | grep -q» virker ikke med pipefail: grep avslutter ved første treff,
+# kommandoen får SIGPIPE, og røret feiler tilfeldig selv om linjen fantes (gav funn som ble løst og gjenåpnet om og om igjen).
+out_has() { local pat=$1 o; shift; o=$(T 10 "$@" 2>/dev/null) || true; grep -Eq -- "$pat" <<<"$o"; }
 # Fremdrift: vises når --run kjøres i en terminal, og lagres så --status kan si hvor den sist var
 step() {
     [[ -t 2 ]] && echo "linkportal-agent: … $1" >&2
@@ -164,9 +167,12 @@ collect_packages() {
 collect_updates() {
     echo "@updates"
     if have apt-get; then
-        # Pakkelistene oppdateres av apt-daily; er de eldre enn et døgn, oppdaterer vi dem selv
-        local stamp=/var/lib/apt/periodic/update-success-stamp
-        if [[ ! -f $stamp ]] || (( $(date +%s) - $(stat -c %Y "$stamp") > 86400 )); then
+        # Pakkelistene oppdateres av apt-daily; er de eldre enn et døgn, oppdaterer vi dem selv.
+        # «Check now» i portalen og --run (FRESH=1) oppdaterer dem alltid, med mindre det ble gjort for under 10 min siden.
+        local stamp=/var/lib/apt/periodic/update-success-stamp max=86400
+        [[ ${FRESH:-0} == 1 ]] && max=600
+        if [[ ! -f $stamp ]] || (( $(date +%s) - $(stat -c %Y "$stamp") > max )); then
+            step "apt-get update"
             T 120 apt-get update -qq -o DPkg::Lock::Timeout=10 >/dev/null 2>&1 && touch "$stamp" 2>/dev/null
         fi
         LC_ALL=C T 120 apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null | awk '
@@ -178,8 +184,9 @@ collect_updates() {
                 print name "\t" cur "\t" new "\t" sec "\t\t\t"
             }'
     elif have dnf || have yum; then
-        local pm; pm=$(have dnf && echo dnf || echo yum)
-        local sec; sec=$(T 180 $pm -q updateinfo list --security 2>/dev/null | awk '{print $3}' | sed -E 's/-[^-]+-[^-]+$//' | sort -u)
+        local pm ref=(); pm=$(have dnf && echo dnf || echo yum)
+        [[ ${FRESH:-0} == 1 && $pm == dnf ]] && ref=(--refresh)   # «Check now»: hent ferske metadata
+        local sec; sec=$(T 180 $pm -q ${ref[@]+"${ref[@]}"} updateinfo list --security 2>/dev/null | awk '{print $3}' | sed -E 's/-[^-]+-[^-]+$//' | sort -u)
         T 180 $pm -q check-update 2>/dev/null | awk 'NF==3 && $1 ~ /\./ {print $1"\t"$2}' | while IFS=$'\t' read -r na ver; do
             local n=${na%.*} s=0
             grep -qxF "$n" <<<"$sec" && s=1
@@ -222,10 +229,10 @@ check() { printf '%s\t%s\t%s\n' "$1" "$2" "$(clean "${3-}")"; }
 collect_checks() {
     echo "@checks"
     # Brannmur
-    if have ufw && T 10 ufw status 2>/dev/null | grep -q 'Status: active'; then check firewall pass "ufw is active"
+    if have ufw && out_has 'Status: active' ufw status; then check firewall pass "ufw is active"
     elif have firewall-cmd && T 10 firewall-cmd --state >/dev/null 2>&1; then check firewall pass "firewalld is active"
-    elif have nft && T 10 nft list ruleset 2>/dev/null | grep -Eq 'hook input.*policy drop|^\s+(tcp|udp|ip|ct|iif)'; then check firewall pass "nftables rules"
-    elif have iptables && T 10 iptables -S INPUT 2>/dev/null | grep -Ev '^-P INPUT ACCEPT' | grep -q .; then check firewall pass "iptables rules"
+    elif have nft && out_has 'hook input.*policy drop|^\s+(tcp|udp|ip|ct|iif)' nft list ruleset; then check firewall pass "nftables rules"
+    elif have iptables && out_has '^-[^P]|^-P INPUT (DROP|REJECT)' iptables -S INPUT; then check firewall pass "iptables rules"
     else check firewall fail "no active firewall rules found (ufw/firewalld/nftables/iptables)"; fi
 
     # SSH
@@ -246,10 +253,10 @@ collect_checks() {
 
     # Automatiske sikkerhetsoppdateringer
     if have apt-config; then
-        if [[ -e /usr/bin/unattended-upgrade ]] && T 10 apt-config dump 2>/dev/null | grep -q 'APT::Periodic::Unattended-Upgrade "1"'; then check auto_updates pass "unattended-upgrades"
+        if [[ -e /usr/bin/unattended-upgrade ]] && out_has '^APT::Periodic::Unattended-Upgrade "(1|always)";' apt-config dump; then check auto_updates pass "unattended-upgrades"
         else check auto_updates fail "unattended-upgrades is not enabled"; fi
     elif have systemctl; then
-        if T 10 systemctl is-enabled dnf-automatic.timer dnf-automatic-install.timer 2>/dev/null | grep -q enabled; then check auto_updates pass "dnf-automatic"
+        if out_has '^enabled' systemctl is-enabled dnf-automatic.timer dnf-automatic-install.timer; then check auto_updates pass "dnf-automatic"
         else check auto_updates fail "dnf-automatic is not enabled"; fi
     fi
 
@@ -267,8 +274,21 @@ collect_checks() {
     fi
 
     # Diskkryptering (bare til info)
-    if have lsblk && T 10 lsblk -rno TYPE 2>/dev/null | grep -qx crypt; then check disk_encryption pass "LUKS"
+    if have lsblk && out_has '^crypt$' lsblk -rno TYPE; then check disk_encryption pass "LUKS"
     else check disk_encryption info "no encrypted disks"; fi
+}
+
+# Agentens egen logg (journalen til tjenesten, siste 80 linjer), så den kan leses i Security → Agents.
+# Bare agentens egne meldinger og systemd-linjer for tjenesten; ingen filinnhold. Ser noe ut som en hemmelighet, skjules det.
+collect_log() {
+    echo "@log"
+    have journalctl || return 0
+    # Tjenesten startes hvert minutt; systemds start/stopp-linjer for vellykkede kjøringer tas bort, ellers fyller de alt
+    T 15 journalctl -u linkportal-agent.service -n 2000 -o short-iso --no-pager -q 2>/dev/null \
+      | grep -Ev 'systemd\[[0-9]+\]: (Start(ing|ed) |Finished |linkportal-agent\.service: (Deactivated successfully|Consumed ))' \
+      | tail -n 80 | tr -d '\r' | tr '\t' ' ' \
+      | sed -E 's/((token|key|secret|pass(word)?)[=:] ?|bearer )[^ &"]+/\1***/Ig' \
+      | awk '{ ts = $1; $1 = ""; $2 = ""; sub(/^ +/, ""); print ts "\t" substr($0, 1, 300) }' || true
 }
 
 build_report() {
@@ -279,6 +299,7 @@ build_report() {
     step "ports";        collect_ports
     step "users";        collect_users
     step "hardening";    collect_checks
+    collect_log
 }
 
 # ---------------------------------------------------------------------------
@@ -305,7 +326,9 @@ do_run() {
         info "stop it with: sudo systemctl kill --signal=KILL linkportal-agent.service; sudo pkill -9 -f linkportal-agent"
         return 0
     fi
-    local f; f=$(mktemp); trap 'rm -f "$f"' RETURN
+    # RETURN-trapen fjerner seg selv: ellers blir den stående etter do_run og slår til når do_poll returnerer,
+    # der $f ikke finnes – «f: unbound variable» med set -u, og hver timeskjøring endte med status 1
+    local f; f=$(mktemp); trap 'rm -f "${f-}"; trap - RETURN' RETURN
     build_report > "$f"
     step "sending report to $URL"
     http_post "$URL/agent.php?a=report" "$f" "Authorization: Bearer $TOKEN"
@@ -347,7 +370,7 @@ do_poll() {
         printf '%s %s\n' "$(date +%s)" "contact with the portal failed (HTTP $HTTP_CODE)${HTTP_BODY:+: ${HTTP_BODY:0:200}}" > "$STATE/last-error"
         return 0
     fi
-    if grep -qx 'run=1' <<<"$HTTP_BODY"; then info "the portal asked for a new check"; do_run; return; fi
+    if grep -qx 'run=1' <<<"$HTTP_BODY"; then info "the portal asked for a new check"; FRESH=1 do_run; return; fi
     self_update "$HTTP_BODY"
 }
 
@@ -361,7 +384,8 @@ sign_fp() { have openssl || return 1; printf '%s' "$(openssl rsa -pubin -in "$1"
 pin_sign_key() { # $1 = forventet fingeravtrykk (tomt = første bruk)
     have openssl || { [[ -z $1 ]] && return 0; die "--sign-fp needs openssl"; }
     local tmp; tmp=$(mktemp)
-    if ! http_get "$URL/agent/signing-pub.pem" "$tmp" || ! grep -q 'BEGIN PUBLIC KEY' "$tmp"; then
+    # 404 er normalt når portalen ikke signerer – ikke skriv curl-feilen til loggen da
+    if ! http_get "$URL/agent/signing-pub.pem" "$tmp" 2>/dev/null || ! grep -q 'BEGIN PUBLIC KEY' "$tmp"; then
         rm -f "$tmp"; [[ -z $1 ]] && return 0; die "the portal has no signing key (agent/signing-pub.pem)"
     fi
     local fp; fp=$(sign_fp "$tmp")
@@ -393,6 +417,7 @@ self_update() {
         install -m 0750 -o root -g root "$tmp" "$BIN"
         rm -f "$tmp"
         info "updated from v$AGENT_VERSION to v$latest"
+        rm -f "$STATE/last-run"   # neste kjøring (om et minutt, med ny versjon) sender full rapport, så det nye vises med en gang
         # Ikke kjør systemctl synkront herfra: vi kjører selv inne i linkportal-agent.service, og
         # «systemctl enable --now» på timeren kan da vente på oss selv (henger til noen dreper den).
         if have systemd-run && [[ -d /run/systemd/system ]]; then
@@ -529,7 +554,7 @@ case $MODE in
     install)   do_install ;;
     uninstall) do_uninstall ;;
     print)     build_report ;;
-    run)       do_run ;;
+    run)       FRESH=1 do_run ;;
     poll)      do_poll ;;
     setup)     load_conf; setup_units >/dev/null ;;
 esac

@@ -34,7 +34,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = 9
+$AgentVersion = 13
 $Dir      = Join-Path $env:ProgramData 'LinkPortalAgent'
 $ConfFile = Join-Path $Dir 'agent.conf'
 $Script   = Join-Path $Dir 'linkportal-agent.ps1'
@@ -331,6 +331,22 @@ function Get-Users {
     return $lines
 }
 
+# Agentens egen logg (agent.log, siste 80 linjer), så den kan leses i Security -> Agents
+function Get-AgentLog {
+    $lines = @('@log')
+    if (Test-Path $LogFile) {
+        try {
+            foreach ($l in @(Get-Content -Path $LogFile -Tail 80 -Encoding UTF8)) {
+                if ($l -match '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (.*)$') {
+                    $msg = $Matches[2] -replace '(?i)((token|key|secret|pass(word)?)[=:] ?|bearer )[^ &"]+', '$1***'
+                    $lines += Row $Matches[1] $msg
+                }
+            }
+        } catch { }
+    }
+    return $lines
+}
+
 function Get-Checks {
     $lines = @('@checks')
     $chk = { param($id, $st, $detail) $script:checkLines += Row $id $st $detail }
@@ -400,7 +416,7 @@ function Get-Checks {
 function Build-Report {
     $out = New-Object Collections.Generic.List[string]
     $out.Add("LPAGENT $AgentVersion")
-    foreach ($part in @((Get-Meta), (Get-Packages), (Get-Updates), (Get-Ports), (Get-Users), (Get-Checks))) {
+    foreach ($part in @((Get-Meta), (Get-Packages), (Get-Updates), (Get-Ports), (Get-Users), (Get-Checks), (Get-AgentLog))) {
         foreach ($l in $part) { $out.Add([string]$l) }
     }
     return ($out -join "`n") + "`n"
@@ -470,6 +486,7 @@ function Update-Self($c, [string]$body) {
         }
         Move-Item -Path $tmp -Destination $Script -Force
         Write-Log "updated from v$AgentVersion to v$latest"
+        Remove-Item -Path $LastRun -Force -ErrorAction SilentlyContinue   # neste kjøring sender full rapport med ny versjon
         & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Script -Setup | Out-Null
     } catch {
         Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
