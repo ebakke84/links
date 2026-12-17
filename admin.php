@@ -7,6 +7,7 @@ require_once __DIR__ . '/scanner.php';
 require_once __DIR__ . '/vuln.php';
 require_once __DIR__ . '/monitor.php';
 require_once __DIR__ . '/unifi.php';
+require_once __DIR__ . '/status.php';
 admin_session_start();
 $GLOBALS['LP_LANG'] = 'en';   // admin er kun på engelsk
 
@@ -368,6 +369,7 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     <a href="?p=fgt" class="<?= $p === 'fgt' ? 'on' : '' ?>">FortiGate</a>
     <a href="?p=unifi" class="<?= $p === 'unifi' ? 'on' : '' ?>">UniFi</a>
     <a href="?p=mon" class="<?= $p === 'mon' ? 'on' : '' ?>">Monitoring</a>
+    <?php $stb = status_badge(); ?><a href="?p=status" class="<?= $p === 'status' ? 'on' : '' ?>">Status<?= $stb ? ' <span class="nb-dot ' . ($stb === 'fail' ? 'dn' : 'wn') . '" title="' . ($stb === 'fail' ? 'A job or service has failed' : 'Something needs a look') . '"></span>' : '' ?></a>
     <a href="?p=log" class="<?= $p === 'log' ? 'on' : '' ?>">System log</a>
     <a href="?p=news" class="<?= $p === 'news' ? 'on' : '' ?>">What's new<?= news_unseen() ? ' <span class="nb-dot" title="New since last visit"></span>' : '' ?></a>
   </nav>
@@ -748,6 +750,9 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
   </table>
   <?php endif; ?>
 </div>
+
+<?php elseif ($p === 'status'):
+    require __DIR__ . '/views/adm-status.php'; ?>
 
 <?php elseif ($p === 'log'):
     $lf = log_filter_from($_GET);

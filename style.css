@@ -1368,3 +1368,45 @@ svg.trend path[class^="tr-"] { fill:none; stroke-width:1.6; stroke-linejoin:roun
 .agent-logbox td { padding:3px 10px; vertical-align:top; white-space:pre-wrap; word-break:break-word; border-bottom:1px solid color-mix(in srgb, var(--line) 50%, transparent); }
 .agent-logbox td.lg-ts { white-space:nowrap; width:1%; }
 .agent-logbox tr.bad td:last-child { color:var(--dn); }
+/* Admin → Status */
+.st-title { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; flex-wrap:wrap; }
+.st-title h2 { margin:0 0 2px; }
+.st-tiles { display:grid; grid-template-columns:repeat(4, minmax(92px, 1fr)); gap:8px; }
+.st-tile { display:flex; flex-direction:column; padding:10px 14px; border-radius:12px; border:1px solid var(--line); background:var(--hov); }
+.st-tile b { font-size:22px; font-weight:700; line-height:1.1; font-variant-numeric:tabular-nums; }
+.st-tile span { font-size:11.5px; color:var(--mut); }
+.st-tile.dn { background:color-mix(in srgb, var(--dn) 12%, transparent); border-color:color-mix(in srgb, var(--dn) 35%, transparent); } .st-tile.dn b { color:var(--dn); }
+.st-tile.wn { background:color-mix(in srgb, var(--wn) 12%, transparent); border-color:color-mix(in srgb, var(--wn) 35%, transparent); } .st-tile.wn b { color:var(--wn); }
+.st-tile.run { background:color-mix(in srgb, var(--cyan) 10%, transparent); border-color:color-mix(in srgb, var(--cyan) 30%, transparent); } .st-tile.run b { color:var(--cyan); }
+.st-tile.ok b { color:var(--up); }
+.st-tile.zero b { color:var(--mut); }
+.st-head .flash { margin:12px 0 0; }
+.st-tbl td { vertical-align:top; padding-top:10px; padding-bottom:10px; }
+.st-name { display:flex; align-items:center; gap:8px; }
+.st-name .dot { flex:none; }
+.st-tbl td code { font-size:11px; }
+.dot.idle { background:var(--mut); opacity:.6; }
+.dot.run { background:var(--cyan); color:var(--cyan); box-shadow:0 0 8px -1px currentColor; }
+.st-stat { min-width:220px; }
+.st-pill { display:inline-block; padding:2px 9px; border-radius:999px; font-size:11.5px; font-weight:650; border:1px solid transparent; }
+.st-pill.ok { color:var(--up); background:color-mix(in srgb, var(--up) 12%, transparent); border-color:color-mix(in srgb, var(--up) 28%, transparent); }
+.st-pill.idle { color:var(--mut); background:var(--hov); border-color:var(--line); }
+.st-pill.run { color:var(--cyan); background:color-mix(in srgb, var(--cyan) 12%, transparent); border-color:color-mix(in srgb, var(--cyan) 30%, transparent); }
+.st-pill.wn { color:var(--wn); background:color-mix(in srgb, var(--wn) 12%, transparent); border-color:color-mix(in srgb, var(--wn) 32%, transparent); }
+.st-pill.dn { color:var(--dn); background:color-mix(in srgb, var(--dn) 12%, transparent); border-color:color-mix(in srgb, var(--dn) 35%, transparent); }
+.st-issue { margin-top:4px; }
+.st-issue.dn { color:var(--dn); } .st-issue.wn { color:var(--wn); }
+.st-log { display:block; margin-top:5px; color:var(--mut); text-decoration:none; }
+.st-log:hover { color:var(--fg); }
+.st-log .lvl { font-size:10px; padding:0 5px; }
+.st-tbl tr.st-dn td:first-child { box-shadow:inset 3px 0 0 var(--dn); }
+.st-tbl tr.st-wn td:first-child { box-shadow:inset 3px 0 0 var(--wn); }
+.st-tbl td.wn { color:var(--wn); }
+.st-facts { margin:0; display:grid; grid-template-columns:repeat(auto-fill, minmax(210px, 1fr)); gap:14px 20px; }
+.st-facts div { display:flex; flex-direction:column; min-width:0; }
+.st-facts dt { font-size:11px; color:var(--mut); }
+.st-facts dd { margin:2px 0 0; font-weight:600; overflow-wrap:anywhere; }
+.st-facts dd small { font-weight:450; color:var(--mut); }
+.st-facts dd.wn { color:var(--wn); }
+.nb-dot.wn { background:var(--wn); box-shadow:0 0 0 2px var(--wnb); }
+@media (max-width: 760px) { .st-tiles { grid-template-columns:repeat(2, 1fr); width:100%; } .st-jobs th:nth-child(2), .st-jobs td:nth-child(2), .st-jobs th:nth-child(4), .st-jobs td:nth-child(4), .st-svcs th:nth-child(4), .st-svcs td:nth-child(4), .st-svcs th:nth-child(5), .st-svcs td:nth-child(5) { display:none; } .st-tbl .st-what { display:none; } .st-stat { min-width:0; } }

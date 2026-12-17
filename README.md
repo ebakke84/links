@@ -22,7 +22,8 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `CHANGELOG.md` | Hva er nytt – oppdateres for hver versjon og vises i Admin → What's new (på engelsk) |
 | `index.php` | Forsiden: Links, Monitor og Tools |
 | `api.php` | JSON-API for lenker, statussjekk og nettverksverktøy |
-| `admin.php` | Admin-panel: tekster, innstillinger, data, DNS, FortiGate, UniFi, overvåking, systemlogg og Hva er nytt |
+| `admin.php` | Admin-panel: tekster, innstillinger, data, DNS, FortiGate, UniFi, overvåking, status, systemlogg og Hva er nytt |
+| `status.php`, `bin/status-collect.php`, `views/adm-status.php` | Admin → Status: jobber og tjenester under panseret (systemd: `linkportal-status.timer`, hvert minutt) |
 | `security.php` | Sikkerhet: samlet sårbarhetsoversikt – funn, enheter, nettverksskann, agenter, rapport og innstillinger |
 | `sec_core.php`, `sources/` | Rammeverket bak Sikkerhet (funndatabase, enheter, frister, KEV/EPSS, varsler) og kildene som fyller det – se `sources/README.md` |
 | `views/` | Fanene Network scan (`sec-net.php`) og Agents (`sec-agents.php`) i Security |
@@ -92,6 +93,7 @@ Hengelåsen øverst bestemmer om lenkene kan endres. Er den låst, vises verken 
 - **FortiGate:** legg til brannmurer med SNMPv3-bruker (authPriv: SHA256/SHA512 + AES), test tilkoblingen og velg hvilke grensesnitt som vises. Siden viser også FortiOS-kommandoene som trengs. Passordene lagres bare på serveren (`fortigate.json`, 600) og sendes aldri til nettleseren.
 - **Overvåking:** hva som overvåkes i Monitor-fanen – alle lenker (kan slås av), tjenester fra nettverksskannet og egne sjekker – og når noe regnes som nede og skal varsles. Se [Overvåking](#overvåking-monitor).
 - **Systemlogg:** endringer gjort i admin og Sikkerhet (med IP, og brukernavnet når nginx basic auth brukes – «by erik (10.0.0.5)»), innlogginger og feilede forsøk, og meldinger fra jobbene: nettverksskann, agentrapporter og avviste agenter, FortiGate-hendelser (SD-WAN, VPN, HA, Starlink, svarer ikke), synk/KEV/EPSS/varsler fra Sikkerhet, overvåking (nede/oppe) og installasjoner. Filtrer på kilde, nivå, periode og tekst; nye linjer dukker opp av seg selv. Lagres som én JSON-linje per hendelse i `/var/lib/linkportal/log/` (skanneren i `/var/lib/linkportal-scan/log/`) og ryddes etter 30 dager. Passord, nøkler og notater skrives aldri til loggen.
+- **Status:** alt som går av seg selv under panseret, på én side. **Scheduled jobs** viser hver jobb (overvåking, FortiGate, UniFi, Sikkerhet, skann, backup, DNS-synk, sertifikat) med tidsplan, siste kjøring og hvor lang tid den tok, neste kjøring, resultatet, og den nyeste advarselen fra systemloggen det siste døgnet. **Services** viser det som kjører hele tiden (nginx, PHP-FPM, PowerDNS) med tilstand, oppetid, minne og omstarter. **Under the hood** viser versjon, PHP, ledig disk, databasestørrelse, siste backup, når sertifikatet går ut og hvor mange agenter som er på nett. En rød prikk på **Status** i menyen betyr at noe har feilet, gul at noe bør sjekkes (f.eks. en timer som ikke er slått på og stopper ved omstart). Siden oppdaterer seg hvert minutt. Dataene samles av `linkportal-status.timer`, som kjører `systemctl show` som portalbrukeren hvert minutt (bare lesing) – webserveren får ikke kjøre kommandoer selv.
 - **What's new (Hva er nytt):** endringene i grove trekk, fra `CHANGELOG.md`. En rød prikk på Admin-knappen og i menyen viser at det har kommet en ny versjon siden du så sist.
 - **Hjelp:** små **?**-knapper ved valg og knapper som ikke sier seg selv – klikk for forklaring.
 - **Sårbarheter** har flyttet til egen side: **Sikkerhet** i toppmenyen. Se [Sikkerhet-siden](#sikkerhet-siden).
@@ -246,7 +248,7 @@ Skriptet har de samme kontrollene som UniFi Spec og stopper med en forklaring **
 | nginx | Egen fil `sites-available/linkportal`. **Bare** `index.php`, `api.php`, `admin.php`, `security.php`, `agent.php` (og agentskriptene og CA-en ved selvsignert), `style.css`, `app.js`, `theme.js` og `vendor/diff.min.js` kan nås, og alt annet gir 404. Sikkerhetsheadere og HSTS (ved SSL), rate limiting på API og admin, og access-logg uten query-string. |
 | Basic auth | `/etc/nginx/linkportal.htpasswd` (SHA-512, root:www-data 640) |
 | Logrotate | `/etc/logrotate.d/linkportal` for PHP-feilloggen |
-| systemd-timere | `linkportal-mon.timer` (overvåking, hvert minutt), `linkportal-fgt.timer` (FortiGate, hvert minutt), `linkportal-unifi.timer` (UniFi, hvert minutt – henter etter intervallet i Admin → UniFi), `linkportal-backup.timer` (full backup, hver natt), `linkportal-sec.timer` (Sikkerhet, hver time), `linkportal-tls-renew.timer` (bare med `--tls selfsigned`, hver uke) og skannerens timere (bare med `--scanner`). Se alle med `systemctl list-timers 'linkportal-*'`. |
+| systemd-timere | `linkportal-mon.timer` (overvåking, hvert minutt), `linkportal-status.timer` (status til Admin → Status, hvert minutt), `linkportal-fgt.timer` (FortiGate, hvert minutt), `linkportal-unifi.timer` (UniFi, hvert minutt – henter etter intervallet i Admin → UniFi), `linkportal-backup.timer` (full backup, hver natt), `linkportal-sec.timer` (Sikkerhet, hver time), `linkportal-tls-renew.timer` (bare med `--tls selfsigned`, hver uke) og skannerens timere (bare med `--scanner`). Se alle med `systemctl list-timers 'linkportal-*'`. |
 | Kontroll | Til slutt sjekker skriptet at interne filer og datafiler **ikke** kan nås, og at siden krever innlogging. |
 
 ---
@@ -806,10 +808,10 @@ sudo ./install.sh
 
 Data i `/var/lib/linkportal` (lenker, innstillinger, oppsett, historikk) røres ikke av `git checkout` eller `install.sh`. Det er bare koden i `/var/www/linkportal` som byttes ut. Ny data som en nyere versjon har laget (f.eks. `agents.json` eller `fgt-hist/`), blir bare liggende ubrukt i en eldre versjon.
 
-### Oppgradere til 1.20.1 (agent v13)
+### Oppgradere til 1.21 (agent v13, Admin → Status)
 
 1. Har du slått på signering: kjør `./bin/sign-agent.sh` på Mac-en, og commit og push `agent/*.sig`. Inntil da tilbyr portalen ingen oppdatering, så agentene blir stående på v9.
-2. `git pull && sudo ./install.sh` på portalen. Agentene oppdaterer seg selv til v13 ved neste kontakt, og herdingsfunn som har blitt løst og gjenåpnet om og om igjen, løses ved neste rapport.
+2. `git pull && sudo ./install.sh` på portalen. Skriptet setter også opp `linkportal-status.timer` for Admin → Status. Agentene oppdaterer seg selv til v13 ved neste kontakt, og herdingsfunn som har blitt løst og gjenåpnet om og om igjen, løses ved neste rapport.
 
 ### Oppgradere til 1.17 (backup, SQLite, FortiOS, UniFi, avhengigheter, vedlikehold, e-post)
 
@@ -874,6 +876,7 @@ Testdata uten utstyr (miljøvariabler, kan ikke slås på fra nett):
 | `LINKPORTAL_UNIFI_MOCK=mappe` | UniFi-svar fra JSON-filer, én per API-sti |
 | `LINKPORTAL_NVD_MOCK=fil.json` | FortiOS-CVE-er fra en lagret NVD-respons |
 | `LINKPORTAL_EOL_MOCK=mappe` | endoflife.date-svar fra `<produkt>.json` |
+| `LINKPORTAL_STATUS_MOCK=mappe` | Admin → Status uten systemd: `list.txt` (list-unit-files) og `show.txt` (systemctl show) – kjør `php bin/status-collect.php` |
 
 `PHP_CLI_SERVER_WORKERS=6` gjør at forsiden ikke venter på de parallelle kallene.
 

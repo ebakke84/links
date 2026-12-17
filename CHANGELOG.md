@@ -2,8 +2,9 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
-## 1.20.1 – 2026-12-17
+## 1.21.0 – 2026-12-17
 
+- **Admin → Status:** one page for everything that runs by itself. Scheduled jobs (monitoring, FortiGate, UniFi, Security, scan, backup, DNS sync, certificate) with schedule, last run and how long it took, next run, the result, and the newest warning from the System log. Services that run all the time (nginx, PHP-FPM, PowerDNS) with state, uptime, memory and restarts. Plus version, free disk, database size, last backup, certificate expiry and agents online. A red or yellow dot on Status in the menu shows that something has failed or needs a look. The data is collected every minute by a new `linkportal-status.timer` (read-only, as the portal user).
 - **Agent log in the portal:** from agent v11, each report includes the last 80 lines of the agent's own log (journalctl on Linux, agent.log on Windows). See it under Security → Agents → the machine → Agent log. It opens by itself when the latest lines contain an error. Anything that looks like a token or password is hidden.
 - **Report right after an update:** from v11, an agent that has updated itself sends a full report at its next run (within a couple of minutes), not up to an hour later.
 - **Check now refreshes the package lists (agent v13):** on Linux, Check now and `--run` first run `apt-get update` (or `dnf --refresh`) unless that was done in the last 10 minutes, so newly released updates show up at once. The hourly report still only refreshes lists that are over a day old.

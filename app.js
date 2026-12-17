@@ -69,6 +69,13 @@ function toast(msg, type = 'ok', ms = 2600) {
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
   window.addEventListener('scroll', close, { passive: true });
 
+  // Admin → Status: last inn på nytt hvert minutt (ikke mens en hjelpeboks er åpen, eller fanen er skjult)
+  const ar = document.querySelector('[data-autoreload]');
+  if (ar) {
+    const sec = Math.max(30, +ar.dataset.autoreload || 60);
+    setInterval(() => { if (!document.hidden && !document.querySelector('.help-pop:not([hidden])')) location.reload(); }, sec * 1000);
+  }
+
   const tbl = document.querySelector('[data-live-log]');
   if (!tbl) return;
   const live = document.getElementById('log-live');
