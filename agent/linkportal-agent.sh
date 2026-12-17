@@ -410,6 +410,7 @@ self_update() {
         install -m 0750 -o root -g root "$tmp" "$BIN"
         rm -f "$tmp"
         info "updated from v$AGENT_VERSION to v$latest"
+        rm -f "$STATE/last-run"   # neste kjøring (om et minutt, med ny versjon) sender full rapport, så det nye vises med en gang
         # Ikke kjør systemctl synkront herfra: vi kjører selv inne i linkportal-agent.service, og
         # «systemctl enable --now» på timeren kan da vente på oss selv (henger til noen dreper den).
         if have systemd-run && [[ -d /run/systemd/system ]]; then

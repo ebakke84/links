@@ -486,6 +486,7 @@ function Update-Self($c, [string]$body) {
         }
         Move-Item -Path $tmp -Destination $Script -Force
         Write-Log "updated from v$AgentVersion to v$latest"
+        Remove-Item -Path $LastRun -Force -ErrorAction SilentlyContinue   # neste kjøring sender full rapport med ny versjon
         & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Script -Setup | Out-Null
     } catch {
         Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
