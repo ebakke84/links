@@ -201,7 +201,7 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
 <details class="card agent-log"<?= $lg && preg_match('/\b(fail|error|invalid|denied|refused|timed out|hung|already running)\b/i', implode("\n", array_column(array_slice($lg, -15), 'msg'))) ? ' open' : '' ?>>
   <summary><h2>Agent log <span class="muted">– <?= $lg ? count($lg) . ' lines, as of the last report ' . h($ago($ag['last_seen'] ?? 0)) : 'none yet' ?></span></h2></summary>
   <?php if (!$lg): ?>
-  <p class="muted small">The agent sends its own log with each report from v10<?= ($ag['os_family'] ?? '') === 'windows' ? ' (agent.log)' : ' (journalctl -u linkportal-agent)' ?>. Press <b>Check now</b> to get a fresh report.</p>
+  <p class="muted small">The agent sends its own log with each report from v11<?= ($ag['os_family'] ?? '') === 'windows' ? ' (agent.log)' : ' (journalctl -u linkportal-agent)' ?>. Press <b>Check now</b> to get a fresh report.</p>
   <?php else: ?>
   <p class="muted small">The last <?= count($lg) ?> lines from <?= ($ag['os_family'] ?? '') === 'windows' ? '<code>agent.log</code>' : '<code>journalctl -u linkportal-agent</code>' ?> on the machine, newest at the bottom. Press <b>Check now</b> for a fresh copy. Anything that looks like a token or password is hidden.</p>
   <div class="agent-logbox" tabindex="0"><table class="mono small"><tbody>

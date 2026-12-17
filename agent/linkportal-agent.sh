@@ -20,7 +20,7 @@
 set -uo pipefail
 umask 077
 
-readonly AGENT_VERSION=10
+readonly AGENT_VERSION=11
 readonly CONF=/etc/linkportal-agent.conf
 readonly CAFILE=/etc/linkportal-agent-ca.crt   # portalens egen CA (--tls selfsigned) – brukes bare av agenten
 readonly SIGNPEM=/etc/linkportal-agent-sign.pem # offentlig nøkkel som oppdateringer må være signert med (festet)

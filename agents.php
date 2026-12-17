@@ -8,7 +8,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/vuln.php';
 
 const AGENT_VERSION_MIN   = 1;
-const AGENT_LATEST        = 10;                // agentene oppdaterer seg selv når portalen har en nyere versjon
+const AGENT_LATEST        = 11;                // agentene oppdaterer seg selv når portalen har en nyere versjon
 const AGENT_ONLINE_SEC    = 3 * 3600;          // rapporterer hver time – borte etter 3 t uten rapport (agenter før v2)
 const AGENT_CONTACT_SEC   = 10 * 60;           // spør hvert minutt – borte etter 10 min uten kontakt
 const AGENT_MAX_REPORT    = 8 * 1024 * 1024;
@@ -218,7 +218,7 @@ function agent_display(array $a): string { return ($a['name'] ?? '') !== '' ? $a
 //    @ports       proto \t adresse \t port \t prosess
 //    @users       navn \t admin(0/1) \t aktiv(0/1) \t detaljer
 //    @checks      id \t pass|fail|info|na \t detaljer
-//    @log         tidspunkt \t melding   (agentens egen logg, siste linjer – fra v10)
+//    @log         tidspunkt \t melding   (agentens egen logg, siste linjer – fra v11)
 // =====================================================================
 function agent_parse_report(string $raw): array {
     $raw = str_replace("\r", '', $raw);
