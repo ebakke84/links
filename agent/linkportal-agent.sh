@@ -20,7 +20,7 @@
 set -uo pipefail
 umask 077
 
-readonly AGENT_VERSION=9
+readonly AGENT_VERSION=10
 readonly CONF=/etc/linkportal-agent.conf
 readonly CAFILE=/etc/linkportal-agent-ca.crt   # portalens egen CA (--tls selfsigned) – brukes bare av agenten
 readonly SIGNPEM=/etc/linkportal-agent-sign.pem # offentlig nøkkel som oppdateringer må være signert med (festet)
@@ -38,6 +38,9 @@ die()  { echo "linkportal-agent: $*" >&2; [[ -d ${STATE:-/nonexistent} ]] && pri
 info() { echo "linkportal-agent: $*"; }
 # Alle kommandoer som kan henge (DNS, apt-lås, nettverksdisker, LDAP …) kjøres med tidsavbrudd
 T() { local s=$1; shift; timeout -k 5 "$s" "$@" 9>&-; }   # 9>&-: barn arver ikke låsen
+# Leser hele utdataen før den søker. «kommando | grep -q» virker ikke med pipefail: grep avslutter ved første treff,
+# kommandoen får SIGPIPE, og røret feiler tilfeldig selv om linjen fantes (gav funn som ble løst og gjenåpnet om og om igjen).
+out_has() { local pat=$1 o; shift; o=$(T 10 "$@" 2>/dev/null) || true; grep -Eq -- "$pat" <<<"$o"; }
 # Fremdrift: vises når --run kjøres i en terminal, og lagres så --status kan si hvor den sist var
 step() {
     [[ -t 2 ]] && echo "linkportal-agent: … $1" >&2
@@ -222,10 +225,10 @@ check() { printf '%s\t%s\t%s\n' "$1" "$2" "$(clean "${3-}")"; }
 collect_checks() {
     echo "@checks"
     # Brannmur
-    if have ufw && T 10 ufw status 2>/dev/null | grep -q 'Status: active'; then check firewall pass "ufw is active"
+    if have ufw && out_has 'Status: active' ufw status; then check firewall pass "ufw is active"
     elif have firewall-cmd && T 10 firewall-cmd --state >/dev/null 2>&1; then check firewall pass "firewalld is active"
-    elif have nft && T 10 nft list ruleset 2>/dev/null | grep -Eq 'hook input.*policy drop|^\s+(tcp|udp|ip|ct|iif)'; then check firewall pass "nftables rules"
-    elif have iptables && T 10 iptables -S INPUT 2>/dev/null | grep -Ev '^-P INPUT ACCEPT' | grep -q .; then check firewall pass "iptables rules"
+    elif have nft && out_has 'hook input.*policy drop|^\s+(tcp|udp|ip|ct|iif)' nft list ruleset; then check firewall pass "nftables rules"
+    elif have iptables && out_has '^-[^P]|^-P INPUT (DROP|REJECT)' iptables -S INPUT; then check firewall pass "iptables rules"
     else check firewall fail "no active firewall rules found (ufw/firewalld/nftables/iptables)"; fi
 
     # SSH
@@ -246,10 +249,10 @@ collect_checks() {
 
     # Automatiske sikkerhetsoppdateringer
     if have apt-config; then
-        if [[ -e /usr/bin/unattended-upgrade ]] && T 10 apt-config dump 2>/dev/null | grep -q 'APT::Periodic::Unattended-Upgrade "1"'; then check auto_updates pass "unattended-upgrades"
+        if [[ -e /usr/bin/unattended-upgrade ]] && out_has '^APT::Periodic::Unattended-Upgrade "(1|always)";' apt-config dump; then check auto_updates pass "unattended-upgrades"
         else check auto_updates fail "unattended-upgrades is not enabled"; fi
     elif have systemctl; then
-        if T 10 systemctl is-enabled dnf-automatic.timer dnf-automatic-install.timer 2>/dev/null | grep -q enabled; then check auto_updates pass "dnf-automatic"
+        if out_has '^enabled' systemctl is-enabled dnf-automatic.timer dnf-automatic-install.timer; then check auto_updates pass "dnf-automatic"
         else check auto_updates fail "dnf-automatic is not enabled"; fi
     fi
 
@@ -267,7 +270,7 @@ collect_checks() {
     fi
 
     # Diskkryptering (bare til info)
-    if have lsblk && T 10 lsblk -rno TYPE 2>/dev/null | grep -qx crypt; then check disk_encryption pass "LUKS"
+    if have lsblk && out_has '^crypt$' lsblk -rno TYPE; then check disk_encryption pass "LUKS"
     else check disk_encryption info "no encrypted disks"; fi
 }
 

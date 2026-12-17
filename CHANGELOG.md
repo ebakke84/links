@@ -4,6 +4,7 @@ Changes in broad strokes, newest first. Updated for every version.
 
 ## 1.20.1 – 2026-12-17
 
+- **Agent v10 (Linux):** the hardening checks for automatic security updates, firewall and disk encryption could fail at random even when the setting was on, so findings like “Automatic security updates are off” were resolved and reopened again and again. The agent now reads the whole command output before it checks it. Agents update themselves; re-sign the agents first if signing is on.
 - **Starlink panel:** the text in the panel on the FortiGate card is no longer green when everything is OK – only the status pill is.
 - **Tidy-up:** removed code and styles left over from the old FortiGate card, Starlink panel and Security overview, and merged the 1.20 style changes into the rest of the stylesheet (about 8 % smaller, same look). The README is updated (English page names, current agent version, new files, test data, shorter upgrade notes).
 
