@@ -391,7 +391,7 @@ function portal(CFG) {
   //  Navigasjon (#visning/undervalg i adressen, så F5 beholder plassen)
   // -------------------------------------------------------------
   let view = 'links';
-  const subState = { tools: 'scan' };
+  const subState = { tools: 'scan', monitor: 'checks' };
   const CALC_SUBS = ['vlsm', 'agg', 'mask', 'mac', 'pw'];
 
   function setView(v, sub) {
@@ -415,6 +415,7 @@ function portal(CFG) {
     document.querySelectorAll(`[data-pane^="${group}-"]`).forEach((p) => { p.hidden = p.dataset.pane !== `${group}-${sub}`; });
     if (updateHash) history.replaceState(null, '', `#${group}/${sub}`);
     if (CALC_SUBS.includes(sub)) runCalc(sub);
+    if (updateHash && group === 'monitor' && view === 'monitor') renderMonitor();
     const pane = document.querySelector(`[data-pane="${group}-${sub}"]`);
     if (updateHash && pane && window.innerWidth < 900) pane.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
@@ -1101,6 +1102,9 @@ function portal(CFG) {
   //  Monitor: overvåking kjørt av serveren (bin/mon-check.php) – lenker, tjenester fra skann og egne sjekker
   // -------------------------------------------------------------
   let monData = [], monTimer = null, monFilter = 'all', monQ = '', monBusy = false;
+  const monFold = new Set();   // sammenklappede grupper (huskes i nettleseren)
+  try { (JSON.parse(localStorage.getItem('lp.monFold') || '[]') || []).forEach((k) => monFold.add(String(k))); } catch (e) { /* privat modus */ }
+  const saveFold = () => { try { localStorage.setItem('lp.monFold', JSON.stringify([...monFold])); } catch (e) { /* ignore */ } };
   const MON_NO = { up: 'UP', down: 'DOWN', warn: 'WARNING', unknown: 'PENDING', off: 'OFF', unreach: 'UNREACHABLE' };
   const MON_CLS = { up: 'up', down: 'down', warn: 'warn', unreach: 'unreach' };
   const fmtUp = (v) => (v == null ? '–' : (v >= 99.995 ? '100' : v.toFixed(v >= 99 ? 2 : 1)) + ' %');
@@ -1167,17 +1171,25 @@ function portal(CFG) {
       tb.innerHTML = `<tr><td colspan="6" class="empty">${monData.length ? 'No checks match this filter.' : esc(L('mon.empty'))}</td></tr>`;
       return;
     }
-    let html = '', grp = null;
-    rows.forEach((m) => {
-      // UniFi-enheter grupperes per site, alt annet per enhet (vert)
-      const gk = (x) => (x.src === 'unifi' ? 'unifi|' + x.group : x.group + '|' + x.host);
-      if (gk(m) !== grp) {
-        grp = gk(m);
-        const g = rows.filter((x) => gk(x) === grp);
-        const bad = g.filter((x) => x.st === 'down').length;
-        const uni = m.src === 'unifi';
-        html += `<tr class="mon-grp"><td colspan="6"><span class="dot ${bad ? 'down' : g.some((x) => x.st === 'warn') ? 'warn' : g.every((x) => x.st === 'up') ? 'up' : ''}"></span><b>${esc(m.group)}</b>${uni ? ' <span class="tag">UniFi</span>' : m.group !== m.host ? ` <span class="mono muted small">${esc(m.host)}</span>` : ''}<span class="muted small"> · ${g.length} ${uni ? 'device' : 'check'}${g.length > 1 ? 's' : ''}${bad ? ` · <span class="bad">${bad} down</span>` : ''}</span></td></tr>`;
-      }
+    // Én gruppe per lenkegruppe (UniFi: per site). Feil øverst i gruppa. Grupper kan klappes sammen (huskes);
+    // med søk eller filter vises alt.
+    const RANK = { down: 0, unreach: 1, warn: 2, unknown: 3, up: 4, off: 5 };
+    const groups = new Map();
+    rows.forEach((m) => { const k = m.src === 'unifi' ? 'unifi|' + m.group : 'g|' + m.group; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(m); });
+    const forced = !!q || monFilter !== 'all';
+    let html = '';
+    for (const [k, g] of groups) {
+      g.sort((a, b) => (RANK[a.st] ?? 3) - (RANK[b.st] ?? 3) || String(a.name).localeCompare(String(b.name)));
+      const m = g[0], uni = m.src === 'unifi', n = (st) => g.filter((x) => x.st === st).length;
+      const bad = n('down') + n('unreach'), warn = n('warn'), up = n('up'), off = g.length - bad - warn - up;
+      const shut = !forced && monFold.has(k);
+      const hosts = [...new Set(g.map((x) => x.host).filter(Boolean))];
+      html += `<tr class="mon-grp${shut ? ' shut' : ''}" data-grp="${esc(k)}" tabindex="0" aria-expanded="${shut ? 'false' : 'true'}"><td colspan="6">
+        <span class="mg-chev" aria-hidden="true"></span><span class="dot ${bad ? 'down' : warn ? 'warn' : up && !off ? 'up' : up ? 'up' : ''}"></span><b>${esc(m.group)}</b>${uni ? ' <span class="tag">UniFi</span>' : ''}
+        <span class="mg-sum small"><span class="muted">${g.length} ${uni ? 'device' : 'check'}${g.length > 1 ? 's' : ''}</span>${up ? ` · <span class="up-t">${up} up</span>` : ''}${warn ? ` · <span class="warn-t">${warn} warning</span>` : ''}${bad ? ` · <span class="bad">${bad} down</span>` : ''}${off ? ` · <span class="muted">${off} pending/off</span>` : ''}</span>
+        ${shut && !uni && hosts.length ? `<span class="mg-hosts muted small mono">${esc(hosts.slice(0, 4).join(' · '))}${hosts.length > 4 ? ' …' : ''}</span>` : ''}</td></tr>`;
+      if (shut) continue;
+      g.forEach((m) => {
       const cert = m.cert_end ? Math.floor((m.cert_end - Date.now() / 1000) / 86400) : null;
       html += `<tr class="mon-row" data-mon="${esc(m.id)}" tabindex="0">
         <td><span class="badge ${MON_CLS[m.st] || ''}" title="${esc(m.st === 'unreach' && m.parent ? 'Depends on ' + m.parent + ', which is down' : m.err || '')}">${MON_NO[m.st] || esc(m.st)}</span>${m.maint ? `<span class="tag maint" title="${esc('Maintenance window: ' + m.maint + ' – no notifications')}">MAINT</span>` : ''}</td>
@@ -1186,16 +1198,80 @@ function portal(CFG) {
         <td class="nowrap"><canvas class="spark" id="msp-${esc(m.id)}"></canvas> <span class="small muted mono">${m.type === 'unifi' ? 'controller' : m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</span></td>
         <td class="mon-up">${barsHtml(m.id)}</td>
         <td class="small muted nowrap" title="${m.since ? esc(new Date(m.since * 1000).toLocaleString('en-GB')) : ''}">${m.st === 'off' ? '' : fmtAgo(m.since)}</td></tr>`;
-    });
+      });
+    }
+    const fb = $('mon-fold');
+    if (fb) { fb.hidden = groups.size < 2 || forced; fb.textContent = [...groups.keys()].every((k) => monFold.has(k)) ? 'Expand all' : 'Collapse all'; }
     tb.innerHTML = html;
-    rows.forEach((m) => drawSpark($('msp-' + m.id), (m.hist || []).map((v) => (v == null ? 0 : v || 0.1)), MON_CLS[m.st] === 'down' ? 'down' : m.st === 'warn' ? 'warn' : 'up'));
+    rows.forEach((m) => $('msp-' + m.id) && drawSpark($('msp-' + m.id), (m.hist || []).map((v) => (v == null ? 0 : v || 0.1)), MON_CLS[m.st] === 'down' ? 'down' : m.st === 'warn' ? 'warn' : 'up'));
   }
   function renderMonitor() {
     monQueue = [];
-    loadMonitor();
     clearInterval(monTimer);
-    monTimer = setInterval(() => { if (view === 'monitor' && !document.hidden) loadMonitor(); else if (view !== 'monitor') clearInterval(monTimer); }, 20000);
+    slProbe();
+    if (subState.monitor === 'starlink') {
+      renderStarlink();
+      monTimer = setInterval(() => { if (view === 'monitor' && subState.monitor === 'starlink' && !document.hidden) renderStarlink(); else if (view !== 'monitor') clearInterval(monTimer); }, 60000);
+      return;
+    }
+    loadMonitor();
+    monTimer = setInterval(() => { if (view === 'monitor' && subState.monitor === 'checks' && !document.hidden) loadMonitor(); else if (view !== 'monitor') clearInterval(monTimer); }, 20000);
   }
+
+  // ---- Monitor → Starlink: ett fullt panel per parabol (samme som i FortiGate-detaljen) ----
+  let slDevs = null, slRange = '24h', slBusy = false;
+  const slMaps = {};   // himmelkart per enhet: { t, map } – hentes på nytt etter 10 min
+  try { const r = localStorage.getItem('lp.slRange'); if (['1h', '6h', '24h', '7d'].includes(r)) slRange = r; } catch (e) { /* ignore */ }
+  $('sl-range')?.querySelectorAll('[data-r]').forEach((x) => x.classList.toggle('on', x.dataset.r === slRange));
+  $('sl-range')?.addEventListener('click', (e) => {
+    const r = e.target.closest('[data-r]')?.dataset.r; if (!r || r === slRange) return;
+    slRange = r; try { localStorage.setItem('lp.slRange', r); } catch (err) { /* ignore */ }
+    $('sl-range').querySelectorAll('[data-r]').forEach((x) => x.classList.toggle('on', x.dataset.r === r));
+    renderStarlink();
+  });
+  // Vis Starlink-fanen bare når minst én FortiGate har Starlink
+  async function slProbe() {
+    if (slDevs !== null) return;
+    try { const d = await api({ a: 'fgt' }); slDevs = (d.devices || []).filter((x) => x && x.starlink); }
+    catch (e) { slDevs = []; }
+    const t = $('mon-tab-sl'); if (t) t.hidden = !slDevs.length;
+    if (!slDevs.length && subState.monitor === 'starlink') setSub('monitor', 'checks');
+  }
+  async function renderStarlink() {
+    if (slBusy) return;
+    slBusy = true;
+    const list = $('sl-list');
+    try {
+      if (slDevs === null) await slProbe();
+      if (!slDevs.length) { list.innerHTML = '<div class="card"><p class="muted">No FortiGate has Starlink set up. Add it under Admin → FortiGate.</p></div>'; $('sl-sum').textContent = ''; return; }
+      if (!list.children.length) list.innerHTML = slDevs.map((x) => `<div class="card sl-dev" data-sl="${esc(x.id)}"><div class="fw-skel"></div></div>`).join('');
+      const res = await Promise.all(slDevs.map(async (x) => {
+        const old = slMaps[x.id], needMap = !old || Date.now() - old.t > 600000;
+        try { const d = await api({ a: 'fgt_detail', id: x.id, range: slRange, map: needMap ? 1 : 0 }); if (d.error) throw new Error(d.error); if (needMap) slMaps[x.id] = { t: Date.now(), map: d.skymap || null }; return d; }
+        catch (e) { return { error: e.message, id: x.id, name: x.name }; }
+      }));
+      let up = 0, wn = 0, dn = 0;
+      res.forEach((d, i) => {
+        const id = slDevs[i].id, box = list.querySelector(`[data-sl="${CSS.escape(id)}"]`);
+        if (!box) return;
+        if (d.error) { box.innerHTML = errBox(`${esc(slDevs[i].name || id)}: could not fetch data – ${esc(d.error)}`); dn++; return; }
+        const v = d.dev, sl = v.starlink;
+        if (!sl) { box.innerHTML = `<p class="muted">${esc(v.name)}: no Starlink data.</p>`; return; }
+        sl.level === 'ok' ? up++ : sl.level === 'wn' ? wn++ : dn++;
+        const bw = box.clientWidth - 36, narrow = bw < 860;
+        const slw = { w: narrow ? bw - 26 : bw - 12 - Math.min(460, Math.max(360, bw * 0.38)) - 26, h: 150 };
+        const key = 'sl-' + id.replace(/[^a-z0-9]/gi, '');
+        box.innerHTML = `<div class="sl-dev-head"><span class="dot ${sl.level === 'ok' ? 'up' : sl.level === 'wn' ? 'warn' : 'down'}"></span>
+            <h2>✦ Starlink <span class="muted">· ${esc(v.name)}${sl.if ? ' · ' + esc(sl.if) : ''}</span></h2>
+            <span class="fd-pill ${sl.level === 'dn' ? 'dn' : 'ok'}">${esc(sl.ok ? sl.state : 'No contact')}</span>
+            <button type="button" class="btn small ghost sl-open" data-fw="${esc(id)}">FortiGate details</button></div>`
+          + slPanelHtml(sl, d.hist, slw, key, !!slMaps[id]?.map);
+        drawSkyFor($(key + '-sky'), $(key + '-sky-note'), slMaps[id]?.map || null, sl);
+      });
+      $('sl-sum').innerHTML = `<span class="ms-k up"><b>${up}</b> online</span>${wn ? `<span class="ms-k warn"><b>${wn}</b> with warnings</span>` : ''}${dn ? `<span class="ms-k down"><b>${dn}</b> offline</span>` : ''}<span class="ms-k muted">Updated ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</span>`;
+    } finally { slBusy = false; }
+  }
+  $('sl-list')?.addEventListener('click', (e) => { const b = e.target.closest('.sl-open'); if (b) openFw(b.dataset.fw); });
   $('mon-filter')?.addEventListener('click', (e) => {
     const b = e.target.closest('button[data-f]'); if (!b) return;
     monFilter = b.dataset.f;
@@ -1203,6 +1279,14 @@ function portal(CFG) {
     paintMonitor();
   });
   $('mon-q')?.addEventListener('input', (e) => { monQ = e.target.value.trim(); paintMonitor(); });
+  // Klapp en gruppe sammen/ut ved klikk (eller Enter/mellomrom) på overskriften
+  const toggleGrp = (tr) => { const k = tr.dataset.grp; if (monFold.has(k)) monFold.delete(k); else monFold.add(k); saveFold(); paintMonitor(); };
+  $('mon')?.addEventListener('click', (e) => { const tr = e.target.closest('tr.mon-grp'); if (tr && !e.target.closest('a')) toggleGrp(tr); });
+  $('mon')?.addEventListener('keydown', (e) => { const tr = e.target.closest?.('tr.mon-grp'); if (tr && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggleGrp(tr); } });
+  $('mon-fold')?.addEventListener('click', () => {
+    const keys = [...document.querySelectorAll('#mon tr.mon-grp')].map((t) => t.dataset.grp), all = keys.every((k) => monFold.has(k));
+    keys.forEach((k) => (all ? monFold.delete(k) : monFold.add(k))); saveFold(); paintMonitor();
+  });
   window.addEventListener('themechange', () => { if (view === 'monitor') paintMonitor(); });
 
   function render() {
@@ -1741,7 +1825,8 @@ function portal(CFG) {
   function cmdNavItems() {
     return [
       { kind: 'nav', title: L('nav.links'), sub: 'Overview of all links', group: 'View', run: () => setView('links') },
-      { kind: 'nav', title: L('nav.monitor'), sub: 'Monitoring from the server', group: 'View', run: () => setView('monitor') },
+      { kind: 'nav', title: L('nav.monitor'), sub: 'Monitoring from the server', group: 'View', run: () => setView('monitor', 'checks') },
+      { kind: 'nav', title: 'Starlink', sub: 'Dish status, sky map and alignment', group: 'View', run: () => setView('monitor', 'starlink') },
       { kind: 'nav', title: L('calc.vlsm'), sub: 'Subnets and splitting', group: L('tools.g.calc'), run: () => setView('tools', 'vlsm') },
       { kind: 'nav', title: L('calc.agg'), sub: 'IP lookup and CIDR summarisation', group: L('tools.g.calc'), run: () => setView('tools', 'agg') },
       { kind: 'nav', title: L('calc.mask'), sub: 'Mask, wildcard, Cisco ACL and FortiGate', group: L('tools.g.calc'), run: () => setView('tools', 'mask') },
@@ -1974,7 +2059,7 @@ function portal(CFG) {
           </div>
           ${(sl.alerts || []).length ? `<div class="sl-alerts">${sl.alerts.map((x) => `<span class="tag warn">${esc(x)}</span>`).join('')}</div>` : ''}
         </div>
-        ${sl.map ? `<canvas class="sl-sky" width="200" height="200" data-sky="${esc(sl.map)}" data-n="${sl.map_n || 32}" title="${esc(`Sky map – clear sky ${sl.clear != null ? sl.clear + ' %' : '?'}. Red = obstructed. Click the card for details.`)}"></canvas>` : ''}
+        ${sl.map ? `<canvas class="sl-sky" width="200" height="200" data-sky="${esc(sl.map)}" data-n="${sl.map_n || 32}" data-theta="${+sl.map_theta || 80}" data-frame="${+sl.map_frame || 0}" data-az="${sl.az ?? ''}" title="${esc(`Sky map – clear sky ${sl.clear != null ? sl.clear + ' %' : '?'}. Red = obstructed. Click the card for details.`)}"></canvas>` : ''}
       </div>`;
   }
   // ---- UniFi: ett kort per kontroller, én rad per site ----
@@ -2245,6 +2330,33 @@ function portal(CFG) {
   function chartLeave(e) { e.currentTarget.querySelectorAll('.ch-wrap').forEach(chartHide); }
   fwDlg?.addEventListener('mouseleave', chartLeave);
 
+  // Starlink-panelet: nøkkeltall, varsler, grafer til venstre og kloden med Rotation/Tilt til høyre.
+  // Brukes i FortiGate-detaljen (key 'fd') og i Monitor → Starlink (key = enhetens id). Kloden: canvas #<key>-sky.
+  function slPanelHtml(sl, h, slw, key, hasMap) {
+    const s = h.series, hs = h.starlink;
+    const slUp = hs ? (() => { const a = hs.ok.filter((o) => o != null); return a.length ? (100 * a.filter((o) => o === 1).length) / a.length : null; })() : null;
+    return `
+      ${sl.ok ? `<div class="fd-kpis fd-kpis-sl">
+        <div class="${sl.level}"><span>Availability</span><b class="${sl.level === 'ok' ? '' : sl.level}">${slUp != null ? fmtPct(slUp, slUp >= 99.95 ? 0 : 2) : esc(sl.state)}</b><small>${esc(sl.state)} · up ${fmtUptime(sl.uptime)}</small>${hs ? kpiSpark(hs.ok, 'c-up') : ''}</div>
+        <div><span>Starlink ping</span><b>${sl.lat != null ? Math.round(sl.lat) + ' ms' : '–'}</b><small>loss ${fmtPct(sl.drop != null ? sl.drop * 100 : null, 2)}</small>${hs ? kpiSpark(hs.lat, 'c-in') : ''}</div>
+        <div><span>Obstructed</span><b class="${(sl.obs ?? 0) > 0.01 ? 'wn' : ''}">${fmtPct(sl.obs != null ? sl.obs * 100 : null, 2)}</b><small>${sl.cob ? 'right now' : sl.obs_int ? 'about every ' + Math.round(sl.obs_int / 60) + ' min' : 'of the sky'}</small>${hs ? kpiSpark(hs.obs, 'c-wn') : ''}</div>
+        <div><span>Down / up</span><b>${fmtBps(sl.down)}</b><small>up ${fmtBps(sl.up)}</small>${hs ? kpiSpark(hs.down, 'c-in') : ''}</div>
+        <div><span>GPS status</span><b class="${sl.gps_ok === false ? 'wn' : ''}">${sl.gps_ok === false ? 'Invalid' : 'Valid'}</b><small>${sl.gps_sats ?? '–'} satellites</small></div>
+        <div><span>Dish</span><b class="sm mono">${esc((sl.sw || '–').split('.').slice(0, 3).join('.'))}</b><small>${esc(sl.hw || '')}${sl.eth ? ' · ' + sl.eth + ' Mbit/s ethernet' : ''}</small></div>
+      </div>
+      ${sl.alerts?.length || sl.outage ? `<div class="fd-alerts">${sl.outage ? `<span class="tag gone">Out: ${esc(sl.outage.cause)}${sl.outage.dur ? ' · ' + Math.round(sl.outage.dur) + ' s' : ''}</span>` : ''}${(sl.alerts || []).map((a) => `<span class="tag warn">${esc(a)}</span>`).join('')}</div>` : ''}
+      ` : `<p class="fd-note small bad">Cannot reach the dish: ${esc(sl.error || '')}</p>`}
+      <div class="fd-slgrid">
+        <div class="fd-slcharts">
+          ${hs ? lineChart('WAN & Starlink traffic', s.t, [{ name: 'Down', cls: 'c-in', v: hs.down }, { name: 'Up', cls: 'c-out', v: hs.up }], 'bps', { area: true, ok: hs.ok, ...slw }) : '<p class="muted small">No Starlink history in this period yet.</p>'}
+          ${hs ? lineChart('Starlink ping (ms)', s.t, [{ name: 'Ping', cls: 'c-in', v: hs.lat }], 'ms', { area: true, ok: hs.ok, ...slw }) : ''}
+          ${hs ? lineChart('Packet loss & obstruction (%)', s.t, [{ name: 'Loss', cls: 'c-out', v: hs.drop }, { name: 'Obstructed', cls: 'c-mem', v: hs.obs }], 'pct', { ok: hs.ok, ...slw }) : ''}
+        </div>
+        <div class="chart sky"><div class="ch-head"><b>Starlink sky map</b><span class="ch-legend"><span class="ch-k c-in">clear</span><span class="ch-k c-dn">obstructed</span><span class="ch-k c-up">dish</span></span></div>
+          <canvas id="${esc(key)}-sky" class="sky-cv" width="560" height="560"></canvas><div id="${esc(key)}-sky-note" class="sky-note">${hasMap ? '' : 'Fetching sky map …'}</div></div>
+      </div>`;
+  }
+
   async function loadFwDetail() {
     if (!fdId) return;
     let d;
@@ -2289,33 +2401,8 @@ function portal(CFG) {
         ${slaKeys.length ? lineChart('Packet loss per WAN (%)', s.t, slaKeys.map((k, i) => ({ name: k.split('|')[0], cls: cls[i % 6], v: h.sla[k].loss })), 'pct', { ok: s.ok, ...hw }) : ''}
       </div>` : '';
 
-    // Starlink: status nå, historikk, varsler og himmelkart
-    const sl = v.starlink, hs = h.starlink;
-    let slSection = '';
-    if (sl) {
-      const slUp = hs ? (() => { const a = hs.ok.filter((o) => o != null); return a.length ? (100 * a.filter((o) => o === 1).length) / a.length : null; })() : null;
-      slSection = `
-      <h3 class="fd-sec">✦ Starlink${sl.if ? ` <span class="muted">– ${esc(sl.if)}</span>` : ''}</h3>
-      ${sl.ok ? `<div class="fd-kpis fd-kpis-sl">
-        <div class="${sl.level}"><span>Availability</span><b class="${sl.level === 'ok' ? '' : sl.level}">${slUp != null ? fmtPct(slUp, slUp >= 99.95 ? 0 : 2) : esc(sl.state)}</b><small>${esc(sl.state)} · up ${fmtUptime(sl.uptime)}</small>${hs ? kpiSpark(hs.ok, 'c-up') : ''}</div>
-        <div><span>Starlink ping</span><b>${sl.lat != null ? Math.round(sl.lat) + ' ms' : '–'}</b><small>loss ${fmtPct(sl.drop != null ? sl.drop * 100 : null, 2)}</small>${hs ? kpiSpark(hs.lat, 'c-in') : ''}</div>
-        <div><span>Obstructed</span><b class="${(sl.obs ?? 0) > 0.01 ? 'wn' : ''}">${fmtPct(sl.obs != null ? sl.obs * 100 : null, 2)}</b><small>${sl.cob ? 'right now' : sl.obs_int ? 'about every ' + Math.round(sl.obs_int / 60) + ' min' : 'of the sky'}</small>${hs ? kpiSpark(hs.obs, 'c-wn') : ''}</div>
-        <div><span>Down / up</span><b>${fmtBps(sl.down)}</b><small>up ${fmtBps(sl.up)}</small>${hs ? kpiSpark(hs.down, 'c-in') : ''}</div>
-        <div><span>GPS status</span><b class="${sl.gps_ok === false ? 'wn' : ''}">${sl.gps_ok === false ? 'Invalid' : 'Valid'}</b><small>${sl.gps_sats ?? '–'} satellites</small></div>
-        <div><span>Dish</span><b class="sm mono">${esc((sl.sw || '–').split('.').slice(0, 3).join('.'))}</b><small>${esc(sl.hw || '')}${sl.eth ? ' · ' + sl.eth + ' Mbit/s ethernet' : ''}</small></div>
-      </div>
-      ${sl.alerts?.length || sl.outage ? `<div class="fd-alerts">${sl.outage ? `<span class="tag gone">Out: ${esc(sl.outage.cause)}${sl.outage.dur ? ' · ' + Math.round(sl.outage.dur) + ' s' : ''}</span>` : ''}${(sl.alerts || []).map((a) => `<span class="tag warn">${esc(a)}</span>`).join('')}</div>` : ''}
-      ` : `<p class="fd-note small bad">Cannot reach the dish: ${esc(sl.error || '')}</p>`}
-      <div class="fd-slgrid">
-        <div class="fd-slcharts">
-          ${hs ? lineChart('WAN & Starlink traffic', s.t, [{ name: 'Down', cls: 'c-in', v: hs.down }, { name: 'Up', cls: 'c-out', v: hs.up }], 'bps', { area: true, ok: hs.ok, ...slw }) : ''}
-          ${hs ? lineChart('Starlink ping (ms)', s.t, [{ name: 'Ping', cls: 'c-in', v: hs.lat }], 'ms', { area: true, ok: hs.ok, ...slw }) : ''}
-          ${hs ? lineChart('Packet loss & obstruction (%)', s.t, [{ name: 'Loss', cls: 'c-out', v: hs.drop }, { name: 'Obstructed', cls: 'c-mem', v: hs.obs }], 'pct', { ok: hs.ok, ...slw }) : ''}
-        </div>
-        <div class="chart sky"><div class="ch-head"><b>Starlink sky map</b><span class="ch-legend"><span class="ch-k c-in">clear</span><span class="ch-k c-dn">obstructed</span><span class="ch-k c-up">dish</span></span></div>
-          <canvas id="fd-sky" width="560" height="560"></canvas><div id="fd-sky-note" class="sky-note">${d.skymap ? '' : 'Fetching sky map …'}</div></div>
-      </div>`;
-    }
+    // Starlink: status nå, historikk, varsler og himmelkart (samme panel som Monitor → Starlink)
+    const slSection = v.starlink ? `<h3 class="fd-sec">✦ Starlink${v.starlink.if ? ` <span class="muted">– ${esc(v.starlink.if)}</span>` : ''}</h3>` + slPanelHtml(v.starlink, h, slw, 'fd', !!d.skymap) : '';
 
     $('fd-body').innerHTML = `
       <div class="fd-kpis">
@@ -2367,6 +2454,53 @@ function portal(CFG) {
   // Data: hindringskartet fra parabolen (polar projeksjon sett ovenfra: midten = rett opp, kanten = horisonten).
   // cell(r, c) gir −1 = ingen data, 0 = blokkert, > 0 = sett. Parabolens retning (az/el) tegnes som en grønn prikk.
   // Starlink-API-et oppgir ikke satellittposisjoner, så det tegnes ingen satellitter – bare rutenett og ekte data.
+  const SKY_RINGS = [75, 60, 45, 30];
+  // Starlink-appens oppslag i hindringskartet (Vz/Xz/Qz/Zz/Jz i appen): kartet går fra senit ut til maxTheta (standard 80°)
+  // og utvides til 90°; i jordas retningssystem snus radene, i parabolens eget dreies alt etter parabolens asimut.
+  // Gir punkter i skjermretning med nord opp: {x, y} i enhetsdisken, s = størrelse (cos av senitvinkelen), cls 0 klar, 2 blokkert, 3 ingen data.
+  const skyPtCache = new Map();
+  function skyPoints(o, count) {
+    const key = count;
+    let sph = skyPtCache.get(key);
+    if (!sph) {   // Fibonacci-punkter på øvre halvkule (qz i appen)
+      sph = new Float32Array(count * 3); const a2 = count * 2, g = Math.PI * (3 - Math.sqrt(5));
+      for (let i = 0; i < count; i++) { const y = 1 - (i / (a2 - 1)) * 2, r = Math.sqrt(1 - y * y), t = g * i; sph[i * 3] = Math.cos(t) * r; sph[i * 3 + 1] = y; sph[i * 3 + 2] = Math.sin(t) * r; }
+      sph[0] = 0.015; { const u = Math.hypot(sph[0], sph[1], sph[2]); sph[0] /= u; sph[1] /= u; sph[2] /= u; }
+      skyPtCache.set(key, sph);
+    }
+    const th = (o.theta || 80), ut = o.frame === 2, rows = o.rows, cols = o.cols;
+    const pr = Math.ceil(rows / 2 * (90 / th - 1)), pc = Math.ceil(cols / 2 * (90 / th - 1)), PR = rows + pr * 2, PC = cols + pc * 2;
+    const ratio = (R, C) => {   // utvidet og (i jordas system) snudd rutenett → andel blokkert, NaN = ingen data
+      if (R < 0 || C < 0 || R >= PR || C >= PC) return NaN;
+      const r0 = (ut ? R : PR - 1 - R) - pr, c0 = C - pc;
+      if (r0 < 0 || c0 < 0 || r0 >= rows || c0 >= cols) return NaN;
+      const v = o.cell(r0, c0); if (v == null || v < 0) return NaN;
+      const p = Math.min(1, v), f = p < 0.5 ? 8 * p ** 4 : -8 * (p - 1) ** 4 + 1;
+      return 1 - f;
+    };
+    const rot = ((ut ? (o.az || 0) - 90 : -90) * Math.PI) / 180, cr = Math.cos(rot), sr = Math.sin(rot), dmax = th * Math.PI / 180;
+    const out = [];
+    for (let i = 0; i < count; i++) {
+      const m = sph[i * 3], yy = sph[i * 3 + 1], w = sph[i * 3 + 2], N = Math.hypot(m, w), E = Math.atan2(N, yy);
+      if (E > dmax) continue;
+      const O = N > 1e-6 ? N : 1, L = m / O, I = w / O, M = E / dmax;
+      const fx = (M * I * 0.5 + 0.5) * PC, fy = (M * L * 0.5 + 0.5) * PR, x0 = Math.floor(fx), y0 = Math.floor(fy);
+      const x1 = Math.min(x0 + 1, PC - 1), y1 = Math.min(y0 + 1, PR - 1), ax = fx - x0, ay = fy - y0;
+      const vs = [ratio(y0, x0), ratio(y0, x1), ratio(y1, x0), ratio(y1, x1)], ws = [(1 - ax) * (1 - ay), ax * (1 - ay), (1 - ax) * ay, ax * ay];
+      let sum = 0, wsum = 0; for (let j = 0; j < 4; j++) if (!Number.isNaN(vs[j])) { sum += vs[j] * ws[j]; wsum += ws[j]; }
+      const rt = wsum ? sum / wsum : NaN;
+      out.push({ x: m * cr - w * sr, y: m * sr + w * cr, s: yy, r: rt, cls: Number.isNaN(rt) ? 3 : rt > 0.156 ? 2 : rt > 0 ? 1 : 0 });
+    }
+    // Svakt blokkerte punkter blir røde bare når de ligger inntil et blokkert punkt (som i appen)
+    const cell = Math.ceil(2 / 80 * 1000) / 1000, red = new Set();
+    for (const p of out) if (p.cls === 2) red.add(Math.floor(p.x / cell) + ',' + Math.floor(p.y / cell));
+    for (const p of out) if (p.cls === 1) {
+      const cx = Math.floor(p.x / cell), cy = Math.floor(p.y / cell); let hit = false;
+      for (let a = -1; a <= 1 && !hit; a++) for (let b = -1; b <= 1; b++) if (red.has((cx + a) + ',' + (cy + b))) { hit = true; break; }
+      p.cls = hit ? 2 : 0;
+    }
+    return out;
+  }
   const DIRS = ['North', 'North-east', 'East', 'South-east', 'South', 'South-west', 'West', 'North-west'];
   function drawGlobe(cv, o) {
     const W = cv.width, small = !!o.small, k = W / 420, M = small ? 5 : 44 * k, R = W / 2 - M, c0 = W / 2, ctx = cv.getContext('2d');   // k: skala for tekst/streker
@@ -2392,28 +2526,37 @@ function portal(CFG) {
     [-0.5, 0, 0.5].forEach((f) => { ctx.beginPath(); ctx.ellipse(c0, c0 + R * f * 0.92, R * Math.sqrt(1 - f * f), R * 0.16 * Math.sqrt(1 - f * f), 0, 0, Math.PI * 2); ctx.stroke(); });
     // Gradringer for høyde (midten = 90°)
     ctx.setLineDash(small ? [2, 3] : [4 * k, 6 * k]); ctx.strokeStyle = 'rgba(207,250,254,.32)'; ctx.lineWidth = small ? 0.8 : 1.1 * k;
-    [75, 45, 30, 15].forEach((e) => { ctx.beginPath(); ctx.arc(c0, c0, R * (90 - e) / 90, 0, Math.PI * 2); ctx.stroke(); });
+    SKY_RINGS.forEach((e) => { ctx.beginPath(); ctx.arc(c0, c0, R * Math.cos(e * Math.PI / 180), 0, Math.PI * 2); ctx.stroke(); });
     ctx.setLineDash([]);
     ctx.strokeStyle = 'rgba(207,250,254,.22)';
     ctx.beginPath(); ctx.moveTo(c0 - R, c0); ctx.lineTo(c0 + R, c0); ctx.moveTo(c0, c0 - R); ctx.lineTo(c0, c0 + R); ctx.stroke();
-    // Blokkerte felt: tegnes på et eget lag, myknes og legges på med glød – så de blir glødende felt, ikke ruter
-    const n = Math.max(o.rows, o.cols), cs = (2 * R) / n, ox = c0 - R, oy = c0 - R;
+    // Kartet tegnes som på parabolens egen statusside (samme matematikk som Starlink-appen): 6500 punkter jevnt fordelt
+    // over himmelhalvkula, sett ovenfra (ortografisk – ringene tettes mot kanten). Hvert punkt slår opp i hindringskartet:
+    // grått = ingen data, hvitt = parabolen har sett satellitter der (sporene), rødt = blokkert.
+    const cnt = small ? 1600 : 6500, pts = skyPoints(o, cnt);
+    const scale = R, rDot = 4 * (R / 475) * Math.sqrt(6500 / cnt);   // som appen: 4 px ved radius 475
+    const gray = new Path2D(), white = new Path2D(), red = new Path2D();
     const layer = document.createElement('canvas'); layer.width = W; layer.height = W;
     const lc = layer.getContext('2d'); lc.fillStyle = '#ff3b5c';
-    let okN = 0, obsN = 0, sx = 0, sy = 0;
-    for (let r = 0; r < o.rows; r++) for (let c = 0; c < o.cols; c++) {
-      const v = o.cell(r, c);
-      if (v < 0) continue;
-      if (v > 0) { okN++; continue; }
-      obsN++; sx += c + 0.5 - o.cols / 2; sy += r + 0.5 - o.rows / 2;
-      const x0 = Math.floor(ox + c * cs), x1 = Math.ceil(ox + (c + 1) * cs), y0 = Math.floor(oy + r * cs), y1 = Math.ceil(oy + (r + 1) * cs);
-      lc.fillRect(x0, y0, x1 - x0, y1 - y0);
+    let okN = 0, obsN = 0;
+    const sect = Array.from({ length: 16 }, () => [0, 0, 0]);   // røde punkter per retning (16 sektorer): antall, sum x, sum y
+    for (const p of pts) {
+      const x = c0 + p.x * scale, y = c0 + p.y * scale, rr = rDot * p.s * (p.cls === 3 ? 0.7 : 1);
+      if (p.cls === 3) { if (!small) { gray.moveTo(x + rr, y); gray.arc(x, y, rr, 0, Math.PI * 2); } continue; }
+      if (p.cls === 2) {
+        obsN++; red.moveTo(x + rr, y); red.arc(x, y, rr, 0, Math.PI * 2);
+        lc.beginPath(); lc.arc(x, y, rr * 2.4, 0, Math.PI * 2); lc.fill();
+        const s = Math.round(((Math.atan2(p.x, -p.y) * 180 / Math.PI + 360) % 360) / 22.5) % 16;
+        sect[s][0]++; sect[s][1] += p.x; sect[s][2] += p.y;
+        continue;
+      }
+      okN++; white.moveTo(x + rr, y); white.arc(x, y, rr, 0, Math.PI * 2);
     }
+    ctx.fillStyle = 'rgba(207,250,254,.16)'; ctx.fill(gray);
+    ctx.fillStyle = 'rgba(240,253,250,.9)'; ctx.fill(white);
     if (obsN) {
-      ctx.save();
-      ctx.filter = `blur(${Math.max(2, Math.round(cs * (small ? 0.6 : 1.4)))}px)`; ctx.globalAlpha = 0.95; ctx.drawImage(layer, 0, 0);   // glød
-      ctx.filter = `blur(${Math.max(1, Math.round(cs * 0.45))}px)`; ctx.globalAlpha = 0.9; ctx.drawImage(layer, 0, 0);                // myk kjerne
-      ctx.restore();
+      ctx.save(); ctx.filter = `blur(${Math.max(2, Math.round(rDot * (small ? 1.2 : 2.2)))}px)`; ctx.globalAlpha = 0.75; ctx.drawImage(layer, 0, 0); ctx.restore();
+      ctx.fillStyle = '#ff5a76'; ctx.fill(red);
     }
     // Mørk kant innerst (kule-skygge)
     const rim = ctx.createRadialGradient(c0, c0, R * 0.7, c0, c0, R);
@@ -2425,7 +2568,7 @@ function portal(CFG) {
     ctx.beginPath(); ctx.arc(c0, c0, R, 0, Math.PI * 2); ctx.stroke();
     // Parabolens retning
     if (o.az != null && o.el != null && !small) {
-      const rr = R * Math.max(0, Math.min(90, 90 - o.el)) / 90, a = (o.az * Math.PI) / 180;
+      const rr = R * Math.cos(Math.max(0, Math.min(90, o.el)) * Math.PI / 180), a = (o.az * Math.PI) / 180;
       const px = c0 + rr * Math.sin(a), py = c0 - rr * Math.cos(a);
       ctx.shadowColor = 'rgba(52,211,153,.9)'; ctx.shadowBlur = 12 * k; ctx.fillStyle = '#34d399';
       ctx.beginPath(); ctx.arc(px, py, 5.5 * k, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
@@ -2437,17 +2580,20 @@ function portal(CFG) {
       ctx.fillText('N', c0, M + 3); ctx.textBaseline = 'alphabetic';
     } else {
       ctx.fillStyle = 'rgba(207,250,254,.8)'; ctx.font = `${Math.round(12 * k)}px system-ui`; ctx.textAlign = 'left';
-      [75, 45, 30, 15].forEach((e) => ctx.fillText(e + '°', c0 + 6 * k, c0 - R * (90 - e) / 90 + 15 * k));
+      SKY_RINGS.forEach((e) => ctx.fillText(e + '°', c0 + 6 * k, c0 - R * Math.cos(e * Math.PI / 180) + 15 * k));
       ctx.fillStyle = txt; ctx.font = `600 ${Math.round(15 * k)}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText('N', c0, M / 2 + 2); ctx.fillText('S', c0, W - M / 2 - 2); ctx.fillText('E', W - M / 2 + 2, c0); ctx.fillText('W', M / 2 - 2, c0);
       ctx.textBaseline = 'alphabetic';
-      // Merkelapp ved hindringen: retning, andel og høyde
+      // Merkelapp ved den største hindringen (retningen med flest blokkerte ruter, med naboretningene): retning, andel og høyde
       if (obsN) {
-        const mx = sx / obsN, my = sy / obsN, dist = Math.hypot(mx, my) / (n / 2);
-        const az = (Math.atan2(mx, -my) * 180 / Math.PI + 360) % 360, el = Math.round(90 - Math.min(1, dist) * 90);
-        const pct = okN + obsN ? (100 * obsN) / (okN + obsN) : 0;
+        let bi = 0, bv = -1;
+        for (let i = 0; i < 16; i++) { const v = sect[i][0] + (sect[(i + 15) % 16][0] + sect[(i + 1) % 16][0]) * 0.5; if (v > bv) { bv = v; bi = i; } }
+        const grp = [sect[(bi + 15) % 16], sect[bi], sect[(bi + 1) % 16]], gn = grp.reduce((a, g) => a + g[0], 0);
+        const mx = grp.reduce((a, g) => a + g[1], 0) / gn, my = grp.reduce((a, g) => a + g[2], 0) / gn;
+        const az = (Math.atan2(mx, -my) * 180 / Math.PI + 360) % 360, el = Math.round(Math.acos(Math.min(1, Math.hypot(mx, my))) * 180 / Math.PI);
+        const pct = okN + obsN ? (100 * gn) / (okN + obsN) : 0;
         const label = `${DIRS[Math.round(az / 45) % 8]} obstruction`, sub = `${pct < 1 ? pct.toFixed(1) : Math.round(pct)} % · ${el}° elev`;
-        const px = c0 + (mx / (n / 2)) * R, py = c0 + (my / (n / 2)) * R;
+        const px = c0 + mx * R, py = c0 + my * R;
         ctx.font = `600 ${Math.round(13 * k)}px system-ui`;
         const lw = ctx.measureText(label).width; ctx.font = `${Math.round(12 * k)}px system-ui`;
         const bw = Math.max(lw, ctx.measureText(sub).width) + 22 * k, bh = 44 * k;
@@ -2465,22 +2611,67 @@ function portal(CFG) {
   }
   function drawMiniSky(cv) {
     const n = +cv.dataset.n || 32, s = cv.dataset.sky || '';
-    drawGlobe(cv, { rows: n, cols: n, small: true, cell: (r, k) => { const ch = s[r * n + k]; return ch === '.' || ch == null ? -1 : ch === '0' ? 0 : 1; } });
+    drawGlobe(cv, { rows: n, cols: n, small: true, theta: +cv.dataset.theta || 80, frame: +cv.dataset.frame || 0, az: cv.dataset.az !== '' ? +cv.dataset.az : 0, cell: (r, k) => { const ch = s[r * n + k]; return ch === '.' || ch == null ? -1 : ch === '0' ? 0 : +ch / 9; } });
   }
-  function drawSky() {
-    const cv = $('fd-sky');
+  // Rotation og Tilt med Starlink-appens egne regler (Jk/ES/e0 i appen): parabolen er justert når den peker innenfor
+  // en kjegle på 5° rundt målet. Ønsket høyde er høyst 70°; over 50° godtas også alt opp til 75° (90° for mobile).
+  // Kilen på Rotation er toleransen i asimut ved denne høyden, kilen på Tilt er det godkjente høydeområdet.
+  function alignEval(sl) {
+    const a = sl.align || {}, D = Math.PI / 180, FO = 5;
+    const m = sl.az ?? a.az, el = sl.el ?? a.el;
+    if (m == null || el == null) return null;
+    const d = a.del != null && a.del !== 0 ? Math.min(70, a.del) : 70, c = a.daz ?? 0, f = sl.mobile ? 90 : 75;
+    const ES = (ta, ba, te, be) => Math.acos(Math.min(1, Math.cos(be * D) * Math.cos(te * D) * Math.cos((ba - ta) * D) + Math.sin(be * D) * Math.sin(te * D))) / D;
+    const e0 = (t, e) => { const p = (Math.cos(FO * D) - Math.sin(e * D) * Math.sin(t * D)) / (Math.cos(t * D) * Math.cos(e * D)); if (p < -1) return 180; const r = Math.acos(p) / D; return Number.isNaN(r) ? 0 : r; };
+    let E = (c - m) % 360; E = E < -180 ? E + 360 : E < 180 ? E : E - 360;
+    const valid = a.att === 1 || a.att === 2, L = d >= 50;
+    const C = Math.acos(Math.min(1, Math.sqrt(Math.cos(E * D) ** 2 * Math.cos(el * D) ** 2 + Math.sin(el * D) ** 2))) / D;
+    const aligned = valid && (ES(c, m, d, el) < FO || (L && ES(c, m, f, el) < FO) || (L && el > d && el < f && Math.abs(E) < 90 && Math.abs(C) < FO));
+    const tol = Math.max(e0(d, el), L ? e0(f, el) : 0, L && el < f && el > d ? e0(el, el) : 0);
+    return { known: !!sl.align, valid, aligned, az: m, el, daz: c, del: d, tol: Math.min(tol, 180), lo: Math.max(0, Math.min(90, d - FO)), hi: Math.max(0, Math.min(90, (L ? f : d) + FO)), offAz: Math.abs(E) };
+  }
+  function alignGauges(sl) {
+    const g = alignEval(sl);
+    if (!g) return '';
+    const P = (cx, cy, r, deg) => [cx + r * Math.sin(deg * Math.PI / 180), cy - r * Math.cos(deg * Math.PI / 180)].map((v) => v.toFixed(1)).join(',');
+    let t = '';
+    for (let d = 0; d < 360; d += 5) if (d % 90) t += `M${P(80, 80, 60, d)}L${P(80, 80, d % 15 ? 57 : 55, d)}`;
+    const tw = Math.max(1.5, g.tol), big = tw * 2 > 180 ? 1 : 0;
+    const rot = `<svg class="ag" viewBox="0 0 160 160" role="img" aria-label="Rotation ${Math.round(g.az)} degrees">
+      <path class="ag-tick" d="${t}"/>
+      ${g.known ? (tw >= 180 ? '<circle class="ag-want" cx="80" cy="80" r="56"/>' : `<path class="ag-want" d="M80,80L${P(80, 80, 56, g.daz - tw)}A56,56 0 ${big} 1 ${P(80, 80, 56, g.daz + tw)}Z"/>`) : ''}
+      <rect class="ag-dish" x="72" y="70" width="16" height="20" rx="1.5" transform="rotate(${g.az.toFixed(1)} 80 80)"/>
+      <path class="ag-now" d="M80,80L${P(80, 80, 54, g.az)}"/>
+      <text class="ag-lbl" x="80" y="13">N</text><text class="ag-lbl" x="150" y="84">E</text><text class="ag-lbl" x="80" y="156">S</text><text class="ag-lbl" x="10" y="84">W</text></svg>`;
+    const ox = 30, oy = 132, R = 112, Q = (r, e) => [ox + r * Math.cos(e * Math.PI / 180), oy - r * Math.sin(e * Math.PI / 180)].map((v) => v.toFixed(1)).join(',');
+    t = '';
+    for (let e = 0; e <= 90; e += 3) t += `M${Q(R, e)}L${Q(e % 15 ? R - 4 : R - 7, e)}`;
+    const pa = (g.el - 90) * Math.PI / 180, p1 = [ox + 17 * Math.cos(pa), oy - 17 * Math.sin(pa)], p2 = [ox - 17 * Math.cos(pa), oy + 17 * Math.sin(pa)];
+    const tilt = `<svg class="ag" viewBox="0 0 160 160" role="img" aria-label="Tilt ${Math.round(g.el)} degrees">
+      <path class="ag-tick" d="${t}"/>
+      ${g.known ? `<path class="ag-want" d="M${ox},${oy}L${Q(R - 10, g.hi)}A${R - 10},${R - 10} 0 0 1 ${Q(R - 10, g.lo)}Z"/>` : ''}
+      <path class="ag-now" d="M${ox},${oy}L${Q(R - 12, g.el)}"/>
+      <path class="ag-plate" d="M${p1.map((v) => v.toFixed(1)).join(',')}L${p2.map((v) => v.toFixed(1)).join(',')}"/>
+      <text class="ag-lbl sm" x="${ox + 6}" y="${oy - R + 6}">90°</text><text class="ag-lbl sm" x="${ox + R - 2}" y="${oy + 14}">0°</text></svg>`;
+    const dot = !g.known ? 'idle' : !g.valid ? 'idle' : g.aligned ? 'up' : 'warn';
+    const state = !g.known ? '' : !g.valid ? ' <span class="muted">· still estimating</span>' : g.aligned ? ' <span class="up-t">· aligned</span>' : ' <span class="wn">· not aligned</span>';
+    const card = (name, svg, val) => `<div class="ag-card"><div class="ag-head"><span>${name}</span><span class="dot ${dot}"></span></div>${svg}<div class="ag-val">${val}</div></div>`;
+    return `<div class="sky-align">${card('Rotation', rot, `<b>${Math.round(g.az)}°</b>${g.known ? ` <span class="muted">· target ${Math.round(g.daz)}° ± ${Math.round(Math.min(g.tol, 180))}°</span>` : ''}`)}
+      ${card('Tilt', tilt, `<b>${Math.round(g.el)}°</b>${g.known ? ` <span class="muted">· OK ${Math.round(g.lo)}–${Math.round(g.hi)}°</span>` : ''}`)}</div>${state ? `<p class="ag-state small">Alignment${state}</p>` : ''}`;
+  }
+  function drawSky() { drawSkyFor($('fd-sky'), $('fd-sky-note'), fdSky, fdSl); }
+  function drawSkyFor(cv, note, sky, slv) {
     if (!cv) return;
-    const note = $('fd-sky-note');
-    if (!fdSky) { if (note) note.textContent = 'The dish returned no sky map (may need newer/older firmware).'; cv.hidden = true; return; }
-    const { rows, cols, snr } = fdSky, sl = fdSl || {};
-    const res = drawGlobe(cv, { rows, cols, az: sl.az, el: sl.el, cell: (r, k) => snr[r * cols + k] });
+    if (!sky) { if (note) note.textContent = 'The dish returned no sky map (may need newer/older firmware).'; cv.hidden = true; return; }
+    const { rows, cols, snr } = sky, sl = slv || {};
+    const res = drawGlobe(cv, { rows, cols, az: sl.az, el: sl.el, theta: sky.max_theta, frame: sky.frame, cell: (r, k) => snr[r * cols + k] });
     if (note) {
       const g = res.clear == null ? 0 : res.clear;
-      note.innerHTML = `<div class="sky-stats"><span>${sl.gps_sats != null ? `<b>${esc(String(sl.gps_sats))}</b> GPS satellites` : 'GPS –'}</span>
+      note.innerHTML = `${alignGauges(sl)}<div class="sky-stats"><span>${sl.gps_sats != null ? `<b>${esc(String(sl.gps_sats))}</b> GPS satellites` : 'GPS –'}</span>
           <span>Azimuth <b>${sl.az != null ? Math.round(sl.az) + '°' : '–'}</b></span><span>Elevation <b>${sl.el != null ? Math.round(sl.el) + '°' : '–'}</b></span>
           <svg class="sky-gauge" viewBox="0 0 40 24" aria-hidden="true"><path class="sg-bg" d="M4,21 A16,16 0 0 1 36,21"/><path class="sg-fg" pathLength="100" stroke-dasharray="${g.toFixed(1)} 100" d="M4,21 A16,16 0 0 1 36,21"/></svg></div>
         <div class="sky-clear ${res.clear != null && res.clear < 95 ? 'wn' : ''}"><span class="dot ${res.clear != null && res.clear < 95 ? 'warn' : 'up'}"></span>Clear sky view: <b>${res.clear == null ? '–' : res.clear + ' %'}</b></div>
-        <p class="muted small sky-help">Seen from above – the centre is straight up, the edge is the horizon. Red = blocked, green dot = where the dish points.</p>`;
+        <p class="muted small sky-help">Seen from above – the centre is straight up, the edge is the horizon. White dots = where the dish has tracked satellites, red = blocked, green dot = where the dish points.</p>`;
     }
   }
   function openFw(id) {
