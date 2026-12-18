@@ -2,6 +2,17 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.23.0 – 2026-12-18
+
+- **Unified App-Rail navigation and slim top bar:** Overview (Links), Monitor, Starlink, Tools, Security and Admin now share a calm left App-Rail with active highlights, optional Security grade pill, Admin news dot, and Status indicator. Collapse it to a slim icon rail on desktop (remembered in the browser) or open it as a slide-out drawer on mobile.
+- **Slide-over detail drawers:** clicking a FortiGate card, UniFi site, or Monitor check now slides a full-height detail drawer in from the right instead of opening a centered popup (full-width on mobile).
+- **TV / Wallboard mode:** click the TV icon in the top bar, press `T`, or open `?tv=1` / `#kiosk` to hide the navigation chrome and show a full-width monitoring wallboard with a subtle clock and `Exit TV mode` pill (`Esc`).
+- **Multi-site switcher & Quick Launch dock:** switch between `All sites` and individual homelab sites/groups across Overview and Monitor (also from `Ctrl+K` / `⌘K`). Unlock the front page to star favourite links into a one-click Quick Launch dock with live status dots and latency.
+- **Site-to-Site VPN map widget:** when FortiGate IPsec tunnels are reported, a live hub-and-spoke VPN map card appears on the front page and can be moved, resized, or hidden like any other widget (also fixed saving custom layouts for UniFi widgets).
+- **Dependency topology graph in Monitor:** checks with parent dependencies automatically render an interactive layered topology diagram (or toggle **Topology** for a grouped hub-and-spoke view). Click any node to open its slide-over drawer.
+- **Under the hood · System status strip:** Security → Overview now ends with a compact system status strip showing scheduled jobs, core services, free disk, SQLite database size, last backup, TLS expiry and agents online, linking straight to Admin → Status.
+- **Housekeeping:** excluded `sys-status.json` and Starlink sky map caches from full backups, deduplicated Monitor group chevron CSS, and translated the remaining move tooltips in Customize mode to English.
+
 ## 1.22.0 – 2026-12-18
 
 - **Starlink sky map like the dish's own page:** the globe now draws the obstruction map the same way the Starlink app does: points spread evenly over the sky, seen from above as a sphere. Grey = no data, white = where the dish has tracked satellites (the real tracks), red = blocked. The map now covers the right part of the sky (out to the dish's max angle, 80° from straight up by default) and is turned correctly when the dish reports it in its own frame. The label points to the largest obstruction. The small globe on the FortiGate card is sharper.

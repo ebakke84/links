@@ -6,17 +6,10 @@ require __DIR__ . '/scanner.php';
 require __DIR__ . '/agents.php';
 require __DIR__ . '/sec_core.php';
 
-$views = ['links' => 'nav.links', 'monitor' => 'nav.monitor', 'tools' => 'nav.tools'];
-$nav = '<nav class="seg" id="nav">';
-foreach ($views as $v => $k) $nav .= '<button type="button" data-view="' . $v . '"' . ($v === 'links' ? ' class="on"' : '') . '>' . h(t($k)) . '</button>';
-$nav .= '</nav>';
-
-$right = '<button type="button" id="cmd-open" class="cmd-btn" title="Quick search (Ctrl+K / ⌘K)">' . icon('search') . '<kbd>⌘K</kbd></button>'
+$right = '<button type="button" id="cmd-open" class="cmd-btn" title="Quick search (Ctrl+K / ⌘K)">' . icon('search') . '<span class="cmd-lbl">Search …</span><kbd>⌘K</kbd></button>'
        . '<button type="button" id="lock" class="icon" title="' . h(t('top.locked')) . '">'
        . '<span class="when-locked">' . icon('lock') . '</span><span class="when-unlocked">' . icon('unlock') . '</span></button>'
-       . '<button type="button" id="live" class="icon" title="' . h(t('top.status')) . '">' . icon('pulse') . '</button>'
-       . (sec_sources() ? '<a class="btn icon" href="security.php" title="Security">' . icon('shield') . '</a>' : '')
-       . '<a class="btn icon" href="' . (news_unseen() ? 'admin.php?p=news' : 'admin.php') . '" title="' . h(t('top.admin')) . (news_unseen() ? ' – new in version ' . h(news_latest()) : '') . '">' . icon('admin') . (news_unseen() ? '<span class="nb-dot"></span>' : '') . '</a>';
+       . '<button type="button" id="live" class="icon" title="' . h(t('top.status')) . '">' . icon('pulse') . '</button>';
 
 // Til JavaScript: tekster og innstillinger (data, ikke kjørbart skript – tillatt av CSP)
 $jsCfg = [
@@ -39,10 +32,19 @@ if ($vuln) {
     try { sec_sync(); $sec = sec_summary(); } catch (Throwable $e) { error_log('linkportal sec: ' . $e->getMessage()); }
     if ($sec) { $vuln['counts'] = $sec['counts']; $vuln['accepted'] = $sec['accepted']; }   // samme tall som Sikkerhet-siden
 }
+$hasStarlink = false;
+foreach (fgt_devices() as $fd) if (fgt_starlink($fd)) { $hasStarlink = true; break; }
 $jsCfg['dashboard'] = setting('dashboard');
 
 $GLOBALS['LP_LANG'] = 'en';   // forsiden er kun på engelsk
-page_head(t('nav.links'), $nav, $right);
+page_head(t('nav.links'), '', $right, [
+    'page' => 'portal',
+    'rail_starlink' => $hasStarlink,
+    'rail_sec' => (bool)sec_sources(),
+    'rail_sec_grade' => $sec ? (string)$sec['score']['grade'] : '',
+    'rail_news' => news_unseen(),
+    'site_bar' => true,
+]);
 ?>
 <script type="application/json" id="cfg"><?= json_encode($jsCfg, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?></script>
 
@@ -65,6 +67,7 @@ page_head(t('nav.links'), $nav, $right);
     <button type="button" id="dash-reset" class="ghost"><?= h(t('dash.reset')) ?></button>
     <button type="button" id="dash-done" class="primary"><?= icon('check') ?> <?= h(t('dash.done')) ?></button>
   </div>
+  <div id="quick-launch" class="ql-dock" hidden></div>
   <div id="groups" class="dash">
     <?php foreach ($jsCfg['fgt']['devices'] ?? [] as $d): ?>
     <article class="w fw-card loading" data-w="fgt:<?= h($d['id']) ?>" data-fw="<?= h($d['id']) ?>">
@@ -77,6 +80,15 @@ page_head(t('nav.links'), $nav, $right);
       <div class="uf-body"><div class="fw-skel"></div></div>
     </div>
     <?php endforeach; ?>
+    <?php if (!empty($jsCfg['fgt']['devices'])): ?>
+    <div class="w w-vpn" data-w="vpn" id="w-vpn" hidden>
+      <div class="w-head">
+        <span class="w-title"><?= icon('vpn') ?> Site-to-site VPN</span>
+        <span id="vpn-sum" class="muted small"></span>
+      </div>
+      <div id="vpn-body" class="vpn-body"></div>
+    </div>
+    <?php endif; ?>
 
     <div class="w w-status" data-w="status" id="w-status" hidden>
       <div class="w-head"><span class="w-title"><?= icon('pulse') ?> <?= h(t('status.title')) ?></span><span id="kpi-checked" class="muted small"></span></div>
@@ -152,10 +164,18 @@ page_head(t('nav.links'), $nav, $right);
     <div class="mon-sum" id="mon-sum">…</div>
     <div class="seg" id="mon-filter"><button type="button" data-f="all" class="on">All</button><button type="button" data-f="bad">Down/warning</button><button type="button" data-f="up">Up</button></div>
     <input id="mon-q" type="search" placeholder="Filter …" autocomplete="off">
+    <button type="button" class="btn small ghost" id="mon-topo-btn" title="Show or hide dependency topology"><?= icon('topo') ?> Topology</button>
     <button type="button" class="btn small ghost" id="mon-fold" title="Collapse or expand all groups">Collapse all</button>
     <a class="btn small" href="admin.php?p=mon" title="Add services from the network scan, custom checks and notifications"><?= icon('admin') ?> Manage</a>
   </div>
   <p class="flash warn small" id="mon-stale" hidden>Monitoring has not run in the last 10 minutes. Check that <code>linkportal-mon.timer</code> is running (<code>sudo ./install.sh</code> sets it up).</p>
+  <div class="card mon-topo-card" id="mon-topo-card" hidden>
+    <div class="topo-head">
+      <span class="w-title"><?= icon('topo') ?> Dependency topology</span>
+      <span id="mon-topo-meta" class="muted small"></span>
+    </div>
+    <div id="mon-topo" class="mon-topo"></div>
+  </div>
   <div class="card"><table class="list mon-tbl" id="mon">
     <thead><tr><th><?= h(t('mon.status')) ?></th><th><?= h(t('mon.name')) ?></th><th><?= h(t('mon.target')) ?></th><th><?= h(t('mon.latency')) ?></th><th class="mon-up-h"><?= h(t('mon.uptime')) ?> <span class="seg mini" id="mon-bars-range"><button type="button" data-r="24h" class="on">24 h</button><button type="button" data-r="14d">14 d</button></span></th><th><?= h(t('mon.since')) ?></th></tr></thead>
     <tbody><tr><td colspan="6" class="empty">…</td></tr></tbody>
@@ -375,6 +395,7 @@ page_head(t('nav.links'), $nav, $right);
     <label><?= h(t('field.title')) ?><input id="f-title" required autocomplete="off"></label>
     <label><?= h(t('field.url')) ?><input id="f-url" required class="mono" placeholder="https://10.0.0.1 or ssh://admin@10.0.0.1" autocomplete="off"></label>
     <label><?= h(t('field.category')) ?><input id="f-cat" list="dl-cats" autocomplete="off"></label>
+    <label class="check fav-check"><input type="checkbox" id="f-fav"> Pin to Quick Launch</label>
     <datalist id="dl-clients"></datalist><datalist id="dl-cats"></datalist>
     <div class="btns">
       <button type="button" id="dlg-cancel"><?= h(t('btn.cancel')) ?></button>

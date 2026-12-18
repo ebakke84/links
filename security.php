@@ -6,6 +6,10 @@ require __DIR__ . '/lib.php';
 require __DIR__ . '/scanner.php';
 require __DIR__ . '/agents.php';
 require __DIR__ . '/sec_core.php';
+require_once __DIR__ . '/status.php';
+require_once __DIR__ . '/backup.php';
+require_once __DIR__ . '/fortigate.php';
+require_once __DIR__ . '/store.php';
 admin_session_start();
 $GLOBALS['LP_LANG'] = 'en';   // Sikkerhet er kun på engelsk
 
@@ -336,9 +340,24 @@ $dueTxt = function (array $x): string {
 $kevTag = fn(array $x) => $x['kev'] ? '<span class="tag kev" title="' . h('CISA KEV: actively exploited' . (!empty($x['kev']['ransomware']) ? ' – also by ransomware' : '') . (!empty($x['kev']['due']) ? ', due ' . $x['kev']['due'] : '')) . '">KEV</span>' : '';
 $epssTag = fn(array $x) => $x['epss'] !== null && $x['epss'] >= 0.01 ? '<span class="tag" title="EPSS: probability of exploitation in the next 30 days">EPSS ' . h(number_format($x['epss'] * 100, $x['epss'] < 0.1 ? 1 : 0, '.', '')) . ' %</span>' : '';
 
-$nav = '<nav class="seg"><a href="index.php">Portal</a><a href="security.php" class="on">Security</a><a href="admin.php">Admin</a></nav>';
+$hasStarlink = false;
+foreach (fgt_devices() as $fd) if (fgt_starlink($fd)) { $hasStarlink = true; break; }
+$sm = status_model();
+$scnt = $sm['count'];
+$railStatus = [
+    'lvl' => $scnt['fail'] ? 'fail' : ($scnt['warn'] || ($sm['stale'] && $sm['t']) ? 'warn' : ($sm['t'] ? 'ok' : 'idle')),
+    'label' => $scnt['fail'] ? $scnt['fail'] . ' failed' : ($scnt['warn'] ? $scnt['warn'] . ' warning' . ($scnt['warn'] > 1 ? 's' : '') : ($sm['t'] ? ($scnt['ok'] + $scnt['run']) . ' jobs/svcs OK' : 'Status pending')),
+];
+$secSumHead = $srcs ? sec_summary() : null;
 $right = '<form method="post" action="admin.php" class="inline">' . csrf_field() . '<input type="hidden" name="a" value="logout"><button class="btn small">Log out</button></form>';
-page_head('Security', $nav, $right);
+page_head('Security', '', $right, [
+    'page' => 'security',
+    'rail_starlink' => $hasStarlink,
+    'rail_sec' => true,
+    'rail_sec_grade' => $secSumHead ? (string)$secSumHead['score']['grade'] : '',
+    'rail_news' => news_unseen(),
+    'rail_status' => $railStatus,
+]);
 foreach (flash() as [$ft, $fm]): ?><div class="flash <?= h($ft) ?>"><?= h($fm) ?></div><?php endforeach; ?>
 
 <div class="adminbar sec-bar">
@@ -528,6 +547,69 @@ if ($t === 'oversikt'):
 </div>
 </div>
 <?php endif; ?>
+<?php
+// Under panseret · System status (kun vist til innlogget admin)
+$dd = data_dir();
+$free = @disk_free_space($dd); $tot = @disk_total_space($dd);
+$dbSz = @filesize(data_file(STORE_FILE));
+$bk = fullbk_list()[0] ?? null; $bkc = fullbk_conf();
+$tls = portal_tls();
+$ag = agents_list(); $agOn = count(array_filter($ag, fn($x) => $x['online']));
+$certLeft = (int)($tls['cert_not_after'] ?? 0) ? (int)$tls['cert_not_after'] - time() : null;
+$stCls = ['ok' => 'up', 'warn' => 'warn', 'fail' => 'down', 'idle' => 'idle'][$railStatus['lvl']] ?? 'idle';
+?>
+<div class="card sec-hood no-print">
+  <div class="hood-head">
+    <div class="hood-title">
+      <h2>Under the hood <span class="muted">· System status</span></h2>
+      <span class="muted small"><?= $sm['t'] ? 'Collected ' . h(status_ago($sm['t'])) : 'No status collected yet' ?></span>
+    </div>
+    <a class="btn small ghost" href="admin.php?p=status">Open Status <?= icon('right') ?></a>
+  </div>
+  <div class="hood-grid">
+    <div class="hood-item">
+      <span class="hood-lbl">Jobs &amp; services</span>
+      <span class="hood-val"><span class="dot <?= h($stCls) ?>"></span><b><?= h($railStatus['label']) ?></b></span>
+      <?php if ($sm['t']): ?><span class="muted small"><?= (int)$scnt['ok'] ?> OK<?= $scnt['run'] ? ' · ' . (int)$scnt['run'] . ' running' : '' ?><?= $scnt['warn'] ? ' · ' . (int)$scnt['warn'] . ' warn' : '' ?><?= $scnt['fail'] ? ' · ' . (int)$scnt['fail'] . ' fail' : '' ?></span><?php endif; ?>
+    </div>
+    <?php if ($sm['svcs']): ?>
+    <div class="hood-item hood-svcs">
+      <span class="hood-lbl">Core services</span>
+      <div class="hood-pills">
+        <?php foreach (array_slice($sm['svcs'], 0, 5) as $sv):
+          $svCls = $sv['lvl'] === 'fail' ? 'dn' : ($sv['lvl'] === 'warn' ? 'wn' : ($sv['lvl'] === 'run' ? 'run' : 'ok')); ?>
+        <span class="st-pill <?= $svCls ?>" title="<?= h($sv['id'] . ': ' . ($sv['active'] ?: '?')) ?>"><?= h($sv['name']) ?></span>
+        <?php endforeach; ?>
+      </div>
+    </div>
+    <?php endif; ?>
+    <div class="hood-item">
+      <span class="hood-lbl">Free disk</span>
+      <span class="hood-val<?= $free !== false && $tot && $free / $tot < 0.1 ? ' wn' : '' ?>"><b><?= $free !== false ? h(status_bytes((int)$free)) : '–' ?></b></span>
+      <?php if ($tot): ?><span class="muted small">of <?= h(status_bytes((int)$tot)) ?></span><?php endif; ?>
+    </div>
+    <div class="hood-item">
+      <span class="hood-lbl">Database</span>
+      <span class="hood-val"><b><?= $dbSz !== false ? h(status_bytes((int)$dbSz)) : '–' ?></b></span>
+      <span class="muted small mono"><?= h(STORE_FILE) ?></span>
+    </div>
+    <div class="hood-item">
+      <span class="hood-lbl">Last backup</span>
+      <span class="hood-val<?= $bk && time() - $bk['mtime'] > 2 * 86400 ? ' wn' : '' ?>"><b><?= $bk ? h(status_ago($bk['mtime'])) : ($bkc['dir'] !== '' ? 'None yet' : 'Off') ?></b></span>
+      <span class="muted small"><?= $bk ? h(status_bytes($bk['size'])) . ($bk['enc'] ? ' · AES-256' : ' · plain') : ($bkc['dir'] !== '' ? 'Scheduled' : 'Manual only') ?></span>
+    </div>
+    <div class="hood-item">
+      <span class="hood-lbl">TLS certificate</span>
+      <span class="hood-val<?= $certLeft !== null && $certLeft < 30 * 86400 ? ($certLeft <= 0 ? ' dn' : ' wn') : '' ?>"><b><?= $certLeft !== null ? ($certLeft > 0 ? h(status_dur($certLeft)) : 'Expired') : h($tls['mode'] !== '' ? $tls['mode'] : 'External') ?></b></span>
+      <span class="muted small"><?= $certLeft !== null ? h(date('d.m.Y', (int)$tls['cert_not_after'])) : 'Not managed here' ?></span>
+    </div>
+    <div class="hood-item">
+      <span class="hood-lbl">Agents online</span>
+      <span class="hood-val<?= $ag && $agOn < count($ag) ? ' wn' : '' ?>"><b><?= $ag ? $agOn . ' / ' . count($ag) : '0' ?></b></span>
+      <span class="muted small"><?= $ag ? 'reported in' : 'none enrolled' ?></span>
+    </div>
+  </div>
+</div>
 
 <?php
 // =====================================================================

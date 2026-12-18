@@ -15,7 +15,8 @@ $hash   = (string)setting('admin_hash', '');
 $authed = !empty($_SESSION['admin']);
 $a      = (string)($_POST['a'] ?? '');
 
-$nav = '<nav class="seg"><a href="index.php">Portal</a><a href="security.php">Security</a><a href="admin.php" class="on">Admin</a></nav>';
+$hasStarlink = false;
+foreach (fgt_devices() as $fd) if (fgt_starlink($fd)) { $hasStarlink = true; break; }
 
 // ---------- Innlogging ----------
 if ($a === 'login' && $hash !== '') {
@@ -52,7 +53,12 @@ if (in_array($_GET['p'] ?? '', ['scan', 'agents'], true) || isset($_GET['json'])
 }
 
 if (!$authed) {
-    page_head('Admin', $nav); ?>
+    page_head('Admin', '', '', [
+        'page' => 'admin',
+        'rail_starlink' => $hasStarlink,
+        'rail_sec' => true,
+        'rail_news' => news_unseen(),
+    ]); ?>
     <?php foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></div><?php endforeach; ?>
     <div class="card narrow">
       <?php if ($hash === ''): ?>
@@ -356,8 +362,21 @@ if ($a !== '') {
 
 // ---------- Visning ----------
 $p = $_GET['p'] ?? 'labels';
+$sm = status_model();
+$scnt = $sm['count'];
+$railStatus = [
+    'lvl' => $scnt['fail'] ? 'fail' : ($scnt['warn'] || ($sm['stale'] && $sm['t']) ? 'warn' : ($sm['t'] ? 'ok' : 'idle')),
+    'label' => $scnt['fail'] ? $scnt['fail'] . ' failed' : ($scnt['warn'] ? $scnt['warn'] . ' warning' . ($scnt['warn'] > 1 ? 's' : '') : ($sm['t'] ? ($scnt['ok'] + $scnt['run']) . ' jobs/svcs OK' : 'Status pending')),
+];
 $right = '<form method="post" class="inline">' . csrf_field() . '<input type="hidden" name="a" value="logout"><button class="btn small">Log out</button></form>';
-page_head('Admin', $nav, $right);
+page_head('Admin', '', $right, [
+    'page' => 'admin',
+    'admin_page' => $p,
+    'rail_starlink' => $hasStarlink,
+    'rail_sec' => true,
+    'rail_news' => news_unseen(),
+    'rail_status' => $railStatus,
+]);
 foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></div><?php endforeach; ?>
 
 <div class="adminbar">

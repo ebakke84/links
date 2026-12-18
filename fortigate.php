@@ -270,7 +270,7 @@ function fgt_status(array $d): array {
                 'cpu' => $m['cpu'], 'mem' => $m['mem'], 'mem_mb' => $m['mem_mb'], 'disk' => $m['disk'],
                 'sessions' => $m['sessions'], 'ses_rate' => $m['ses_rate'],
                 'ha_mode' => $m['ha_mode'], 'ha' => $m['ha'],
-                'vpn_up' => $vpnUp, 'vpn_total' => count($m['vpn']), 'vpn_down' => $vpnDown,
+                'vpn_up' => $vpnUp, 'vpn_total' => count($m['vpn']), 'vpn_down' => $vpnDown, 'vpn' => $m['vpn'],
                 'ifs' => $ifs, 'hist' => $hist, 'sla' => $m['sla'] ?? [],
             ]);
             if ($slc = fgt_starlink($d)) {
