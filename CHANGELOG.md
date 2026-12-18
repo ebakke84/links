@@ -2,6 +2,11 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.22.0 – 2026-12-18
+
+- **Starlink sky map like the dish's own page:** the globe now shows the obstruction map as dots. Every spot where the dish has tracked a satellite is a light dot, so the real satellite tracks show up. Blocked spots are red with a glow. The label points to the largest obstruction instead of the average of all of them. The small globe on the FortiGate card is sharper (64×64).
+- **Rotation and Tilt:** two dials under the globe show where the dish points (orange) and where it wants to point (grey wedge), with a warning when they are more than 5° apart. The wanted direction comes from an undocumented part of the dish status; Test Starlink shows what the portal found.
+
 ## 1.21.0 – 2026-12-17
 
 - **Admin → Status:** one page for everything that runs by itself. Scheduled jobs (monitoring, FortiGate, UniFi, Security, scan, backup, DNS sync, certificate) with schedule, last run and how long it took, next run, the result, and the newest warning from the System log. Services that run all the time (nginx, PHP-FPM, PowerDNS) with state, uptime, memory and restarts. Plus version, free disk, database size, last backup, certificate expiry and agents online. A red or yellow dot on Status in the menu shows that something has failed or needs a look. The data is collected every minute by a new `linkportal-status.timer` (read-only, as the portal user).

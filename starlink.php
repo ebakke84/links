@@ -178,9 +178,39 @@ function sl_status(array $cfg): array {
         'eth' => pb_int($s, 1016), 'snr_ok' => isset($s[1018]) ? pb_bool($s, 1018) : null,
         'alerts' => $alerts, 'outage' => $outage,
     ];
+    // Nyere firmware har flyttet asimut/høyde inn i AlignmentStats; bruk dem når de gamle feltene mangler
+    $v['align'] = sl_alignment($s);
+    if ($v['align']) { $v['az'] ??= $v['align']['az']; $v['el'] ??= $v['align']['el']; }
+    if ($v['az'] !== null) $v['az'] = round(fmod($v['az'] + 360, 360), 1);
+    if ($v['el'] !== null) $v['el'] = round($v['el'], 1);
     $v['state'] = $outage ? 'Outage: ' . $outage['cause'] : ($v['cob'] ? 'Obstructed' : 'Connected');
     $v['level'] = $outage ? 'dn' : (($v['cob'] || $alerts || ($v['drop'] ?? 0) > 0.05) ? 'wn' : 'ok');
     return $v;
+}
+
+/**
+ * Retning parabolen peker og retningen den vil peke (AlignmentStats i statusen). Feltnummeret er ikke kjent sikkert,
+ * så vi leter etter delmeldingen med riktig form: float i felt 4–7 der 5 og 7 er høyder (0–90°) og 4 og 6 er
+ * retninger. Felt: 3 helning (tilt), 4/5 faktisk asimut/høyde, 6/7 ønsket asimut/høyde. Null hvis ingen passer.
+ */
+function sl_alignment(array $s): ?array {
+    $best = null;
+    foreach ($s as $f => $vals) {
+        if ($f < 1000 || in_array($f, [1004, 1005, 1014, 1015], true) || ($vals[0][0] ?? null) !== 2) continue;
+        try { $m = pb_decode($vals[0][1]); } catch (Throwable) { continue; }
+        $g = fn(int $k) => (($m[$k][0][0] ?? null) === 5) ? (float)unpack('g', $m[$k][0][1])[1] : null;
+        [$tilt, $az, $el, $daz, $del] = [$g(3), $g(4), $g(5), $g(6), $g(7)];
+        if ($daz === null || $del === null || $del < 0 || $del > 90 || abs($daz) > 360) continue;
+        if ($el !== null && ($el < 0 || $el > 90)) continue;
+        if ($az !== null && abs($az) > 360) continue;
+        $score = ($az !== null) + ($el !== null) + ($tilt !== null);
+        if (!$best || $score > $best[0]) $best = [$score, ['field' => $f, 'tilt' => $tilt, 'az' => $az, 'el' => $el, 'daz' => $daz, 'del' => $del]];
+    }
+    if (!$best) return null;
+    $a = $best[1];
+    foreach (['az', 'daz'] as $k) if ($a[$k] !== null) $a[$k] = round(fmod($a[$k] + 360, 360), 1);
+    foreach (['el', 'del', 'tilt'] as $k) if ($a[$k] !== null) $a[$k] = round($a[$k], 1);
+    return $a;
 }
 
 /** Himmelkart over hindringer: rader × kolonner med SNR (−1 = ingen data) */
@@ -207,10 +237,10 @@ function sl_obstruction_map(array $cfg): ?array {
  * ('.' = ingen data, '0' = blokkert, '1'–'9' = signalkvalitet). Bufres i 10 min per FortiGate,
  * så forsidens polling hvert 10. sekund ikke spør parabolen hver gang. Feil bufres også (kortere).
  */
-function sl_obstruction_mini(array $cfg, string $devId, int $n = 32): ?array {
+function sl_obstruction_mini(array $cfg, string $devId, int $n = 64): ?array {
     $f = data_file('sl-map-' . preg_replace('/[^a-z0-9]/', '', $devId) . '.json');
     $c = is_file($f) ? json_decode((string)file_get_contents($f), true) : null;
-    if (is_array($c) && ($c['t'] ?? 0) > time() - (($c['m'] ?? null) ? 600 : 120)) return $c['m'] ? $c : null;
+    if (is_array($c) && ($c['n'] ?? $n) === $n && ($c['t'] ?? 0) > time() - (($c['m'] ?? null) ? 600 : 120)) return $c['m'] ? $c : null;
     $map = sl_obstruction_map($cfg);
     $out = ['t' => time(), 'm' => null];
     if ($map) {
@@ -219,16 +249,17 @@ function sl_obstruction_mini(array $cfg, string $devId, int $n = 32): ?array {
         for ($r = 0; $r < $n; $r++) for ($k = 0; $k < $n; $k++) {
             $r0 = intdiv($r * $rows, $n); $r1 = max($r0 + 1, intdiv(($r + 1) * $rows, $n));
             $c0 = intdiv($k * $cols, $n); $c1 = max($c0 + 1, intdiv(($k + 1) * $cols, $n));
-            $obs = 0; $ok = 0; $sum = 0.0;
+            $obs = 0; $ok = 0; $mx = 0.0;
             for ($y = $r0; $y < $r1; $y++) for ($x = $c0; $x < $c1; $x++) {
                 $v = $snr[$y * $cols + $x] ?? -1;
                 if ($v < 0) continue;
-                if ($v == 0) $obs++; else { $ok++; $sum += $v; }
+                if ($v == 0) $obs++; else { $ok++; $mx = max($mx, (float)$v); }
             }
             if (!$obs && !$ok) { $s .= '.'; continue; }
-            // Blokkert når minst en tredjedel av de målte rutene er blokkert – ellers snittkvalitet
+            // Blokkert når minst en tredjedel av de målte rutene er blokkert – ellers beste kvalitet (så satellittbanene
+            // ikke viskes ut av snittet når kartet skaleres ned)
             if ($obs * 3 >= $obs + $ok) { $s .= '0'; $obsN++; }
-            else { $s .= (string)max(1, min(9, (int)round($sum / $ok * 9))); $okN++; }
+            else { $s .= (string)max(1, min(9, (int)round($mx * 9))); $okN++; }
         }
         $out['m'] = $s; $out['n'] = $n; $out['clear'] = $okN + $obsN ? round(100 * $okN / ($okN + $obsN), 1) : null;
     }
@@ -252,13 +283,22 @@ function sl_mock_response(int $req): string {
     $fld = fn(int $f, string $payload) => pb_varint(($f << 3) | 2) . pb_varint(strlen($payload)) . $payload;
     $f32 = fn(int $f, float $v) => pb_varint(($f << 3) | 5) . pack('g', $v);
     $vi  = fn(int $f, int $v) => pb_varint($f << 3) . pb_varint($v);
-    if ($req === SL_REQ_OBSMAP) {
-        $n = 61; $vals = '';
-        for ($r = 0; $r < $n; $r++) for ($c = 0; $c < $n; $c++) {
-            $dx = $c - 30; $dy = $r - 30; $d = sqrt($dx * $dx + $dy * $dy);
-            $ang = atan2($dy, $dx);
-            $vals .= pack('g', $d > 30 ? -1.0 : (($ang > 2.2 && $ang < 2.8 && $d > 18) ? 0.0 : (fmod($r * 7 + $c * 3, 11) < 4 ? 1.0 : -1.0)));
+    if ($req === SL_REQ_OBSMAP) {   // 123×123 som ekte parabler: buede satellittbaner, og en hindring lavt i sørvest
+        $n = 123; $h = 61; $g = array_fill(0, $n * $n, -1.0);
+        mt_srand(42);
+        for ($k = 0; $k < 26; $k++) {   // buer: satellitter krysser himmelen omtrent nord–sør, bøyd mot øst eller vest
+            $a0 = M_PI / 2 + (mt_rand(0, 100) - 50) / 120; $bend = (mt_rand(0, 1) ? 1 : -1) * (0.35 + mt_rand(0, 60) / 100); $off = (mt_rand(0, 140) - 70) / 100 * $h;
+            $q = 0.45 + mt_rand(0, 55) / 100;
+            for ($s = -1.0; $s <= 1.0; $s += 0.012) {
+                $x = $s * $h; $y = $off + $bend * $x * $x / $h;
+                $px = (int)round($h + $x * cos($a0) - $y * sin($a0)); $py = (int)round($h + $x * sin($a0) + $y * cos($a0));
+                if ($px < 0 || $py < 0 || $px >= $n || $py >= $n || hypot($px - $h, $py - $h) > $h) continue;
+                if (mt_rand(0, 100) < 22) continue;   // prikkete spor, som på parabolens egen side
+                $dx = $px - $h; $dy = $py - $h; $ang = atan2($dy, $dx); $d = hypot($dx, $dy);
+                $g[$py * $n + $px] = ($ang > 2.2 && $ang < 2.7 && $d > 44) || ($ang > -0.2 && $ang < 0.05 && $d > 50) ? 0.0 : $q;
+            }
         }
+        $vals = pack('g*', ...$g);
         return $fld(SL_RESP_OBSMAP, $vi(1, $n) . $vi(2, $n) . $fld(3, $vals));
     }
     $wave = (sin($t / 37) + 1) / 2;
@@ -269,6 +309,7 @@ function sl_mock_response(int $req): string {
         . $fld(1004, $f32(1, 0.0123) . $vi(5, $wave > 0.95 ? 1 : 0) . $f32(6, 2.1) . $f32(7, 1800))
         . $fld(1005, $wave > 0.97 ? $vi(9, 1) : '')
         . $f32(1011, 12.5) . $f32(1012, 67.2)
+        . $fld(1029, $vi(1, 1) . $vi(2, 0) . $f32(3, 22.4) . $f32(4, 12.5) . $f32(5, 67.2) . $f32(6, 8.0) . $f32(7, 65.5))
         . $fld(1015, $vi(1, 1) . $vi(2, 14)) . $vi(1016, 1000) . $vi(1018, 1);
     return $vi(1, 1) . $fld(SL_RESP_STATUS, $status);
 }

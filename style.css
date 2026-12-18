@@ -1410,3 +1410,17 @@ svg.trend path[class^="tr-"] { fill:none; stroke-width:1.6; stroke-linejoin:roun
 .st-facts dd.wn { color:var(--wn); }
 .nb-dot.wn { background:var(--wn); box-shadow:0 0 0 2px var(--wnb); }
 @media (max-width: 760px) { .st-tiles { grid-template-columns:repeat(2, 1fr); width:100%; } .st-jobs th:nth-child(2), .st-jobs td:nth-child(2), .st-jobs th:nth-child(4), .st-jobs td:nth-child(4), .st-svcs th:nth-child(4), .st-svcs td:nth-child(4), .st-svcs th:nth-child(5), .st-svcs td:nth-child(5) { display:none; } .st-tbl .st-what { display:none; } .st-stat { min-width:0; } }
+/* Starlink: Rotation og Tilt (som parabolens egen side) */
+.sky-align { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+.ag-card { border:1px solid var(--line); border-radius:12px; padding:8px 10px 10px; background:color-mix(in srgb, var(--hov) 50%, transparent); display:flex; flex-direction:column; }
+.ag-head { display:flex; align-items:center; gap:7px; font-size:12px; color:var(--mut); }
+.ag { width:100%; max-width:150px; height:auto; align-self:center; overflow:visible; }
+.ag-tick { stroke:var(--mut); stroke-width:1.2; opacity:.6; fill:none; }
+.ag-want { fill:color-mix(in srgb, var(--mut) 45%, transparent); }
+.ag-now { stroke:#f59e0b; stroke-width:2; stroke-linecap:round; fill:none; }
+.ag-dish { fill:var(--fg); opacity:.9; }
+.ag-plate { stroke:var(--fg); stroke-width:5; stroke-linecap:round; }
+.ag-lbl { fill:var(--fg); font-size:11px; font-weight:650; text-anchor:middle; }
+.ag-lbl.sm { fill:var(--mut); font-size:9px; font-weight:500; text-anchor:start; }
+.ag-val { font-size:12.5px; text-align:center; font-variant-numeric:tabular-nums; }
+.ag-val .wn { color:var(--wn); font-weight:600; }

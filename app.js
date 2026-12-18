@@ -2396,24 +2396,40 @@ function portal(CFG) {
     ctx.setLineDash([]);
     ctx.strokeStyle = 'rgba(207,250,254,.22)';
     ctx.beginPath(); ctx.moveTo(c0 - R, c0); ctx.lineTo(c0 + R, c0); ctx.moveTo(c0, c0 - R); ctx.lineTo(c0, c0 + R); ctx.stroke();
-    // Blokkerte felt: tegnes på et eget lag, myknes og legges på med glød – så de blir glødende felt, ikke ruter
+    // Kartet tegnes som prikker, som på parabolens egen statusside: hver rute der parabolen har hatt en satellitt,
+    // blir en lys prikk – så sporene etter satellittene den faktisk har sett, synes. Uten data: svakt prikkerutenett.
+    // Blokkert: røde prikker med glød (eget lag som myknes).
     const n = Math.max(o.rows, o.cols), cs = (2 * R) / n, ox = c0 - R, oy = c0 - R;
     const layer = document.createElement('canvas'); layer.width = W; layer.height = W;
     const lc = layer.getContext('2d'); lc.fillStyle = '#ff3b5c';
-    let okN = 0, obsN = 0, sx = 0, sy = 0;
+    const seen = [new Path2D(), new Path2D(), new Path2D(), new Path2D()], bg = new Path2D(), red = new Path2D();
+    const rS = Math.max(0.6, cs * 0.34), rB = Math.max(0.4, cs * 0.16), rR = Math.max(0.8, cs * 0.42);
+    let okN = 0, obsN = 0;
+    const sect = Array.from({ length: 16 }, () => [0, 0, 0]);   // blokkerte ruter per retning (16 sektorer): antall, sum x, sum y
     for (let r = 0; r < o.rows; r++) for (let c = 0; c < o.cols; c++) {
-      const v = o.cell(r, c);
-      if (v < 0) continue;
-      if (v > 0) { okN++; continue; }
-      obsN++; sx += c + 0.5 - o.cols / 2; sy += r + 0.5 - o.rows / 2;
-      const x0 = Math.floor(ox + c * cs), x1 = Math.ceil(ox + (c + 1) * cs), y0 = Math.floor(oy + r * cs), y1 = Math.ceil(oy + (r + 1) * cs);
-      lc.fillRect(x0, y0, x1 - x0, y1 - y0);
+      const v = o.cell(r, c), x = ox + (c + 0.5) * cs, y = oy + (r + 0.5) * cs;
+      if (v < 0 || v == null) {
+        if (!small && (x - c0) ** 2 + (y - c0) ** 2 < R * R) { bg.moveTo(x + rB, y); bg.arc(x, y, rB, 0, Math.PI * 2); }
+        continue;
+      }
+      if (v > 0) {
+        okN++; const b = Math.min(3, Math.floor(Math.min(1, v) * 4));
+        seen[b].moveTo(x + rS, y); seen[b].arc(x, y, rS, 0, Math.PI * 2);
+        continue;
+      }
+      obsN++;
+      { const dx = c + 0.5 - o.cols / 2, dy = r + 0.5 - o.rows / 2, s = Math.round(((Math.atan2(dx, -dy) * 180 / Math.PI + 360) % 360) / 22.5) % 16;
+        sect[s][0]++; sect[s][1] += dx; sect[s][2] += dy; }
+      lc.beginPath(); lc.arc(x, y, cs * 0.9, 0, Math.PI * 2); lc.fill();
+      red.moveTo(x + rR, y); red.arc(x, y, rR, 0, Math.PI * 2);
     }
+    ctx.fillStyle = 'rgba(207,250,254,.13)'; ctx.fill(bg);
+    seen.forEach((p, i) => { ctx.fillStyle = `rgba(240,253,250,${(0.42 + i * 0.18).toFixed(2)})`; ctx.fill(p); });
     if (obsN) {
       ctx.save();
-      ctx.filter = `blur(${Math.max(2, Math.round(cs * (small ? 0.6 : 1.4)))}px)`; ctx.globalAlpha = 0.95; ctx.drawImage(layer, 0, 0);   // glød
-      ctx.filter = `blur(${Math.max(1, Math.round(cs * 0.45))}px)`; ctx.globalAlpha = 0.9; ctx.drawImage(layer, 0, 0);                // myk kjerne
+      ctx.filter = `blur(${Math.max(2, Math.round(cs * (small ? 0.8 : 2.2)))}px)`; ctx.globalAlpha = 0.8; ctx.drawImage(layer, 0, 0);   // glød
       ctx.restore();
+      ctx.fillStyle = '#ff5a76'; ctx.fill(red);
     }
     // Mørk kant innerst (kule-skygge)
     const rim = ctx.createRadialGradient(c0, c0, R * 0.7, c0, c0, R);
@@ -2441,11 +2457,14 @@ function portal(CFG) {
       ctx.fillStyle = txt; ctx.font = `600 ${Math.round(15 * k)}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText('N', c0, M / 2 + 2); ctx.fillText('S', c0, W - M / 2 - 2); ctx.fillText('E', W - M / 2 + 2, c0); ctx.fillText('W', M / 2 - 2, c0);
       ctx.textBaseline = 'alphabetic';
-      // Merkelapp ved hindringen: retning, andel og høyde
+      // Merkelapp ved den største hindringen (retningen med flest blokkerte ruter, med naboretningene): retning, andel og høyde
       if (obsN) {
-        const mx = sx / obsN, my = sy / obsN, dist = Math.hypot(mx, my) / (n / 2);
+        let bi = 0, bv = -1;
+        for (let i = 0; i < 16; i++) { const v = sect[i][0] + (sect[(i + 15) % 16][0] + sect[(i + 1) % 16][0]) * 0.5; if (v > bv) { bv = v; bi = i; } }
+        const grp = [sect[(bi + 15) % 16], sect[bi], sect[(bi + 1) % 16]], gn = grp.reduce((a, g) => a + g[0], 0);
+        const mx = grp.reduce((a, g) => a + g[1], 0) / gn, my = grp.reduce((a, g) => a + g[2], 0) / gn, dist = Math.hypot(mx, my) / (n / 2);
         const az = (Math.atan2(mx, -my) * 180 / Math.PI + 360) % 360, el = Math.round(90 - Math.min(1, dist) * 90);
-        const pct = okN + obsN ? (100 * obsN) / (okN + obsN) : 0;
+        const pct = okN + obsN ? (100 * gn) / (okN + obsN) : 0;
         const label = `${DIRS[Math.round(az / 45) % 8]} obstruction`, sub = `${pct < 1 ? pct.toFixed(1) : Math.round(pct)} % · ${el}° elev`;
         const px = c0 + (mx / (n / 2)) * R, py = c0 + (my / (n / 2)) * R;
         ctx.font = `600 ${Math.round(13 * k)}px system-ui`;
@@ -2465,7 +2484,41 @@ function portal(CFG) {
   }
   function drawMiniSky(cv) {
     const n = +cv.dataset.n || 32, s = cv.dataset.sky || '';
-    drawGlobe(cv, { rows: n, cols: n, small: true, cell: (r, k) => { const ch = s[r * n + k]; return ch === '.' || ch == null ? -1 : ch === '0' ? 0 : 1; } });
+    drawGlobe(cv, { rows: n, cols: n, small: true, cell: (r, k) => { const ch = s[r * n + k]; return ch === '.' || ch == null ? -1 : ch === '0' ? 0 : +ch / 9; } });
+  }
+  // Rotation og Tilt som på parabolens egen side: grå kile = retningen parabolen vil ha, oransje strek = der den peker
+  function alignGauges(sl) {
+    const a = sl.align || {}, az = sl.az, el = sl.el, daz = a.daz, del = a.del;
+    if (az == null && el == null) return '';
+    const P = (cx, cy, r, deg) => [cx + r * Math.sin(deg * Math.PI / 180), cy - r * Math.cos(deg * Math.PI / 180)].map((v) => v.toFixed(1)).join(',');
+    const diffAz = az != null && daz != null ? Math.abs(((az - daz + 540) % 360) - 180) : null, diffEl = el != null && del != null ? Math.abs(el - del) : null;
+    let rot = '';
+    if (az != null) {
+      let t = '';
+      for (let d = 0; d < 360; d += 5) if (d % 90) t += `M${P(80, 80, 60, d)}L${P(80, 80, d % 15 ? 57 : 55, d)}`;
+      rot = `<svg class="ag" viewBox="0 0 160 160" role="img" aria-label="Rotation ${Math.round(az)} degrees">
+        <path class="ag-tick" d="${t}"/>
+        ${daz != null ? `<path class="ag-want" d="M80,80L${P(80, 80, 56, daz - 7)}A56,56 0 0 1 ${P(80, 80, 56, daz + 7)}Z"/>` : ''}
+        <rect class="ag-dish" x="72" y="70" width="16" height="20" rx="1.5" transform="rotate(${az.toFixed(1)} 80 80)"/>
+        <path class="ag-now" d="M80,80L${P(80, 80, 54, az)}"/>
+        <text class="ag-lbl" x="80" y="13">N</text><text class="ag-lbl" x="150" y="84">E</text><text class="ag-lbl" x="80" y="156">S</text><text class="ag-lbl" x="10" y="84">W</text></svg>`;
+    }
+    let tilt = '';
+    if (el != null) {
+      const ox = 30, oy = 132, R = 112, Q = (r, e) => [ox + r * Math.cos(e * Math.PI / 180), oy - r * Math.sin(e * Math.PI / 180)].map((v) => v.toFixed(1)).join(',');
+      let t = '';
+      for (let e = 0; e <= 90; e += 3) t += `M${Q(R, e)}L${Q(e % 15 ? R - 4 : R - 7, e)}`;
+      const pa = el - 90, p1 = [ox + 17 * Math.cos(pa * Math.PI / 180), oy - 17 * Math.sin(pa * Math.PI / 180)], p2 = [ox - 17 * Math.cos(pa * Math.PI / 180), oy + 17 * Math.sin(pa * Math.PI / 180)];
+      tilt = `<svg class="ag" viewBox="0 0 160 160" role="img" aria-label="Tilt ${Math.round(el)} degrees">
+        <path class="ag-tick" d="${t}"/>
+        ${del != null ? `<path class="ag-want" d="M${ox},${oy}L${Q(R - 10, del + 4)}A${R - 10},${R - 10} 0 0 1 ${Q(R - 10, del - 4)}Z"/>` : ''}
+        <path class="ag-now" d="M${ox},${oy}L${Q(R - 12, el)}"/>
+        <path class="ag-plate" d="M${p1.map((v) => v.toFixed(1)).join(',')}L${p2.map((v) => v.toFixed(1)).join(',')}"/>
+        <text class="ag-lbl sm" x="${ox + 6}" y="${oy - R + 6}">90°</text><text class="ag-lbl sm" x="${ox + R - 2}" y="${oy + 14}">0°</text></svg>`;
+    }
+    const cell = (name, svg, now, want, diff) => svg ? `<div class="ag-card"><div class="ag-head"><span>${name}</span><span class="dot ${diff != null && diff > 5 ? 'warn' : 'up'}"></span></div>${svg}
+      <div class="ag-val"><b>${Math.round(now)}°</b>${want != null ? ` <span class="muted">· wants ${Math.round(want)}°</span>` : ''}${diff != null && diff > 5 ? ` <span class="wn">off by ${Math.round(diff)}°</span>` : ''}</div></div>` : '';
+    return `<div class="sky-align">${cell('Rotation', rot, az, daz, diffAz)}${cell('Tilt', tilt, el, del, diffEl)}</div>`;
   }
   function drawSky() {
     const cv = $('fd-sky');
@@ -2476,11 +2529,11 @@ function portal(CFG) {
     const res = drawGlobe(cv, { rows, cols, az: sl.az, el: sl.el, cell: (r, k) => snr[r * cols + k] });
     if (note) {
       const g = res.clear == null ? 0 : res.clear;
-      note.innerHTML = `<div class="sky-stats"><span>${sl.gps_sats != null ? `<b>${esc(String(sl.gps_sats))}</b> GPS satellites` : 'GPS –'}</span>
+      note.innerHTML = `${alignGauges(sl)}<div class="sky-stats"><span>${sl.gps_sats != null ? `<b>${esc(String(sl.gps_sats))}</b> GPS satellites` : 'GPS –'}</span>
           <span>Azimuth <b>${sl.az != null ? Math.round(sl.az) + '°' : '–'}</b></span><span>Elevation <b>${sl.el != null ? Math.round(sl.el) + '°' : '–'}</b></span>
           <svg class="sky-gauge" viewBox="0 0 40 24" aria-hidden="true"><path class="sg-bg" d="M4,21 A16,16 0 0 1 36,21"/><path class="sg-fg" pathLength="100" stroke-dasharray="${g.toFixed(1)} 100" d="M4,21 A16,16 0 0 1 36,21"/></svg></div>
         <div class="sky-clear ${res.clear != null && res.clear < 95 ? 'wn' : ''}"><span class="dot ${res.clear != null && res.clear < 95 ? 'warn' : 'up'}"></span>Clear sky view: <b>${res.clear == null ? '–' : res.clear + ' %'}</b></div>
-        <p class="muted small sky-help">Seen from above – the centre is straight up, the edge is the horizon. Red = blocked, green dot = where the dish points.</p>`;
+        <p class="muted small sky-help">Seen from above – the centre is straight up, the edge is the horizon. White dots = where the dish has tracked satellites, red = blocked, green dot = where the dish points.</p>`;
     }
   }
   function openFw(id) {
