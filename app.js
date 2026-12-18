@@ -1974,7 +1974,7 @@ function portal(CFG) {
           </div>
           ${(sl.alerts || []).length ? `<div class="sl-alerts">${sl.alerts.map((x) => `<span class="tag warn">${esc(x)}</span>`).join('')}</div>` : ''}
         </div>
-        ${sl.map ? `<canvas class="sl-sky" width="200" height="200" data-sky="${esc(sl.map)}" data-n="${sl.map_n || 32}" title="${esc(`Sky map – clear sky ${sl.clear != null ? sl.clear + ' %' : '?'}. Red = obstructed. Click the card for details.`)}"></canvas>` : ''}
+        ${sl.map ? `<canvas class="sl-sky" width="200" height="200" data-sky="${esc(sl.map)}" data-n="${sl.map_n || 32}" data-theta="${+sl.map_theta || 80}" data-frame="${+sl.map_frame || 0}" data-az="${sl.az ?? ''}" title="${esc(`Sky map – clear sky ${sl.clear != null ? sl.clear + ' %' : '?'}. Red = obstructed. Click the card for details.`)}"></canvas>` : ''}
       </div>`;
   }
   // ---- UniFi: ett kort per kontroller, én rad per site ----
@@ -2367,6 +2367,53 @@ function portal(CFG) {
   // Data: hindringskartet fra parabolen (polar projeksjon sett ovenfra: midten = rett opp, kanten = horisonten).
   // cell(r, c) gir −1 = ingen data, 0 = blokkert, > 0 = sett. Parabolens retning (az/el) tegnes som en grønn prikk.
   // Starlink-API-et oppgir ikke satellittposisjoner, så det tegnes ingen satellitter – bare rutenett og ekte data.
+  const SKY_RINGS = [75, 60, 45, 30];
+  // Starlink-appens oppslag i hindringskartet (Vz/Xz/Qz/Zz/Jz i appen): kartet går fra senit ut til maxTheta (standard 80°)
+  // og utvides til 90°; i jordas retningssystem snus radene, i parabolens eget dreies alt etter parabolens asimut.
+  // Gir punkter i skjermretning med nord opp: {x, y} i enhetsdisken, s = størrelse (cos av senitvinkelen), cls 0 klar, 2 blokkert, 3 ingen data.
+  const skyPtCache = new Map();
+  function skyPoints(o, count) {
+    const key = count;
+    let sph = skyPtCache.get(key);
+    if (!sph) {   // Fibonacci-punkter på øvre halvkule (qz i appen)
+      sph = new Float32Array(count * 3); const a2 = count * 2, g = Math.PI * (3 - Math.sqrt(5));
+      for (let i = 0; i < count; i++) { const y = 1 - (i / (a2 - 1)) * 2, r = Math.sqrt(1 - y * y), t = g * i; sph[i * 3] = Math.cos(t) * r; sph[i * 3 + 1] = y; sph[i * 3 + 2] = Math.sin(t) * r; }
+      sph[0] = 0.015; { const u = Math.hypot(sph[0], sph[1], sph[2]); sph[0] /= u; sph[1] /= u; sph[2] /= u; }
+      skyPtCache.set(key, sph);
+    }
+    const th = (o.theta || 80), ut = o.frame === 2, rows = o.rows, cols = o.cols;
+    const pr = Math.ceil(rows / 2 * (90 / th - 1)), pc = Math.ceil(cols / 2 * (90 / th - 1)), PR = rows + pr * 2, PC = cols + pc * 2;
+    const ratio = (R, C) => {   // utvidet og (i jordas system) snudd rutenett → andel blokkert, NaN = ingen data
+      if (R < 0 || C < 0 || R >= PR || C >= PC) return NaN;
+      const r0 = (ut ? R : PR - 1 - R) - pr, c0 = C - pc;
+      if (r0 < 0 || c0 < 0 || r0 >= rows || c0 >= cols) return NaN;
+      const v = o.cell(r0, c0); if (v == null || v < 0) return NaN;
+      const p = Math.min(1, v), f = p < 0.5 ? 8 * p ** 4 : -8 * (p - 1) ** 4 + 1;
+      return 1 - f;
+    };
+    const rot = ((ut ? (o.az || 0) - 90 : -90) * Math.PI) / 180, cr = Math.cos(rot), sr = Math.sin(rot), dmax = th * Math.PI / 180;
+    const out = [];
+    for (let i = 0; i < count; i++) {
+      const m = sph[i * 3], yy = sph[i * 3 + 1], w = sph[i * 3 + 2], N = Math.hypot(m, w), E = Math.atan2(N, yy);
+      if (E > dmax) continue;
+      const O = N > 1e-6 ? N : 1, L = m / O, I = w / O, M = E / dmax;
+      const fx = (M * I * 0.5 + 0.5) * PC, fy = (M * L * 0.5 + 0.5) * PR, x0 = Math.floor(fx), y0 = Math.floor(fy);
+      const x1 = Math.min(x0 + 1, PC - 1), y1 = Math.min(y0 + 1, PR - 1), ax = fx - x0, ay = fy - y0;
+      const vs = [ratio(y0, x0), ratio(y0, x1), ratio(y1, x0), ratio(y1, x1)], ws = [(1 - ax) * (1 - ay), ax * (1 - ay), (1 - ax) * ay, ax * ay];
+      let sum = 0, wsum = 0; for (let j = 0; j < 4; j++) if (!Number.isNaN(vs[j])) { sum += vs[j] * ws[j]; wsum += ws[j]; }
+      const rt = wsum ? sum / wsum : NaN;
+      out.push({ x: m * cr - w * sr, y: m * sr + w * cr, s: yy, r: rt, cls: Number.isNaN(rt) ? 3 : rt > 0.156 ? 2 : rt > 0 ? 1 : 0 });
+    }
+    // Svakt blokkerte punkter blir røde bare når de ligger inntil et blokkert punkt (som i appen)
+    const cell = Math.ceil(2 / 80 * 1000) / 1000, red = new Set();
+    for (const p of out) if (p.cls === 2) red.add(Math.floor(p.x / cell) + ',' + Math.floor(p.y / cell));
+    for (const p of out) if (p.cls === 1) {
+      const cx = Math.floor(p.x / cell), cy = Math.floor(p.y / cell); let hit = false;
+      for (let a = -1; a <= 1 && !hit; a++) for (let b = -1; b <= 1; b++) if (red.has((cx + a) + ',' + (cy + b))) { hit = true; break; }
+      p.cls = hit ? 2 : 0;
+    }
+    return out;
+  }
   const DIRS = ['North', 'North-east', 'East', 'South-east', 'South', 'South-west', 'West', 'North-west'];
   function drawGlobe(cv, o) {
     const W = cv.width, small = !!o.small, k = W / 420, M = small ? 5 : 44 * k, R = W / 2 - M, c0 = W / 2, ctx = cv.getContext('2d');   // k: skala for tekst/streker
@@ -2392,43 +2439,36 @@ function portal(CFG) {
     [-0.5, 0, 0.5].forEach((f) => { ctx.beginPath(); ctx.ellipse(c0, c0 + R * f * 0.92, R * Math.sqrt(1 - f * f), R * 0.16 * Math.sqrt(1 - f * f), 0, 0, Math.PI * 2); ctx.stroke(); });
     // Gradringer for høyde (midten = 90°)
     ctx.setLineDash(small ? [2, 3] : [4 * k, 6 * k]); ctx.strokeStyle = 'rgba(207,250,254,.32)'; ctx.lineWidth = small ? 0.8 : 1.1 * k;
-    [75, 45, 30, 15].forEach((e) => { ctx.beginPath(); ctx.arc(c0, c0, R * (90 - e) / 90, 0, Math.PI * 2); ctx.stroke(); });
+    SKY_RINGS.forEach((e) => { ctx.beginPath(); ctx.arc(c0, c0, R * Math.cos(e * Math.PI / 180), 0, Math.PI * 2); ctx.stroke(); });
     ctx.setLineDash([]);
     ctx.strokeStyle = 'rgba(207,250,254,.22)';
     ctx.beginPath(); ctx.moveTo(c0 - R, c0); ctx.lineTo(c0 + R, c0); ctx.moveTo(c0, c0 - R); ctx.lineTo(c0, c0 + R); ctx.stroke();
-    // Kartet tegnes som prikker, som på parabolens egen statusside: hver rute der parabolen har hatt en satellitt,
-    // blir en lys prikk – så sporene etter satellittene den faktisk har sett, synes. Uten data: svakt prikkerutenett.
-    // Blokkert: røde prikker med glød (eget lag som myknes).
-    const n = Math.max(o.rows, o.cols), cs = (2 * R) / n, ox = c0 - R, oy = c0 - R;
+    // Kartet tegnes som på parabolens egen statusside (samme matematikk som Starlink-appen): 6500 punkter jevnt fordelt
+    // over himmelhalvkula, sett ovenfra (ortografisk – ringene tettes mot kanten). Hvert punkt slår opp i hindringskartet:
+    // grått = ingen data, hvitt = parabolen har sett satellitter der (sporene), rødt = blokkert.
+    const cnt = small ? 1600 : 6500, pts = skyPoints(o, cnt);
+    const scale = R, rDot = 4 * (R / 475) * Math.sqrt(6500 / cnt);   // som appen: 4 px ved radius 475
+    const gray = new Path2D(), white = new Path2D(), red = new Path2D();
     const layer = document.createElement('canvas'); layer.width = W; layer.height = W;
     const lc = layer.getContext('2d'); lc.fillStyle = '#ff3b5c';
-    const seen = [new Path2D(), new Path2D(), new Path2D(), new Path2D()], bg = new Path2D(), red = new Path2D();
-    const rS = Math.max(0.6, cs * 0.34), rB = Math.max(0.4, cs * 0.16), rR = Math.max(0.8, cs * 0.42);
     let okN = 0, obsN = 0;
-    const sect = Array.from({ length: 16 }, () => [0, 0, 0]);   // blokkerte ruter per retning (16 sektorer): antall, sum x, sum y
-    for (let r = 0; r < o.rows; r++) for (let c = 0; c < o.cols; c++) {
-      const v = o.cell(r, c), x = ox + (c + 0.5) * cs, y = oy + (r + 0.5) * cs;
-      if (v < 0 || v == null) {
-        if (!small && (x - c0) ** 2 + (y - c0) ** 2 < R * R) { bg.moveTo(x + rB, y); bg.arc(x, y, rB, 0, Math.PI * 2); }
+    const sect = Array.from({ length: 16 }, () => [0, 0, 0]);   // røde punkter per retning (16 sektorer): antall, sum x, sum y
+    for (const p of pts) {
+      const x = c0 + p.x * scale, y = c0 + p.y * scale, rr = rDot * p.s * (p.cls === 3 ? 0.7 : 1);
+      if (p.cls === 3) { if (!small) { gray.moveTo(x + rr, y); gray.arc(x, y, rr, 0, Math.PI * 2); } continue; }
+      if (p.cls === 2) {
+        obsN++; red.moveTo(x + rr, y); red.arc(x, y, rr, 0, Math.PI * 2);
+        lc.beginPath(); lc.arc(x, y, rr * 2.4, 0, Math.PI * 2); lc.fill();
+        const s = Math.round(((Math.atan2(p.x, -p.y) * 180 / Math.PI + 360) % 360) / 22.5) % 16;
+        sect[s][0]++; sect[s][1] += p.x; sect[s][2] += p.y;
         continue;
       }
-      if (v > 0) {
-        okN++; const b = Math.min(3, Math.floor(Math.min(1, v) * 4));
-        seen[b].moveTo(x + rS, y); seen[b].arc(x, y, rS, 0, Math.PI * 2);
-        continue;
-      }
-      obsN++;
-      { const dx = c + 0.5 - o.cols / 2, dy = r + 0.5 - o.rows / 2, s = Math.round(((Math.atan2(dx, -dy) * 180 / Math.PI + 360) % 360) / 22.5) % 16;
-        sect[s][0]++; sect[s][1] += dx; sect[s][2] += dy; }
-      lc.beginPath(); lc.arc(x, y, cs * 0.9, 0, Math.PI * 2); lc.fill();
-      red.moveTo(x + rR, y); red.arc(x, y, rR, 0, Math.PI * 2);
+      okN++; white.moveTo(x + rr, y); white.arc(x, y, rr, 0, Math.PI * 2);
     }
-    ctx.fillStyle = 'rgba(207,250,254,.13)'; ctx.fill(bg);
-    seen.forEach((p, i) => { ctx.fillStyle = `rgba(240,253,250,${(0.42 + i * 0.18).toFixed(2)})`; ctx.fill(p); });
+    ctx.fillStyle = 'rgba(207,250,254,.16)'; ctx.fill(gray);
+    ctx.fillStyle = 'rgba(240,253,250,.9)'; ctx.fill(white);
     if (obsN) {
-      ctx.save();
-      ctx.filter = `blur(${Math.max(2, Math.round(cs * (small ? 0.8 : 2.2)))}px)`; ctx.globalAlpha = 0.8; ctx.drawImage(layer, 0, 0);   // glød
-      ctx.restore();
+      ctx.save(); ctx.filter = `blur(${Math.max(2, Math.round(rDot * (small ? 1.2 : 2.2)))}px)`; ctx.globalAlpha = 0.75; ctx.drawImage(layer, 0, 0); ctx.restore();
       ctx.fillStyle = '#ff5a76'; ctx.fill(red);
     }
     // Mørk kant innerst (kule-skygge)
@@ -2441,7 +2481,7 @@ function portal(CFG) {
     ctx.beginPath(); ctx.arc(c0, c0, R, 0, Math.PI * 2); ctx.stroke();
     // Parabolens retning
     if (o.az != null && o.el != null && !small) {
-      const rr = R * Math.max(0, Math.min(90, 90 - o.el)) / 90, a = (o.az * Math.PI) / 180;
+      const rr = R * Math.cos(Math.max(0, Math.min(90, o.el)) * Math.PI / 180), a = (o.az * Math.PI) / 180;
       const px = c0 + rr * Math.sin(a), py = c0 - rr * Math.cos(a);
       ctx.shadowColor = 'rgba(52,211,153,.9)'; ctx.shadowBlur = 12 * k; ctx.fillStyle = '#34d399';
       ctx.beginPath(); ctx.arc(px, py, 5.5 * k, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
@@ -2453,7 +2493,7 @@ function portal(CFG) {
       ctx.fillText('N', c0, M + 3); ctx.textBaseline = 'alphabetic';
     } else {
       ctx.fillStyle = 'rgba(207,250,254,.8)'; ctx.font = `${Math.round(12 * k)}px system-ui`; ctx.textAlign = 'left';
-      [75, 45, 30, 15].forEach((e) => ctx.fillText(e + '°', c0 + 6 * k, c0 - R * (90 - e) / 90 + 15 * k));
+      SKY_RINGS.forEach((e) => ctx.fillText(e + '°', c0 + 6 * k, c0 - R * Math.cos(e * Math.PI / 180) + 15 * k));
       ctx.fillStyle = txt; ctx.font = `600 ${Math.round(15 * k)}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText('N', c0, M / 2 + 2); ctx.fillText('S', c0, W - M / 2 - 2); ctx.fillText('E', W - M / 2 + 2, c0); ctx.fillText('W', M / 2 - 2, c0);
       ctx.textBaseline = 'alphabetic';
@@ -2462,11 +2502,11 @@ function portal(CFG) {
         let bi = 0, bv = -1;
         for (let i = 0; i < 16; i++) { const v = sect[i][0] + (sect[(i + 15) % 16][0] + sect[(i + 1) % 16][0]) * 0.5; if (v > bv) { bv = v; bi = i; } }
         const grp = [sect[(bi + 15) % 16], sect[bi], sect[(bi + 1) % 16]], gn = grp.reduce((a, g) => a + g[0], 0);
-        const mx = grp.reduce((a, g) => a + g[1], 0) / gn, my = grp.reduce((a, g) => a + g[2], 0) / gn, dist = Math.hypot(mx, my) / (n / 2);
-        const az = (Math.atan2(mx, -my) * 180 / Math.PI + 360) % 360, el = Math.round(90 - Math.min(1, dist) * 90);
+        const mx = grp.reduce((a, g) => a + g[1], 0) / gn, my = grp.reduce((a, g) => a + g[2], 0) / gn;
+        const az = (Math.atan2(mx, -my) * 180 / Math.PI + 360) % 360, el = Math.round(Math.acos(Math.min(1, Math.hypot(mx, my))) * 180 / Math.PI);
         const pct = okN + obsN ? (100 * gn) / (okN + obsN) : 0;
         const label = `${DIRS[Math.round(az / 45) % 8]} obstruction`, sub = `${pct < 1 ? pct.toFixed(1) : Math.round(pct)} % · ${el}° elev`;
-        const px = c0 + (mx / (n / 2)) * R, py = c0 + (my / (n / 2)) * R;
+        const px = c0 + mx * R, py = c0 + my * R;
         ctx.font = `600 ${Math.round(13 * k)}px system-ui`;
         const lw = ctx.measureText(label).width; ctx.font = `${Math.round(12 * k)}px system-ui`;
         const bw = Math.max(lw, ctx.measureText(sub).width) + 22 * k, bh = 44 * k;
@@ -2484,41 +2524,53 @@ function portal(CFG) {
   }
   function drawMiniSky(cv) {
     const n = +cv.dataset.n || 32, s = cv.dataset.sky || '';
-    drawGlobe(cv, { rows: n, cols: n, small: true, cell: (r, k) => { const ch = s[r * n + k]; return ch === '.' || ch == null ? -1 : ch === '0' ? 0 : +ch / 9; } });
+    drawGlobe(cv, { rows: n, cols: n, small: true, theta: +cv.dataset.theta || 80, frame: +cv.dataset.frame || 0, az: cv.dataset.az !== '' ? +cv.dataset.az : 0, cell: (r, k) => { const ch = s[r * n + k]; return ch === '.' || ch == null ? -1 : ch === '0' ? 0 : +ch / 9; } });
   }
-  // Rotation og Tilt som på parabolens egen side: grå kile = retningen parabolen vil ha, oransje strek = der den peker
+  // Rotation og Tilt med Starlink-appens egne regler (Jk/ES/e0 i appen): parabolen er justert når den peker innenfor
+  // en kjegle på 5° rundt målet. Ønsket høyde er høyst 70°; over 50° godtas også alt opp til 75° (90° for mobile).
+  // Kilen på Rotation er toleransen i asimut ved denne høyden, kilen på Tilt er det godkjente høydeområdet.
+  function alignEval(sl) {
+    const a = sl.align || {}, D = Math.PI / 180, FO = 5;
+    const m = sl.az ?? a.az, el = sl.el ?? a.el;
+    if (m == null || el == null) return null;
+    const d = a.del != null && a.del !== 0 ? Math.min(70, a.del) : 70, c = a.daz ?? 0, f = sl.mobile ? 90 : 75;
+    const ES = (ta, ba, te, be) => Math.acos(Math.min(1, Math.cos(be * D) * Math.cos(te * D) * Math.cos((ba - ta) * D) + Math.sin(be * D) * Math.sin(te * D))) / D;
+    const e0 = (t, e) => { const p = (Math.cos(FO * D) - Math.sin(e * D) * Math.sin(t * D)) / (Math.cos(t * D) * Math.cos(e * D)); if (p < -1) return 180; const r = Math.acos(p) / D; return Number.isNaN(r) ? 0 : r; };
+    let E = (c - m) % 360; E = E < -180 ? E + 360 : E < 180 ? E : E - 360;
+    const valid = a.att === 1 || a.att === 2, L = d >= 50;
+    const C = Math.acos(Math.min(1, Math.sqrt(Math.cos(E * D) ** 2 * Math.cos(el * D) ** 2 + Math.sin(el * D) ** 2))) / D;
+    const aligned = valid && (ES(c, m, d, el) < FO || (L && ES(c, m, f, el) < FO) || (L && el > d && el < f && Math.abs(E) < 90 && Math.abs(C) < FO));
+    const tol = Math.max(e0(d, el), L ? e0(f, el) : 0, L && el < f && el > d ? e0(el, el) : 0);
+    return { known: !!sl.align, valid, aligned, az: m, el, daz: c, del: d, tol: Math.min(tol, 180), lo: Math.max(0, Math.min(90, d - FO)), hi: Math.max(0, Math.min(90, (L ? f : d) + FO)), offAz: Math.abs(E) };
+  }
   function alignGauges(sl) {
-    const a = sl.align || {}, az = sl.az, el = sl.el, daz = a.daz, del = a.del;
-    if (az == null && el == null) return '';
+    const g = alignEval(sl);
+    if (!g) return '';
     const P = (cx, cy, r, deg) => [cx + r * Math.sin(deg * Math.PI / 180), cy - r * Math.cos(deg * Math.PI / 180)].map((v) => v.toFixed(1)).join(',');
-    const diffAz = az != null && daz != null ? Math.abs(((az - daz + 540) % 360) - 180) : null, diffEl = el != null && del != null ? Math.abs(el - del) : null;
-    let rot = '';
-    if (az != null) {
-      let t = '';
-      for (let d = 0; d < 360; d += 5) if (d % 90) t += `M${P(80, 80, 60, d)}L${P(80, 80, d % 15 ? 57 : 55, d)}`;
-      rot = `<svg class="ag" viewBox="0 0 160 160" role="img" aria-label="Rotation ${Math.round(az)} degrees">
-        <path class="ag-tick" d="${t}"/>
-        ${daz != null ? `<path class="ag-want" d="M80,80L${P(80, 80, 56, daz - 7)}A56,56 0 0 1 ${P(80, 80, 56, daz + 7)}Z"/>` : ''}
-        <rect class="ag-dish" x="72" y="70" width="16" height="20" rx="1.5" transform="rotate(${az.toFixed(1)} 80 80)"/>
-        <path class="ag-now" d="M80,80L${P(80, 80, 54, az)}"/>
-        <text class="ag-lbl" x="80" y="13">N</text><text class="ag-lbl" x="150" y="84">E</text><text class="ag-lbl" x="80" y="156">S</text><text class="ag-lbl" x="10" y="84">W</text></svg>`;
-    }
-    let tilt = '';
-    if (el != null) {
-      const ox = 30, oy = 132, R = 112, Q = (r, e) => [ox + r * Math.cos(e * Math.PI / 180), oy - r * Math.sin(e * Math.PI / 180)].map((v) => v.toFixed(1)).join(',');
-      let t = '';
-      for (let e = 0; e <= 90; e += 3) t += `M${Q(R, e)}L${Q(e % 15 ? R - 4 : R - 7, e)}`;
-      const pa = el - 90, p1 = [ox + 17 * Math.cos(pa * Math.PI / 180), oy - 17 * Math.sin(pa * Math.PI / 180)], p2 = [ox - 17 * Math.cos(pa * Math.PI / 180), oy + 17 * Math.sin(pa * Math.PI / 180)];
-      tilt = `<svg class="ag" viewBox="0 0 160 160" role="img" aria-label="Tilt ${Math.round(el)} degrees">
-        <path class="ag-tick" d="${t}"/>
-        ${del != null ? `<path class="ag-want" d="M${ox},${oy}L${Q(R - 10, del + 4)}A${R - 10},${R - 10} 0 0 1 ${Q(R - 10, del - 4)}Z"/>` : ''}
-        <path class="ag-now" d="M${ox},${oy}L${Q(R - 12, el)}"/>
-        <path class="ag-plate" d="M${p1.map((v) => v.toFixed(1)).join(',')}L${p2.map((v) => v.toFixed(1)).join(',')}"/>
-        <text class="ag-lbl sm" x="${ox + 6}" y="${oy - R + 6}">90°</text><text class="ag-lbl sm" x="${ox + R - 2}" y="${oy + 14}">0°</text></svg>`;
-    }
-    const cell = (name, svg, now, want, diff) => svg ? `<div class="ag-card"><div class="ag-head"><span>${name}</span><span class="dot ${diff != null && diff > 5 ? 'warn' : 'up'}"></span></div>${svg}
-      <div class="ag-val"><b>${Math.round(now)}°</b>${want != null ? ` <span class="muted">· wants ${Math.round(want)}°</span>` : ''}${diff != null && diff > 5 ? ` <span class="wn">off by ${Math.round(diff)}°</span>` : ''}</div></div>` : '';
-    return `<div class="sky-align">${cell('Rotation', rot, az, daz, diffAz)}${cell('Tilt', tilt, el, del, diffEl)}</div>`;
+    let t = '';
+    for (let d = 0; d < 360; d += 5) if (d % 90) t += `M${P(80, 80, 60, d)}L${P(80, 80, d % 15 ? 57 : 55, d)}`;
+    const tw = Math.max(1.5, g.tol), big = tw * 2 > 180 ? 1 : 0;
+    const rot = `<svg class="ag" viewBox="0 0 160 160" role="img" aria-label="Rotation ${Math.round(g.az)} degrees">
+      <path class="ag-tick" d="${t}"/>
+      ${g.known ? (tw >= 180 ? '<circle class="ag-want" cx="80" cy="80" r="56"/>' : `<path class="ag-want" d="M80,80L${P(80, 80, 56, g.daz - tw)}A56,56 0 ${big} 1 ${P(80, 80, 56, g.daz + tw)}Z"/>`) : ''}
+      <rect class="ag-dish" x="72" y="70" width="16" height="20" rx="1.5" transform="rotate(${g.az.toFixed(1)} 80 80)"/>
+      <path class="ag-now" d="M80,80L${P(80, 80, 54, g.az)}"/>
+      <text class="ag-lbl" x="80" y="13">N</text><text class="ag-lbl" x="150" y="84">E</text><text class="ag-lbl" x="80" y="156">S</text><text class="ag-lbl" x="10" y="84">W</text></svg>`;
+    const ox = 30, oy = 132, R = 112, Q = (r, e) => [ox + r * Math.cos(e * Math.PI / 180), oy - r * Math.sin(e * Math.PI / 180)].map((v) => v.toFixed(1)).join(',');
+    t = '';
+    for (let e = 0; e <= 90; e += 3) t += `M${Q(R, e)}L${Q(e % 15 ? R - 4 : R - 7, e)}`;
+    const pa = (g.el - 90) * Math.PI / 180, p1 = [ox + 17 * Math.cos(pa), oy - 17 * Math.sin(pa)], p2 = [ox - 17 * Math.cos(pa), oy + 17 * Math.sin(pa)];
+    const tilt = `<svg class="ag" viewBox="0 0 160 160" role="img" aria-label="Tilt ${Math.round(g.el)} degrees">
+      <path class="ag-tick" d="${t}"/>
+      ${g.known ? `<path class="ag-want" d="M${ox},${oy}L${Q(R - 10, g.hi)}A${R - 10},${R - 10} 0 0 1 ${Q(R - 10, g.lo)}Z"/>` : ''}
+      <path class="ag-now" d="M${ox},${oy}L${Q(R - 12, g.el)}"/>
+      <path class="ag-plate" d="M${p1.map((v) => v.toFixed(1)).join(',')}L${p2.map((v) => v.toFixed(1)).join(',')}"/>
+      <text class="ag-lbl sm" x="${ox + 6}" y="${oy - R + 6}">90°</text><text class="ag-lbl sm" x="${ox + R - 2}" y="${oy + 14}">0°</text></svg>`;
+    const dot = !g.known ? 'idle' : !g.valid ? 'idle' : g.aligned ? 'up' : 'warn';
+    const state = !g.known ? '' : !g.valid ? ' <span class="muted">· still estimating</span>' : g.aligned ? ' <span class="up-t">· aligned</span>' : ' <span class="wn">· not aligned</span>';
+    const card = (name, svg, val) => `<div class="ag-card"><div class="ag-head"><span>${name}</span><span class="dot ${dot}"></span></div>${svg}<div class="ag-val">${val}</div></div>`;
+    return `<div class="sky-align">${card('Rotation', rot, `<b>${Math.round(g.az)}°</b>${g.known ? ` <span class="muted">· target ${Math.round(g.daz)}° ± ${Math.round(Math.min(g.tol, 180))}°</span>` : ''}`)}
+      ${card('Tilt', tilt, `<b>${Math.round(g.el)}°</b>${g.known ? ` <span class="muted">· OK ${Math.round(g.lo)}–${Math.round(g.hi)}°</span>` : ''}`)}</div>${state ? `<p class="ag-state small">Alignment${state}</p>` : ''}`;
   }
   function drawSky() {
     const cv = $('fd-sky');
@@ -2526,7 +2578,7 @@ function portal(CFG) {
     const note = $('fd-sky-note');
     if (!fdSky) { if (note) note.textContent = 'The dish returned no sky map (may need newer/older firmware).'; cv.hidden = true; return; }
     const { rows, cols, snr } = fdSky, sl = fdSl || {};
-    const res = drawGlobe(cv, { rows, cols, az: sl.az, el: sl.el, cell: (r, k) => snr[r * cols + k] });
+    const res = drawGlobe(cv, { rows, cols, az: sl.az, el: sl.el, theta: fdSky.max_theta, frame: fdSky.frame, cell: (r, k) => snr[r * cols + k] });
     if (note) {
       const g = res.clear == null ? 0 : res.clear;
       note.innerHTML = `${alignGauges(sl)}<div class="sky-stats"><span>${sl.gps_sats != null ? `<b>${esc(String(sl.gps_sats))}</b> GPS satellites` : 'GPS –'}</span>

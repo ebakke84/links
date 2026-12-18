@@ -1424,3 +1424,6 @@ svg.trend path[class^="tr-"] { fill:none; stroke-width:1.6; stroke-linejoin:roun
 .ag-lbl.sm { fill:var(--mut); font-size:9px; font-weight:500; text-anchor:start; }
 .ag-val { font-size:12.5px; text-align:center; font-variant-numeric:tabular-nums; }
 .ag-val .wn { color:var(--wn); font-weight:600; }
+.ag-state { margin:-2px 0 0; text-align:center; }
+.ag-state .up-t { color:var(--up); font-weight:600; }
+.ag-state .wn { color:var(--wn); font-weight:600; }

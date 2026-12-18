@@ -18,8 +18,11 @@ const SL_ALERTS = [
     1 => 'Motors stuck', 2 => 'Thermal shutdown', 3 => 'Thermal throttle', 4 => 'Unexpected location',
     5 => 'Mast not near vertical', 6 => 'Slow ethernet (below 1 Gbit/s)', 7 => 'Roaming', 8 => 'Software install pending',
     9 => 'Heating (snow/ice)', 10 => 'Power supply thermal throttle', 11 => 'Power save', 12 => 'Moving without a mobile plan',
-    13 => 'Moving too fast for the plan', 14 => 'Stale telemetry', 15 => 'Low motor current', 16 => 'Lower signal than predicted',
-];
+    13 => 'Moving too fast for the plan', 14 => 'Stale telemetry', 15 => 'Low motor current', 16 => 'Low motor current',
+    17 => 'Lower signal than predicted', 18 => 'Slow ethernet (100 Mbit/s)', 19 => 'Obstruction map was reset',
+    20 => 'Water detected in the dish', 21 => 'Water detected in the router', 22 => 'Slow router port on the power supply',
+    23 => 'No ethernet link',
+];   // feltnumrene i DishAlerts (12, 13 og 15 finnes bare i eldre firmware)
 const SL_OUTAGE = [0 => 'unknown', 1 => 'booting', 2 => 'stowed', 3 => 'thermal shutdown', 4 => 'no satellite scheduled',
     5 => 'no satellites', 6 => 'obstructed', 7 => 'no downlink', 8 => 'no ping replies', 9 => 'motors moving', 10 => 'cable test', 11 => 'sleeping'];
 
@@ -180,6 +183,7 @@ function sl_status(array $cfg): array {
     ];
     // Nyere firmware har flyttet asimut/høyde inn i AlignmentStats; bruk dem når de gamle feltene mangler
     $v['align'] = sl_alignment($s);
+    $v['mobile'] = pb_int($s, 1017) === 2;   // mobility_class MOBILE – Starlink-appen tillater da høyere vinkel
     if ($v['align']) { $v['az'] ??= $v['align']['az']; $v['el'] ??= $v['align']['el']; }
     if ($v['az'] !== null) $v['az'] = round(fmod($v['az'] + 360, 360), 1);
     if ($v['el'] !== null) $v['el'] = round($v['el'], 1);
@@ -189,27 +193,19 @@ function sl_status(array $cfg): array {
 }
 
 /**
- * Retning parabolen peker og retningen den vil peke (AlignmentStats i statusen). Feltnummeret er ikke kjent sikkert,
- * så vi leter etter delmeldingen med riktig form: float i felt 4–7 der 5 og 7 er høyder (0–90°) og 4 og 6 er
- * retninger. Felt: 3 helning (tilt), 4/5 faktisk asimut/høyde, 6/7 ønsket asimut/høyde. Null hvis ingen passer.
+ * AlignmentStats (felt 1027 i statusen, bekreftet mot Starlink-appens egne protobuf-definisjoner):
+ *   1 has_actuators, 2 actuator_state, 3 tilt_angle_deg, 4 boresight_azimuth_deg, 5 boresight_elevation_deg,
+ *   6 attitude_estimation_state (0 reset, 1 unconverged, 2 converged, 3 faulted, 4 invalid), 7 attitude_uncertainty_deg,
+ *   8 desired_boresight_azimuth_deg, 9 desired_boresight_elevation_deg
  */
+const SL_ALIGN = 1027;
 function sl_alignment(array $s): ?array {
-    $best = null;
-    foreach ($s as $f => $vals) {
-        if ($f < 1000 || in_array($f, [1004, 1005, 1014, 1015], true) || ($vals[0][0] ?? null) !== 2) continue;
-        try { $m = pb_decode($vals[0][1]); } catch (Throwable) { continue; }
-        $g = fn(int $k) => (($m[$k][0][0] ?? null) === 5) ? (float)unpack('g', $m[$k][0][1])[1] : null;
-        [$tilt, $az, $el, $daz, $del] = [$g(3), $g(4), $g(5), $g(6), $g(7)];
-        if ($daz === null || $del === null || $del < 0 || $del > 90 || abs($daz) > 360) continue;
-        if ($el !== null && ($el < 0 || $el > 90)) continue;
-        if ($az !== null && abs($az) > 360) continue;
-        $score = ($az !== null) + ($el !== null) + ($tilt !== null);
-        if (!$best || $score > $best[0]) $best = [$score, ['field' => $f, 'tilt' => $tilt, 'az' => $az, 'el' => $el, 'daz' => $daz, 'del' => $del]];
-    }
-    if (!$best) return null;
-    $a = $best[1];
+    $m = pb_msg($s, SL_ALIGN);
+    if (!$m) return null;
+    $r = fn($v, int $d = 1) => $v === null ? null : round($v, $d);
+    $a = ['tilt' => $r(pb_num($m, 3)), 'az' => $r(pb_num($m, 4)), 'el' => $r(pb_num($m, 5)), 'att' => pb_int($m, 6) ?? 0,
+          'unc' => $r(pb_num($m, 7), 2), 'daz' => $r(pb_num($m, 8)), 'del' => $r(pb_num($m, 9)), 'act' => pb_int($m, 1)];
     foreach (['az', 'daz'] as $k) if ($a[$k] !== null) $a[$k] = round(fmod($a[$k] + 360, 360), 1);
-    foreach (['el', 'del', 'tilt'] as $k) if ($a[$k] !== null) $a[$k] = round($a[$k], 1);
     return $a;
 }
 
@@ -226,7 +222,9 @@ function sl_obstruction_map(array $cfg): ?array {
             elseif ($wt === 5) $vals[] = round(unpack('g', $v)[1], 2);
         }
         if ($rows < 2 || $cols < 2 || count($vals) !== $rows * $cols) return null;
-        return ['rows' => $rows, 'cols' => $cols, 'snr' => $vals];
+        // 5 max_theta_deg: hvor langt fra senit kartet går (Starlink-appen bruker 80 når feltet mangler),
+        // 6 map_reference_frame: 1 jorda (nord opp), 2 parabolens egen (må dreies etter asimut)
+        return ['rows' => $rows, 'cols' => $cols, 'snr' => $vals, 'max_theta' => round(pb_num($m, 5) ?: 80.0, 2), 'frame' => pb_int($m, 6) ?? 0];
     } catch (Throwable) {
         return null;
     }
@@ -240,7 +238,7 @@ function sl_obstruction_map(array $cfg): ?array {
 function sl_obstruction_mini(array $cfg, string $devId, int $n = 64): ?array {
     $f = data_file('sl-map-' . preg_replace('/[^a-z0-9]/', '', $devId) . '.json');
     $c = is_file($f) ? json_decode((string)file_get_contents($f), true) : null;
-    if (is_array($c) && ($c['n'] ?? $n) === $n && ($c['t'] ?? 0) > time() - (($c['m'] ?? null) ? 600 : 120)) return $c['m'] ? $c : null;
+    if (is_array($c) && ($c['n'] ?? $n) === $n && (!($c['m'] ?? null) || isset($c['theta'])) && ($c['t'] ?? 0) > time() - (($c['m'] ?? null) ? 600 : 120)) return $c['m'] ? $c : null;
     $map = sl_obstruction_map($cfg);
     $out = ['t' => time(), 'm' => null];
     if ($map) {
@@ -261,7 +259,7 @@ function sl_obstruction_mini(array $cfg, string $devId, int $n = 64): ?array {
             if ($obs * 3 >= $obs + $ok) { $s .= '0'; $obsN++; }
             else { $s .= (string)max(1, min(9, (int)round($mx * 9))); $okN++; }
         }
-        $out['m'] = $s; $out['n'] = $n; $out['clear'] = $okN + $obsN ? round(100 * $okN / ($okN + $obsN), 1) : null;
+        $out['m'] = $s; $out['n'] = $n; $out['theta'] = $map['max_theta']; $out['frame'] = $map['frame']; $out['clear'] = $okN + $obsN ? round(100 * $okN / ($okN + $obsN), 1) : null;
     }
     $tmp = $f . '.tmp.' . getmypid();
     if (@file_put_contents($tmp, json_encode($out)) !== false) { @chmod($tmp, 0640); @rename($tmp, $f); }
@@ -288,7 +286,7 @@ function sl_mock_response(int $req): string {
         mt_srand(42);
         for ($k = 0; $k < 26; $k++) {   // buer: satellitter krysser himmelen omtrent nord–sør, bøyd mot øst eller vest
             $a0 = M_PI / 2 + (mt_rand(0, 100) - 50) / 120; $bend = (mt_rand(0, 1) ? 1 : -1) * (0.35 + mt_rand(0, 60) / 100); $off = (mt_rand(0, 140) - 70) / 100 * $h;
-            $q = 0.45 + mt_rand(0, 55) / 100;
+            $q = 0.93 + mt_rand(0, 7) / 100;   // ekte kart: rundt 1 der parabolen har sett satellitter
             for ($s = -1.0; $s <= 1.0; $s += 0.012) {
                 $x = $s * $h; $y = $off + $bend * $x * $x / $h;
                 $px = (int)round($h + $x * cos($a0) - $y * sin($a0)); $py = (int)round($h + $x * sin($a0) + $y * cos($a0));
@@ -299,7 +297,7 @@ function sl_mock_response(int $req): string {
             }
         }
         $vals = pack('g*', ...$g);
-        return $fld(SL_RESP_OBSMAP, $vi(1, $n) . $vi(2, $n) . $fld(3, $vals));
+        return $fld(SL_RESP_OBSMAP, $vi(1, $n) . $vi(2, $n) . $fld(3, $vals) . $f32(5, 80.0) . $vi(6, 1));
     }
     $wave = (sin($t / 37) + 1) / 2;
     $status = $fld(1, $fld(1, 'ut01000000-00000000-00abcdef') . $fld(2, 'rev4_prod1') . $fld(3, '2026.12.01.mr48210') . $fld(4, 'NO'))
@@ -309,7 +307,7 @@ function sl_mock_response(int $req): string {
         . $fld(1004, $f32(1, 0.0123) . $vi(5, $wave > 0.95 ? 1 : 0) . $f32(6, 2.1) . $f32(7, 1800))
         . $fld(1005, $wave > 0.97 ? $vi(9, 1) : '')
         . $f32(1011, 12.5) . $f32(1012, 67.2)
-        . $fld(1029, $vi(1, 1) . $vi(2, 0) . $f32(3, 22.4) . $f32(4, 12.5) . $f32(5, 67.2) . $f32(6, 8.0) . $f32(7, 65.5))
+        . $fld(SL_ALIGN, $vi(1, 1) . $vi(2, 0) . $f32(3, 22.4) . $f32(4, 12.5) . $f32(5, 67.2) . $vi(6, 2) . $f32(7, 0.8) . $f32(8, 8.0) . $f32(9, 65.5))
         . $fld(1015, $vi(1, 1) . $vi(2, 14)) . $vi(1016, 1000) . $vi(1018, 1);
     return $vi(1, 1) . $fld(SL_RESP_STATUS, $status);
 }
