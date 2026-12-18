@@ -6,6 +6,8 @@ Changes in broad strokes, newest first. Updated for every version.
 
 - **Starlink sky map like the dish's own page:** the globe now draws the obstruction map the same way the Starlink app does: points spread evenly over the sky, seen from above as a sphere. Grey = no data, white = where the dish has tracked satellites (the real tracks), red = blocked. The map now covers the right part of the sky (out to the dish's max angle, 80° from straight up by default) and is turned correctly when the dish reports it in its own frame. The label points to the largest obstruction. The small globe on the FortiGate card is sharper.
 - **Rotation and Tilt:** two dials under the globe show where the dish points (orange) and its target (grey wedge), and whether it is aligned by the Starlink app's own rules (within 5° of the target).
+- **Monitor is tidier:** checks are grouped by link group (UniFi devices by site) instead of one group per host, with problems at the top of each group. Click a group to collapse it – the header then shows only how many are up or down and the hosts – or use Collapse all / Expand all. Your choice is remembered.
+- **Monitor → Starlink:** a new tab under Monitor with a full panel per dish: availability, ping, obstruction, speeds, GPS, charts and the sky map with Rotation and Tilt. It shows only when a FortiGate has Starlink. Link: `#monitor/starlink`, or search «Starlink» with Ctrl+K.
 - **Starlink alerts:** six newer alerts are recognised, including water detected in the dish or router, no ethernet link and obstruction map reset.
 
 ## 1.21.0 – 2026-12-17

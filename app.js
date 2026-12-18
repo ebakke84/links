@@ -391,7 +391,7 @@ function portal(CFG) {
   //  Navigasjon (#visning/undervalg i adressen, så F5 beholder plassen)
   // -------------------------------------------------------------
   let view = 'links';
-  const subState = { tools: 'scan' };
+  const subState = { tools: 'scan', monitor: 'checks' };
   const CALC_SUBS = ['vlsm', 'agg', 'mask', 'mac', 'pw'];
 
   function setView(v, sub) {
@@ -415,6 +415,7 @@ function portal(CFG) {
     document.querySelectorAll(`[data-pane^="${group}-"]`).forEach((p) => { p.hidden = p.dataset.pane !== `${group}-${sub}`; });
     if (updateHash) history.replaceState(null, '', `#${group}/${sub}`);
     if (CALC_SUBS.includes(sub)) runCalc(sub);
+    if (updateHash && group === 'monitor' && view === 'monitor') renderMonitor();
     const pane = document.querySelector(`[data-pane="${group}-${sub}"]`);
     if (updateHash && pane && window.innerWidth < 900) pane.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
@@ -1101,6 +1102,9 @@ function portal(CFG) {
   //  Monitor: overvåking kjørt av serveren (bin/mon-check.php) – lenker, tjenester fra skann og egne sjekker
   // -------------------------------------------------------------
   let monData = [], monTimer = null, monFilter = 'all', monQ = '', monBusy = false;
+  const monFold = new Set();   // sammenklappede grupper (huskes i nettleseren)
+  try { (JSON.parse(localStorage.getItem('lp.monFold') || '[]') || []).forEach((k) => monFold.add(String(k))); } catch (e) { /* privat modus */ }
+  const saveFold = () => { try { localStorage.setItem('lp.monFold', JSON.stringify([...monFold])); } catch (e) { /* ignore */ } };
   const MON_NO = { up: 'UP', down: 'DOWN', warn: 'WARNING', unknown: 'PENDING', off: 'OFF', unreach: 'UNREACHABLE' };
   const MON_CLS = { up: 'up', down: 'down', warn: 'warn', unreach: 'unreach' };
   const fmtUp = (v) => (v == null ? '–' : (v >= 99.995 ? '100' : v.toFixed(v >= 99 ? 2 : 1)) + ' %');
@@ -1167,17 +1171,25 @@ function portal(CFG) {
       tb.innerHTML = `<tr><td colspan="6" class="empty">${monData.length ? 'No checks match this filter.' : esc(L('mon.empty'))}</td></tr>`;
       return;
     }
-    let html = '', grp = null;
-    rows.forEach((m) => {
-      // UniFi-enheter grupperes per site, alt annet per enhet (vert)
-      const gk = (x) => (x.src === 'unifi' ? 'unifi|' + x.group : x.group + '|' + x.host);
-      if (gk(m) !== grp) {
-        grp = gk(m);
-        const g = rows.filter((x) => gk(x) === grp);
-        const bad = g.filter((x) => x.st === 'down').length;
-        const uni = m.src === 'unifi';
-        html += `<tr class="mon-grp"><td colspan="6"><span class="dot ${bad ? 'down' : g.some((x) => x.st === 'warn') ? 'warn' : g.every((x) => x.st === 'up') ? 'up' : ''}"></span><b>${esc(m.group)}</b>${uni ? ' <span class="tag">UniFi</span>' : m.group !== m.host ? ` <span class="mono muted small">${esc(m.host)}</span>` : ''}<span class="muted small"> · ${g.length} ${uni ? 'device' : 'check'}${g.length > 1 ? 's' : ''}${bad ? ` · <span class="bad">${bad} down</span>` : ''}</span></td></tr>`;
-      }
+    // Én gruppe per lenkegruppe (UniFi: per site). Feil øverst i gruppa. Grupper kan klappes sammen (huskes);
+    // med søk eller filter vises alt.
+    const RANK = { down: 0, unreach: 1, warn: 2, unknown: 3, up: 4, off: 5 };
+    const groups = new Map();
+    rows.forEach((m) => { const k = m.src === 'unifi' ? 'unifi|' + m.group : 'g|' + m.group; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(m); });
+    const forced = !!q || monFilter !== 'all';
+    let html = '';
+    for (const [k, g] of groups) {
+      g.sort((a, b) => (RANK[a.st] ?? 3) - (RANK[b.st] ?? 3) || String(a.name).localeCompare(String(b.name)));
+      const m = g[0], uni = m.src === 'unifi', n = (st) => g.filter((x) => x.st === st).length;
+      const bad = n('down') + n('unreach'), warn = n('warn'), up = n('up'), off = g.length - bad - warn - up;
+      const shut = !forced && monFold.has(k);
+      const hosts = [...new Set(g.map((x) => x.host).filter(Boolean))];
+      html += `<tr class="mon-grp${shut ? ' shut' : ''}" data-grp="${esc(k)}" tabindex="0" aria-expanded="${shut ? 'false' : 'true'}"><td colspan="6">
+        <span class="mg-chev" aria-hidden="true"></span><span class="dot ${bad ? 'down' : warn ? 'warn' : up && !off ? 'up' : up ? 'up' : ''}"></span><b>${esc(m.group)}</b>${uni ? ' <span class="tag">UniFi</span>' : ''}
+        <span class="mg-sum small"><span class="muted">${g.length} ${uni ? 'device' : 'check'}${g.length > 1 ? 's' : ''}</span>${up ? ` · <span class="up-t">${up} up</span>` : ''}${warn ? ` · <span class="warn-t">${warn} warning</span>` : ''}${bad ? ` · <span class="bad">${bad} down</span>` : ''}${off ? ` · <span class="muted">${off} pending/off</span>` : ''}</span>
+        ${shut && !uni && hosts.length ? `<span class="mg-hosts muted small mono">${esc(hosts.slice(0, 4).join(' · '))}${hosts.length > 4 ? ' …' : ''}</span>` : ''}</td></tr>`;
+      if (shut) continue;
+      g.forEach((m) => {
       const cert = m.cert_end ? Math.floor((m.cert_end - Date.now() / 1000) / 86400) : null;
       html += `<tr class="mon-row" data-mon="${esc(m.id)}" tabindex="0">
         <td><span class="badge ${MON_CLS[m.st] || ''}" title="${esc(m.st === 'unreach' && m.parent ? 'Depends on ' + m.parent + ', which is down' : m.err || '')}">${MON_NO[m.st] || esc(m.st)}</span>${m.maint ? `<span class="tag maint" title="${esc('Maintenance window: ' + m.maint + ' – no notifications')}">MAINT</span>` : ''}</td>
@@ -1186,16 +1198,80 @@ function portal(CFG) {
         <td class="nowrap"><canvas class="spark" id="msp-${esc(m.id)}"></canvas> <span class="small muted mono">${m.type === 'unifi' ? 'controller' : m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</span></td>
         <td class="mon-up">${barsHtml(m.id)}</td>
         <td class="small muted nowrap" title="${m.since ? esc(new Date(m.since * 1000).toLocaleString('en-GB')) : ''}">${m.st === 'off' ? '' : fmtAgo(m.since)}</td></tr>`;
-    });
+      });
+    }
+    const fb = $('mon-fold');
+    if (fb) { fb.hidden = groups.size < 2 || forced; fb.textContent = [...groups.keys()].every((k) => monFold.has(k)) ? 'Expand all' : 'Collapse all'; }
     tb.innerHTML = html;
-    rows.forEach((m) => drawSpark($('msp-' + m.id), (m.hist || []).map((v) => (v == null ? 0 : v || 0.1)), MON_CLS[m.st] === 'down' ? 'down' : m.st === 'warn' ? 'warn' : 'up'));
+    rows.forEach((m) => $('msp-' + m.id) && drawSpark($('msp-' + m.id), (m.hist || []).map((v) => (v == null ? 0 : v || 0.1)), MON_CLS[m.st] === 'down' ? 'down' : m.st === 'warn' ? 'warn' : 'up'));
   }
   function renderMonitor() {
     monQueue = [];
-    loadMonitor();
     clearInterval(monTimer);
-    monTimer = setInterval(() => { if (view === 'monitor' && !document.hidden) loadMonitor(); else if (view !== 'monitor') clearInterval(monTimer); }, 20000);
+    slProbe();
+    if (subState.monitor === 'starlink') {
+      renderStarlink();
+      monTimer = setInterval(() => { if (view === 'monitor' && subState.monitor === 'starlink' && !document.hidden) renderStarlink(); else if (view !== 'monitor') clearInterval(monTimer); }, 60000);
+      return;
+    }
+    loadMonitor();
+    monTimer = setInterval(() => { if (view === 'monitor' && subState.monitor === 'checks' && !document.hidden) loadMonitor(); else if (view !== 'monitor') clearInterval(monTimer); }, 20000);
   }
+
+  // ---- Monitor → Starlink: ett fullt panel per parabol (samme som i FortiGate-detaljen) ----
+  let slDevs = null, slRange = '24h', slBusy = false;
+  const slMaps = {};   // himmelkart per enhet: { t, map } – hentes på nytt etter 10 min
+  try { const r = localStorage.getItem('lp.slRange'); if (['1h', '6h', '24h', '7d'].includes(r)) slRange = r; } catch (e) { /* ignore */ }
+  $('sl-range')?.querySelectorAll('[data-r]').forEach((x) => x.classList.toggle('on', x.dataset.r === slRange));
+  $('sl-range')?.addEventListener('click', (e) => {
+    const r = e.target.closest('[data-r]')?.dataset.r; if (!r || r === slRange) return;
+    slRange = r; try { localStorage.setItem('lp.slRange', r); } catch (err) { /* ignore */ }
+    $('sl-range').querySelectorAll('[data-r]').forEach((x) => x.classList.toggle('on', x.dataset.r === r));
+    renderStarlink();
+  });
+  // Vis Starlink-fanen bare når minst én FortiGate har Starlink
+  async function slProbe() {
+    if (slDevs !== null) return;
+    try { const d = await api({ a: 'fgt' }); slDevs = (d.devices || []).filter((x) => x && x.starlink); }
+    catch (e) { slDevs = []; }
+    const t = $('mon-tab-sl'); if (t) t.hidden = !slDevs.length;
+    if (!slDevs.length && subState.monitor === 'starlink') setSub('monitor', 'checks');
+  }
+  async function renderStarlink() {
+    if (slBusy) return;
+    slBusy = true;
+    const list = $('sl-list');
+    try {
+      if (slDevs === null) await slProbe();
+      if (!slDevs.length) { list.innerHTML = '<div class="card"><p class="muted">No FortiGate has Starlink set up. Add it under Admin → FortiGate.</p></div>'; $('sl-sum').textContent = ''; return; }
+      if (!list.children.length) list.innerHTML = slDevs.map((x) => `<div class="card sl-dev" data-sl="${esc(x.id)}"><div class="fw-skel"></div></div>`).join('');
+      const res = await Promise.all(slDevs.map(async (x) => {
+        const old = slMaps[x.id], needMap = !old || Date.now() - old.t > 600000;
+        try { const d = await api({ a: 'fgt_detail', id: x.id, range: slRange, map: needMap ? 1 : 0 }); if (d.error) throw new Error(d.error); if (needMap) slMaps[x.id] = { t: Date.now(), map: d.skymap || null }; return d; }
+        catch (e) { return { error: e.message, id: x.id, name: x.name }; }
+      }));
+      let up = 0, wn = 0, dn = 0;
+      res.forEach((d, i) => {
+        const id = slDevs[i].id, box = list.querySelector(`[data-sl="${CSS.escape(id)}"]`);
+        if (!box) return;
+        if (d.error) { box.innerHTML = errBox(`${esc(slDevs[i].name || id)}: could not fetch data – ${esc(d.error)}`); dn++; return; }
+        const v = d.dev, sl = v.starlink;
+        if (!sl) { box.innerHTML = `<p class="muted">${esc(v.name)}: no Starlink data.</p>`; return; }
+        sl.level === 'ok' ? up++ : sl.level === 'wn' ? wn++ : dn++;
+        const bw = box.clientWidth - 36, narrow = bw < 860;
+        const slw = { w: narrow ? bw - 26 : bw - 12 - Math.min(460, Math.max(360, bw * 0.38)) - 26, h: 150 };
+        const key = 'sl-' + id.replace(/[^a-z0-9]/gi, '');
+        box.innerHTML = `<div class="sl-dev-head"><span class="dot ${sl.level === 'ok' ? 'up' : sl.level === 'wn' ? 'warn' : 'down'}"></span>
+            <h2>✦ Starlink <span class="muted">· ${esc(v.name)}${sl.if ? ' · ' + esc(sl.if) : ''}</span></h2>
+            <span class="fd-pill ${sl.level === 'dn' ? 'dn' : 'ok'}">${esc(sl.ok ? sl.state : 'No contact')}</span>
+            <button type="button" class="btn small ghost sl-open" data-fw="${esc(id)}">FortiGate details</button></div>`
+          + slPanelHtml(sl, d.hist, slw, key, !!slMaps[id]?.map);
+        drawSkyFor($(key + '-sky'), $(key + '-sky-note'), slMaps[id]?.map || null, sl);
+      });
+      $('sl-sum').innerHTML = `<span class="ms-k up"><b>${up}</b> online</span>${wn ? `<span class="ms-k warn"><b>${wn}</b> with warnings</span>` : ''}${dn ? `<span class="ms-k down"><b>${dn}</b> offline</span>` : ''}<span class="ms-k muted">Updated ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</span>`;
+    } finally { slBusy = false; }
+  }
+  $('sl-list')?.addEventListener('click', (e) => { const b = e.target.closest('.sl-open'); if (b) openFw(b.dataset.fw); });
   $('mon-filter')?.addEventListener('click', (e) => {
     const b = e.target.closest('button[data-f]'); if (!b) return;
     monFilter = b.dataset.f;
@@ -1203,6 +1279,14 @@ function portal(CFG) {
     paintMonitor();
   });
   $('mon-q')?.addEventListener('input', (e) => { monQ = e.target.value.trim(); paintMonitor(); });
+  // Klapp en gruppe sammen/ut ved klikk (eller Enter/mellomrom) på overskriften
+  const toggleGrp = (tr) => { const k = tr.dataset.grp; if (monFold.has(k)) monFold.delete(k); else monFold.add(k); saveFold(); paintMonitor(); };
+  $('mon')?.addEventListener('click', (e) => { const tr = e.target.closest('tr.mon-grp'); if (tr && !e.target.closest('a')) toggleGrp(tr); });
+  $('mon')?.addEventListener('keydown', (e) => { const tr = e.target.closest?.('tr.mon-grp'); if (tr && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggleGrp(tr); } });
+  $('mon-fold')?.addEventListener('click', () => {
+    const keys = [...document.querySelectorAll('#mon tr.mon-grp')].map((t) => t.dataset.grp), all = keys.every((k) => monFold.has(k));
+    keys.forEach((k) => (all ? monFold.delete(k) : monFold.add(k))); saveFold(); paintMonitor();
+  });
   window.addEventListener('themechange', () => { if (view === 'monitor') paintMonitor(); });
 
   function render() {
@@ -1741,7 +1825,8 @@ function portal(CFG) {
   function cmdNavItems() {
     return [
       { kind: 'nav', title: L('nav.links'), sub: 'Overview of all links', group: 'View', run: () => setView('links') },
-      { kind: 'nav', title: L('nav.monitor'), sub: 'Monitoring from the server', group: 'View', run: () => setView('monitor') },
+      { kind: 'nav', title: L('nav.monitor'), sub: 'Monitoring from the server', group: 'View', run: () => setView('monitor', 'checks') },
+      { kind: 'nav', title: 'Starlink', sub: 'Dish status, sky map and alignment', group: 'View', run: () => setView('monitor', 'starlink') },
       { kind: 'nav', title: L('calc.vlsm'), sub: 'Subnets and splitting', group: L('tools.g.calc'), run: () => setView('tools', 'vlsm') },
       { kind: 'nav', title: L('calc.agg'), sub: 'IP lookup and CIDR summarisation', group: L('tools.g.calc'), run: () => setView('tools', 'agg') },
       { kind: 'nav', title: L('calc.mask'), sub: 'Mask, wildcard, Cisco ACL and FortiGate', group: L('tools.g.calc'), run: () => setView('tools', 'mask') },
@@ -2245,6 +2330,33 @@ function portal(CFG) {
   function chartLeave(e) { e.currentTarget.querySelectorAll('.ch-wrap').forEach(chartHide); }
   fwDlg?.addEventListener('mouseleave', chartLeave);
 
+  // Starlink-panelet: nøkkeltall, varsler, grafer til venstre og kloden med Rotation/Tilt til høyre.
+  // Brukes i FortiGate-detaljen (key 'fd') og i Monitor → Starlink (key = enhetens id). Kloden: canvas #<key>-sky.
+  function slPanelHtml(sl, h, slw, key, hasMap) {
+    const s = h.series, hs = h.starlink;
+    const slUp = hs ? (() => { const a = hs.ok.filter((o) => o != null); return a.length ? (100 * a.filter((o) => o === 1).length) / a.length : null; })() : null;
+    return `
+      ${sl.ok ? `<div class="fd-kpis fd-kpis-sl">
+        <div class="${sl.level}"><span>Availability</span><b class="${sl.level === 'ok' ? '' : sl.level}">${slUp != null ? fmtPct(slUp, slUp >= 99.95 ? 0 : 2) : esc(sl.state)}</b><small>${esc(sl.state)} · up ${fmtUptime(sl.uptime)}</small>${hs ? kpiSpark(hs.ok, 'c-up') : ''}</div>
+        <div><span>Starlink ping</span><b>${sl.lat != null ? Math.round(sl.lat) + ' ms' : '–'}</b><small>loss ${fmtPct(sl.drop != null ? sl.drop * 100 : null, 2)}</small>${hs ? kpiSpark(hs.lat, 'c-in') : ''}</div>
+        <div><span>Obstructed</span><b class="${(sl.obs ?? 0) > 0.01 ? 'wn' : ''}">${fmtPct(sl.obs != null ? sl.obs * 100 : null, 2)}</b><small>${sl.cob ? 'right now' : sl.obs_int ? 'about every ' + Math.round(sl.obs_int / 60) + ' min' : 'of the sky'}</small>${hs ? kpiSpark(hs.obs, 'c-wn') : ''}</div>
+        <div><span>Down / up</span><b>${fmtBps(sl.down)}</b><small>up ${fmtBps(sl.up)}</small>${hs ? kpiSpark(hs.down, 'c-in') : ''}</div>
+        <div><span>GPS status</span><b class="${sl.gps_ok === false ? 'wn' : ''}">${sl.gps_ok === false ? 'Invalid' : 'Valid'}</b><small>${sl.gps_sats ?? '–'} satellites</small></div>
+        <div><span>Dish</span><b class="sm mono">${esc((sl.sw || '–').split('.').slice(0, 3).join('.'))}</b><small>${esc(sl.hw || '')}${sl.eth ? ' · ' + sl.eth + ' Mbit/s ethernet' : ''}</small></div>
+      </div>
+      ${sl.alerts?.length || sl.outage ? `<div class="fd-alerts">${sl.outage ? `<span class="tag gone">Out: ${esc(sl.outage.cause)}${sl.outage.dur ? ' · ' + Math.round(sl.outage.dur) + ' s' : ''}</span>` : ''}${(sl.alerts || []).map((a) => `<span class="tag warn">${esc(a)}</span>`).join('')}</div>` : ''}
+      ` : `<p class="fd-note small bad">Cannot reach the dish: ${esc(sl.error || '')}</p>`}
+      <div class="fd-slgrid">
+        <div class="fd-slcharts">
+          ${hs ? lineChart('WAN & Starlink traffic', s.t, [{ name: 'Down', cls: 'c-in', v: hs.down }, { name: 'Up', cls: 'c-out', v: hs.up }], 'bps', { area: true, ok: hs.ok, ...slw }) : '<p class="muted small">No Starlink history in this period yet.</p>'}
+          ${hs ? lineChart('Starlink ping (ms)', s.t, [{ name: 'Ping', cls: 'c-in', v: hs.lat }], 'ms', { area: true, ok: hs.ok, ...slw }) : ''}
+          ${hs ? lineChart('Packet loss & obstruction (%)', s.t, [{ name: 'Loss', cls: 'c-out', v: hs.drop }, { name: 'Obstructed', cls: 'c-mem', v: hs.obs }], 'pct', { ok: hs.ok, ...slw }) : ''}
+        </div>
+        <div class="chart sky"><div class="ch-head"><b>Starlink sky map</b><span class="ch-legend"><span class="ch-k c-in">clear</span><span class="ch-k c-dn">obstructed</span><span class="ch-k c-up">dish</span></span></div>
+          <canvas id="${esc(key)}-sky" class="sky-cv" width="560" height="560"></canvas><div id="${esc(key)}-sky-note" class="sky-note">${hasMap ? '' : 'Fetching sky map …'}</div></div>
+      </div>`;
+  }
+
   async function loadFwDetail() {
     if (!fdId) return;
     let d;
@@ -2289,33 +2401,8 @@ function portal(CFG) {
         ${slaKeys.length ? lineChart('Packet loss per WAN (%)', s.t, slaKeys.map((k, i) => ({ name: k.split('|')[0], cls: cls[i % 6], v: h.sla[k].loss })), 'pct', { ok: s.ok, ...hw }) : ''}
       </div>` : '';
 
-    // Starlink: status nå, historikk, varsler og himmelkart
-    const sl = v.starlink, hs = h.starlink;
-    let slSection = '';
-    if (sl) {
-      const slUp = hs ? (() => { const a = hs.ok.filter((o) => o != null); return a.length ? (100 * a.filter((o) => o === 1).length) / a.length : null; })() : null;
-      slSection = `
-      <h3 class="fd-sec">✦ Starlink${sl.if ? ` <span class="muted">– ${esc(sl.if)}</span>` : ''}</h3>
-      ${sl.ok ? `<div class="fd-kpis fd-kpis-sl">
-        <div class="${sl.level}"><span>Availability</span><b class="${sl.level === 'ok' ? '' : sl.level}">${slUp != null ? fmtPct(slUp, slUp >= 99.95 ? 0 : 2) : esc(sl.state)}</b><small>${esc(sl.state)} · up ${fmtUptime(sl.uptime)}</small>${hs ? kpiSpark(hs.ok, 'c-up') : ''}</div>
-        <div><span>Starlink ping</span><b>${sl.lat != null ? Math.round(sl.lat) + ' ms' : '–'}</b><small>loss ${fmtPct(sl.drop != null ? sl.drop * 100 : null, 2)}</small>${hs ? kpiSpark(hs.lat, 'c-in') : ''}</div>
-        <div><span>Obstructed</span><b class="${(sl.obs ?? 0) > 0.01 ? 'wn' : ''}">${fmtPct(sl.obs != null ? sl.obs * 100 : null, 2)}</b><small>${sl.cob ? 'right now' : sl.obs_int ? 'about every ' + Math.round(sl.obs_int / 60) + ' min' : 'of the sky'}</small>${hs ? kpiSpark(hs.obs, 'c-wn') : ''}</div>
-        <div><span>Down / up</span><b>${fmtBps(sl.down)}</b><small>up ${fmtBps(sl.up)}</small>${hs ? kpiSpark(hs.down, 'c-in') : ''}</div>
-        <div><span>GPS status</span><b class="${sl.gps_ok === false ? 'wn' : ''}">${sl.gps_ok === false ? 'Invalid' : 'Valid'}</b><small>${sl.gps_sats ?? '–'} satellites</small></div>
-        <div><span>Dish</span><b class="sm mono">${esc((sl.sw || '–').split('.').slice(0, 3).join('.'))}</b><small>${esc(sl.hw || '')}${sl.eth ? ' · ' + sl.eth + ' Mbit/s ethernet' : ''}</small></div>
-      </div>
-      ${sl.alerts?.length || sl.outage ? `<div class="fd-alerts">${sl.outage ? `<span class="tag gone">Out: ${esc(sl.outage.cause)}${sl.outage.dur ? ' · ' + Math.round(sl.outage.dur) + ' s' : ''}</span>` : ''}${(sl.alerts || []).map((a) => `<span class="tag warn">${esc(a)}</span>`).join('')}</div>` : ''}
-      ` : `<p class="fd-note small bad">Cannot reach the dish: ${esc(sl.error || '')}</p>`}
-      <div class="fd-slgrid">
-        <div class="fd-slcharts">
-          ${hs ? lineChart('WAN & Starlink traffic', s.t, [{ name: 'Down', cls: 'c-in', v: hs.down }, { name: 'Up', cls: 'c-out', v: hs.up }], 'bps', { area: true, ok: hs.ok, ...slw }) : ''}
-          ${hs ? lineChart('Starlink ping (ms)', s.t, [{ name: 'Ping', cls: 'c-in', v: hs.lat }], 'ms', { area: true, ok: hs.ok, ...slw }) : ''}
-          ${hs ? lineChart('Packet loss & obstruction (%)', s.t, [{ name: 'Loss', cls: 'c-out', v: hs.drop }, { name: 'Obstructed', cls: 'c-mem', v: hs.obs }], 'pct', { ok: hs.ok, ...slw }) : ''}
-        </div>
-        <div class="chart sky"><div class="ch-head"><b>Starlink sky map</b><span class="ch-legend"><span class="ch-k c-in">clear</span><span class="ch-k c-dn">obstructed</span><span class="ch-k c-up">dish</span></span></div>
-          <canvas id="fd-sky" width="560" height="560"></canvas><div id="fd-sky-note" class="sky-note">${d.skymap ? '' : 'Fetching sky map …'}</div></div>
-      </div>`;
-    }
+    // Starlink: status nå, historikk, varsler og himmelkart (samme panel som Monitor → Starlink)
+    const slSection = v.starlink ? `<h3 class="fd-sec">✦ Starlink${v.starlink.if ? ` <span class="muted">– ${esc(v.starlink.if)}</span>` : ''}</h3>` + slPanelHtml(v.starlink, h, slw, 'fd', !!d.skymap) : '';
 
     $('fd-body').innerHTML = `
       <div class="fd-kpis">
@@ -2572,13 +2659,12 @@ function portal(CFG) {
     return `<div class="sky-align">${card('Rotation', rot, `<b>${Math.round(g.az)}°</b>${g.known ? ` <span class="muted">· target ${Math.round(g.daz)}° ± ${Math.round(Math.min(g.tol, 180))}°</span>` : ''}`)}
       ${card('Tilt', tilt, `<b>${Math.round(g.el)}°</b>${g.known ? ` <span class="muted">· OK ${Math.round(g.lo)}–${Math.round(g.hi)}°</span>` : ''}`)}</div>${state ? `<p class="ag-state small">Alignment${state}</p>` : ''}`;
   }
-  function drawSky() {
-    const cv = $('fd-sky');
+  function drawSky() { drawSkyFor($('fd-sky'), $('fd-sky-note'), fdSky, fdSl); }
+  function drawSkyFor(cv, note, sky, slv) {
     if (!cv) return;
-    const note = $('fd-sky-note');
-    if (!fdSky) { if (note) note.textContent = 'The dish returned no sky map (may need newer/older firmware).'; cv.hidden = true; return; }
-    const { rows, cols, snr } = fdSky, sl = fdSl || {};
-    const res = drawGlobe(cv, { rows, cols, az: sl.az, el: sl.el, theta: fdSky.max_theta, frame: fdSky.frame, cell: (r, k) => snr[r * cols + k] });
+    if (!sky) { if (note) note.textContent = 'The dish returned no sky map (may need newer/older firmware).'; cv.hidden = true; return; }
+    const { rows, cols, snr } = sky, sl = slv || {};
+    const res = drawGlobe(cv, { rows, cols, az: sl.az, el: sl.el, theta: sky.max_theta, frame: sky.frame, cell: (r, k) => snr[r * cols + k] });
     if (note) {
       const g = res.clear == null ? 0 : res.clear;
       note.innerHTML = `${alignGauges(sl)}<div class="sky-stats"><span>${sl.gps_sats != null ? `<b>${esc(String(sl.gps_sats))}</b> GPS satellites` : 'GPS –'}</span>

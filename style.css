@@ -1130,7 +1130,7 @@ svg.trend path[class^="tr-"] { fill:none; stroke-width:1.6; stroke-linejoin:roun
 @media (max-width: 560px) {
   .sl-sky { display:none; }
 }
-#fd-sky { display:block; margin:0 auto; width:100%; max-width:440px; height:auto; filter:none; }
+#fd-sky, .sky-cv { display:block; margin:0 auto; width:100%; max-width:440px; height:auto; filter:none; }
 .sky-clear { color:var(--up); display:flex; align-items:center; gap:8px; padding:8px 12px; border-radius:9px; font-size:13px; background:color-mix(in srgb, var(--cyan) 8%, transparent); border:1px solid color-mix(in srgb, var(--cyan) 18%, transparent); }
 .sky-clear.wn { color:var(--wn); }
 /* Security: karakter-ring, Fix first-rader og tynne gradientlinjer */
@@ -1274,7 +1274,7 @@ svg.trend path[class^="tr-"] { fill:none; stroke-width:1.6; stroke-linejoin:roun
 .fd-slgrid { display:grid; gap:12px; margin-bottom:14px; align-items:start; grid-template-columns:minmax(0, 1fr) clamp(360px, 38%, 460px); }
 .fd-slcharts { display:flex; flex-direction:column; gap:12px; min-width:0; }
 .fd-slgrid .chart.sky { position:sticky; top:0; align-items:stretch; }
-.fd-slgrid #fd-sky { align-self:center; }
+.fd-slgrid #fd-sky, .fd-slgrid .sky-cv { align-self:center; }
 .ch-k.c-up::before { background:currentColor; }
 .fd-foot { display:flex; align-items:center; gap:8px; margin:6px 0 0; padding-top:10px; border-top:1px solid var(--line); }
 @media (max-width: 900px) {
@@ -1427,3 +1427,39 @@ svg.trend path[class^="tr-"] { fill:none; stroke-width:1.6; stroke-linejoin:roun
 .ag-state { margin:-2px 0 0; text-align:center; }
 .ag-state .up-t { color:var(--up); font-weight:600; }
 .ag-state .wn { color:var(--wn); font-weight:600; }
+/* Monitor: underfaner (Checks / Starlink) og sammenklappbare grupper */
+.mon-tabs { margin:0 0 12px; display:inline-flex; }
+.mon-tabs button { display:inline-flex; align-items:center; gap:6px; }
+.mon-tabs button[hidden] { display:none; }
+.mon-tbl tr.mon-grp { cursor:pointer; user-select:none; }
+.mon-tbl tr.mon-grp:hover td { background:color-mix(in srgb, var(--head) 70%, var(--hov)); }
+.mon-tbl tr.mon-grp:focus-visible { outline:2px solid var(--acc); outline-offset:-2px; }
+.mon-tbl tr.mon-grp td { padding-top:11px; padding-bottom:11px; }
+.mg-chev { display:inline-block; width:14px; margin-right:4px; color:var(--mut); transition:transform .15s; font-size:11px; }
+.mon-grp.shut .mg-chev { transform:rotate(-90deg); }
+.mg-sum { margin-left:8px; }
+.mg-sum .up-t { color:var(--up); } .mg-sum .warn-t { color:var(--wn); } .mg-sum .bad { color:var(--dn); }
+.mg-hosts { margin-left:10px; }
+@media (max-width: 700px) { .mg-hosts { display:none; } }
+/* Monitor → Starlink */
+.sl-dev { margin-bottom:14px; }
+.sl-dev-head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px; }
+.sl-dev-head h2 { margin:0; font-size:16px; }
+.sl-dev-head h2 .muted { font-weight:500; }
+.sl-dev-head .fd-pill { margin-left:0; }
+.sl-dev-head .sl-open { margin-left:auto; }
+.mg-chev { vertical-align:middle; line-height:1; transform-origin:50% 50%; }
+.mon-tbl tr.mon-grp .dot { vertical-align:middle; }
+/* Faste kolonnebredder, så tabellen ikke krymper når gruppene er klappet sammen */
+.mon-tbl { table-layout:fixed; width:100%; }
+.mon-tbl th:nth-child(1) { width:150px; }
+.mon-tbl th:nth-child(2) { width:22%; }
+.mon-tbl th:nth-child(3) { width:21%; }
+.mon-tbl th:nth-child(4) { width:170px; }
+.mon-tbl th:nth-child(6) { width:70px; }
+.mon-tbl td { overflow:hidden; text-overflow:ellipsis; }
+.mon-tbl tr.mon-grp td { overflow:visible; white-space:normal; }
+@media (max-width: 900px) { .mon-tbl { table-layout:auto; } }
+.mg-chev { display:inline-block; width:6px; height:6px; margin:0 10px 3px 2px; border-right:2px solid var(--mut); border-bottom:2px solid var(--mut); transform:rotate(45deg); transition:transform .15s; font-size:0; vertical-align:middle; }
+.mon-grp.shut .mg-chev { transform:rotate(-45deg); margin-bottom:0; }
+.chart.sky canvas.sky-cv { width:100%; max-width:440px; height:auto; margin:6px auto; }

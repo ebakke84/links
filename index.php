@@ -143,10 +143,16 @@ page_head(t('nav.links'), $nav, $right);
 
 <!-- ============ Monitor ============ -->
 <section id="v-monitor" hidden>
+  <nav class="seg mon-tabs" data-subnav="monitor" aria-label="Monitor">
+    <button type="button" data-sub="checks" class="on"><?= icon('pulse') ?> Checks</button>
+    <button type="button" data-sub="starlink" id="mon-tab-sl" hidden>✦ Starlink</button>
+  </nav>
+  <div data-pane="monitor-checks">
   <div class="card mon-head">
     <div class="mon-sum" id="mon-sum">…</div>
     <div class="seg" id="mon-filter"><button type="button" data-f="all" class="on">All</button><button type="button" data-f="bad">Down/warning</button><button type="button" data-f="up">Up</button></div>
     <input id="mon-q" type="search" placeholder="Filter …" autocomplete="off">
+    <button type="button" class="btn small ghost" id="mon-fold" title="Collapse or expand all groups">Collapse all</button>
     <a class="btn small" href="admin.php?p=mon" title="Add services from the network scan, custom checks and notifications"><?= icon('admin') ?> Manage</a>
   </div>
   <p class="flash warn small" id="mon-stale" hidden>Monitoring has not run in the last 10 minutes. Check that <code>linkportal-mon.timer</code> is running (<code>sudo ./install.sh</code> sets it up).</p>
@@ -154,6 +160,14 @@ page_head(t('nav.links'), $nav, $right);
     <thead><tr><th><?= h(t('mon.status')) ?></th><th><?= h(t('mon.name')) ?></th><th><?= h(t('mon.target')) ?></th><th><?= h(t('mon.latency')) ?></th><th class="mon-up-h"><?= h(t('mon.uptime')) ?> <span class="seg mini" id="mon-bars-range"><button type="button" data-r="24h" class="on">24 h</button><button type="button" data-r="14d">14 d</button></span></th><th><?= h(t('mon.since')) ?></th></tr></thead>
     <tbody><tr><td colspan="6" class="empty">…</td></tr></tbody>
   </table></div>
+  </div>
+  <div data-pane="monitor-starlink" hidden>
+    <div class="card mon-head sl-head">
+      <div class="mon-sum" id="sl-sum">…</div>
+      <div class="seg" id="sl-range"><button type="button" data-r="1h">1 h</button><button type="button" data-r="6h">6 h</button><button type="button" data-r="24h" class="on">24 h</button><button type="button" data-r="7d">7 d</button></div>
+    </div>
+    <div id="sl-list"></div>
+  </div>
 </section>
 <dialog id="mon-dlg" class="fw-dlg" aria-label="Monitoring">
   <div class="fd-head">
