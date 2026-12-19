@@ -603,6 +603,7 @@ function icon_sprite(): string {
         'topo'   => '<circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M7.5 11.2 16.5 7M7.5 12.8 16.5 17"/>',
         'vpn'    => '<rect x="3" y="11" width="7" height="9" rx="1.5"/><rect x="14" y="11" width="7" height="9" rx="1.5"/><path d="M6.5 11V8a5.5 5.5 0 0 1 11 0v3"/>',
         'site'   => '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/>',
+        'globe'  => '<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
     ];
     $out = '<svg class="sprite" aria-hidden="true">';
     foreach ($sym as $id => $paths) {
@@ -621,11 +622,14 @@ function page_head(string $title, string $nav = '', string $right = '', array $o
     $page = (string)($opts['page'] ?? 'portal');
     $adminPage = (string)($opts['admin_page'] ?? '');
     $isStatus = $page === 'admin' && $adminPage === 'status';
+    $isDns = $page === 'admin' && $adminPage === 'dns';
     $railStarlink = !empty($opts['rail_starlink']);
+    $railDns = !empty($opts['rail_dns']);
     $railSec = array_key_exists('rail_sec', $opts) ? (bool)$opts['rail_sec'] : true;
     $railSecGrade = (string)($opts['rail_sec_grade'] ?? '');
     $railNews = !empty($opts['rail_news']);
     $railStatus = isset($opts['rail_status']) && is_array($opts['rail_status']) ? $opts['rail_status'] : null;
+    $railTelemetry = isset($opts['rail_telemetry']) && is_array($opts['rail_telemetry']) ? $opts['rail_telemetry'] : null;
     $ver = function_exists('news_latest') ? news_latest() : '';
     $stLvl = $railStatus ? (string)($railStatus['lvl'] ?? 'idle') : '';
     $stDot = ['ok' => 'up', 'warn' => 'warn', 'fail' => 'down', 'run' => 'run pulse'][$stLvl] ?? 'idle';
@@ -647,7 +651,10 @@ function page_head(string $title, string $nav = '', string $right = '', array $o
     <div class="rail-brand">
       <a class="mark" href="index.php" title="<?= h($site) ?>"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="5" r="2.2"/><circle cx="5" cy="19" r="2.2"/><circle cx="19" cy="19" r="2.2"/><path d="M12 7.2V12M12 12l-5.4 5.3M12 12l5.4 5.3"/></svg></a>
       <div class="rail-brand-txt">
-        <strong class="rail-name"><?= h($site) ?></strong>
+        <div class="rail-title-row">
+          <strong class="rail-name"><?= h($site) ?></strong>
+          <?php if ($ver !== ''): ?><span class="rail-vp mono">v<?= h($ver) ?></span><?php endif; ?>
+        </div>
         <?php if ($sub !== ''): ?><span class="rail-sub"><?= h($sub) ?></span><?php endif; ?>
       </div>
       <button type="button" class="icon ghost rail-close" id="rail-close" aria-label="Close menu"><?= icon('x') ?></button>
@@ -656,39 +663,57 @@ function page_head(string $title, string $nav = '', string $right = '', array $o
       <div class="rail-group">
         <div class="rail-lbl">Workspace</div>
         <?php if ($page === 'portal'): ?>
-        <button type="button" class="rail-item on" data-view="links" title="<?= h(t('nav.links')) ?>"><?= icon('grid') ?><span class="rail-txt"><?= h(t('nav.links')) ?></span></button>
-        <button type="button" class="rail-item" data-view="monitor" data-vsub="checks" title="<?= h(t('nav.monitor')) ?>"><?= icon('pulse') ?><span class="rail-txt"><?= h(t('nav.monitor')) ?></span></button>
+        <button type="button" class="rail-item on" data-view="links" title="Overview"><?= icon('grid') ?><span class="rail-txt">Overview</span></button>
+        <button type="button" class="rail-item" data-view="monitor" data-vsub="checks" title="Monitor &amp; Map"><?= icon('pulse') ?><span class="rail-txt">Monitor &amp; Map</span></button>
         <button type="button" class="rail-item" id="rail-starlink" data-view="monitor" data-vsub="starlink" title="Starlink"<?= $railStarlink ? '' : ' hidden' ?>><?= icon('dish') ?><span class="rail-txt">Starlink</span></button>
-        <button type="button" class="rail-item" data-view="tools" title="<?= h(t('nav.tools')) ?>"><?= icon('term') ?><span class="rail-txt"><?= h(t('nav.tools')) ?></span></button>
+        <button type="button" class="rail-item" data-view="tools" title="NetOps &amp; Tools"><?= icon('term') ?><span class="rail-txt">NetOps &amp; Tools</span></button>
         <?php else: ?>
-        <a class="rail-item" href="index.php#links" title="<?= h(t('nav.links')) ?>"><?= icon('grid') ?><span class="rail-txt"><?= h(t('nav.links')) ?></span></a>
-        <a class="rail-item" href="index.php#monitor/checks" title="<?= h(t('nav.monitor')) ?>"><?= icon('pulse') ?><span class="rail-txt"><?= h(t('nav.monitor')) ?></span></a>
+        <a class="rail-item" href="index.php#links" title="Overview"><?= icon('grid') ?><span class="rail-txt">Overview</span></a>
+        <a class="rail-item" href="index.php#monitor/checks" title="Monitor &amp; Map"><?= icon('pulse') ?><span class="rail-txt">Monitor &amp; Map</span></a>
         <?php if ($railStarlink): ?><a class="rail-item" href="index.php#monitor/starlink" title="Starlink"><?= icon('dish') ?><span class="rail-txt">Starlink</span></a><?php endif; ?>
-        <a class="rail-item" href="index.php#tools" title="<?= h(t('nav.tools')) ?>"><?= icon('term') ?><span class="rail-txt"><?= h(t('nav.tools')) ?></span></a>
+        <a class="rail-item" href="index.php#tools" title="NetOps &amp; Tools"><?= icon('term') ?><span class="rail-txt">NetOps &amp; Tools</span></a>
         <?php endif; ?>
       </div>
       <div class="rail-group">
         <div class="rail-lbl">System</div>
         <?php if ($railSec): ?>
-        <a class="rail-item<?= $page === 'security' ? ' on' : '' ?>" href="security.php" title="Security"><?= icon('shield') ?><span class="rail-txt">Security</span><?php if ($railSecGrade !== ''): ?><span class="rail-badge grade-<?= h($railSecGrade) ?>"><?= h($railSecGrade) ?></span><?php endif; ?></a>
+        <a class="rail-item<?= $page === 'security' ? ' on' : '' ?>" href="security.php" title="Security &amp; EOL"><?= icon('shield') ?><span class="rail-txt">Security &amp; EOL</span><?php if ($railSecGrade !== ''): ?><span class="rail-badge grade-<?= h($railSecGrade) ?>"><?= h($railSecGrade) ?></span><?php endif; ?></a>
         <?php endif; ?>
-        <a class="rail-item<?= $page === 'admin' && !$isStatus ? ' on' : '' ?>" href="<?= $railNews ? 'admin.php?p=news' : 'admin.php' ?>" title="<?= h(t('top.admin')) ?><?= $railNews && $ver !== '' ? ' – new in v' . h($ver) : '' ?>"><?= icon('admin') ?><span class="rail-txt"><?= h(t('top.admin')) ?></span><?php if ($railNews): ?><span class="nb-dot" title="New since last visit"></span><?php endif; ?></a>
+        <?php if ($railDns): ?>
+        <a class="rail-item<?= $isDns ? ' on' : '' ?>" href="admin.php?p=dns" title="Internal DNS"><?= icon('globe') ?><span class="rail-txt">DNS</span></a>
+        <?php endif; ?>
+        <a class="rail-item<?= $page === 'admin' && !$isStatus && !$isDns ? ' on' : '' ?>" href="<?= $railNews ? 'admin.php?p=news' : 'admin.php' ?>" title="<?= h(t('top.admin')) ?><?= $railNews && $ver !== '' ? ' – new in v' . h($ver) : '' ?>"><?= icon('admin') ?><span class="rail-txt"><?= h(t('top.admin')) ?></span><?php if ($railNews): ?><span class="nb-dot" title="New since last visit"></span><?php endif; ?></a>
         <?php if ($railStatus !== null): ?>
-        <a class="rail-item<?= $isStatus ? ' on' : '' ?>" href="admin.php?p=status" title="System status"><?= icon('server') ?><span class="rail-txt">Status</span><?php if ($stLvl === 'fail' || $stLvl === 'warn'): ?><span class="nb-dot <?= $stLvl === 'fail' ? 'dn' : 'wn' ?>"></span><?php endif; ?></a>
+        <a class="rail-item<?= $isStatus ? ' on' : '' ?>" href="admin.php?p=status" title="System Status"><?= icon('server') ?><span class="rail-txt">System Status</span><?php if ($stLvl === 'fail' || $stLvl === 'warn'): ?><span class="nb-dot <?= $stLvl === 'fail' ? 'dn' : 'wn' ?>"></span><?php endif; ?></a>
         <?php endif; ?>
       </div>
     </nav>
     <div class="rail-foot">
-      <?php if ($railStatus !== null): ?>
+      <?php if ($railTelemetry): ?>
+      <div class="rail-tele">
+        <?php foreach ($railTelemetry as $rt):
+          $rDot = ['up' => 'up', 'ok' => 'up', 'warn' => 'warn', 'down' => 'down', 'fail' => 'down'][$rt['dot'] ?? 'idle'] ?? 'idle';
+          $rTag = !empty($rt['href']) ? 'a' : 'div';
+          $rAttr = !empty($rt['href']) ? ' href="' . h((string)$rt['href']) . '"' : ''; ?>
+        <<?= $rTag ?> class="rt-row"<?= $rAttr ?> title="<?= h((string)$rt['text']) ?>"><span class="dot <?= h($rDot) ?>"></span><span class="rail-txt"><?= h((string)$rt['text']) ?></span></<?= $rTag ?>>
+        <?php endforeach; ?>
+      </div>
+      <?php elseif ($railStatus !== null): ?>
       <a class="rail-health st-<?= h($stLvl) ?>" href="admin.php?p=status" title="Open Admin → Status">
         <span class="dot <?= h($stDot) ?>"></span>
         <span class="rail-txt"><?= h((string)($railStatus['label'] ?? 'Status')) ?></span>
       </a>
       <?php elseif ($page === 'portal'): ?>
-      <button type="button" class="rail-health" id="rail-live-pill" data-view="monitor" data-vsub="checks" title="Open Monitor">
-        <span class="dot" id="rail-live-dot"></span>
-        <span class="rail-txt" id="rail-live-txt">Live status</span>
-      </button>
+      <div class="rail-tele">
+        <button type="button" class="rt-row rt-btn" id="rail-live-pill" data-view="monitor" data-vsub="checks" title="Open Monitor">
+          <span class="dot" id="rail-live-dot"></span>
+          <span class="rail-txt" id="rail-live-txt">Live status</span>
+        </button>
+        <button type="button" class="rt-row rt-btn" id="rail-vpn-pill" data-view="links" title="Site-to-site VPN status" hidden>
+          <span class="dot" id="rail-vpn-dot"></span>
+          <span class="rail-txt" id="rail-vpn-txt">VPN</span>
+        </button>
+      </div>
       <?php endif; ?>
       <div class="rail-meta">
         <span class="rail-ver mono" title="Link Portal version"><?= $ver !== '' ? 'v' . h($ver) : '' ?></span>
@@ -703,11 +728,12 @@ function page_head(string $title, string $nav = '', string $right = '', array $o
       <div class="top-lead">
         <h1 id="page-heading"><?= h($title) ?></h1>
         <?php if (!empty($opts['site_bar'])): ?><div id="site-bar" class="site-bar" hidden></div><?php endif; ?>
+        <?php if ($page === 'portal'): ?><span id="top-vpn-pill" class="top-vpn-pill" hidden></span><?php endif; ?>
       </div>
       <?= $nav ?>
       <div class="top-right">
         <?= $right ?>
-        <button type="button" id="tv-toggle" class="icon" title="TV / Wallboard mode (T)" aria-label="TV / Wallboard mode"><?= icon('tv') ?></button>
+        <button type="button" id="tv-toggle" class="tv-btn" title="TV / Wallboard mode (T)" aria-label="TV / Wallboard mode"><?= icon('tv') ?><span class="tv-lbl">TV Mode</span></button>
         <button type="button" id="theme" class="icon" title="<?= h(t('top.theme')) ?>"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg></button>
       </div>
     </header>

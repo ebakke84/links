@@ -467,8 +467,8 @@ function portal(CFG) {
     const h = $('page-heading');
     if (h) {
       h.textContent = view === 'monitor'
-        ? (subState.monitor === 'starlink' ? 'Starlink' : L('nav.monitor'))
-        : view === 'tools' ? L('nav.tools') : L('nav.links');
+        ? (subState.monitor === 'starlink' ? 'Starlink' : 'Monitor & Map')
+        : view === 'tools' ? 'NetOps & Tools' : 'Overview';
     }
     const sb = $('site-bar');
     if (sb) sb.hidden = (view !== 'links' && !(view === 'monitor' && subState.monitor === 'checks')) || siteList.length < 2;
@@ -603,19 +603,19 @@ function portal(CFG) {
     function nameOf(id) {
       if (id === 'status') return L('status.title');
       if (id === 'vuln') return L('vuln.title');
-      if (id === 'vpn') return 'Site-to-site VPN';
+      if (id === 'vpn') return 'Locations & Site-to-Site VPN Map';
       if (id.startsWith('grp:')) return id.slice(4);
       const d = (CFG.fgt?.devices || []).find((x) => 'fgt:' + x.id === id);
       if (d) return d.name;
       const u = (CFG.unifi?.ctrls || []).find((x) => 'unifi:' + x.id === id);
-      return u ? 'UniFi · ' + u.name : id;
+      return u ? 'UniFi Fleet · ' + u.name : id;
     }
     // Standardoppsett: brannmurer på halv bredde, status og sårbarheter fyller resten av raden, lenkegrupper i to kolonner
     function defaults(ids) {
       const m = {}, fgt = ids.filter((i) => i.startsWith('fgt:'));
       fgt.forEach((i) => { m[i] = 6; });
       ids.filter((i) => i.startsWith('unifi:')).forEach((i) => { m[i] = 6; });
-      if (ids.includes('vpn')) m.vpn = 6;
+      if (ids.includes('vpn')) m.vpn = 12;
       const rest = fgt.length % 2 ? 6 : 12;
       const st = ids.includes('status') && present(grid.querySelector('[data-w="status"]')), vu = ids.includes('vuln');
       if (st && vu) { m.status = rest === 6 ? 3 : 8; m.vuln = rest === 6 ? 3 : 4; }
@@ -671,7 +671,7 @@ function portal(CFG) {
       list.forEach((el, i) => { el.style.gridRowEnd = 'span ' + Math.max(1, Math.ceil((hs[i] + GAP) / ROW)); });
       const rows = new Map();
       list.forEach((el, i) => {
-        if (!el.matches('.fw-card, .w-status, .w-vuln, .w-unifi, .w-vpn') || el.classList.contains('w-fixh')) return;
+        if (!el.matches('.fw-card, .w-vuln, .w-unifi, .w-vpn') || el.classList.contains('w-fixh')) return;
         const k = el.offsetTop;
         if (!rows.has(k)) rows.set(k, []);
         rows.get(k).push(i);
@@ -849,7 +849,7 @@ function portal(CFG) {
       }));
     });
 
-    return { apply, setEditing, get editing() { return editing; } };
+    return { apply, pack, setEditing, get editing() { return editing; } };
   })();
 
   // Grupper og meldinger byttes ut uten å røre brannmur-, status- og sårbarhetswidgets
@@ -960,13 +960,18 @@ function portal(CFG) {
     }).sort((a, b) => (a.title || '').localeCompare(b.title || '', 'no'));
     if (!favs.length) { dock.hidden = true; dock.innerHTML = ''; return; }
     dock.hidden = false;
-    dock.innerHTML = `<span class="ql-lbl">${icon('star')} Quick launch</span><div class="ql-items">${favs.map((l) => {
+    dock.innerHTML = `<div class="ql-head"><span class="ql-lbl">${icon('star')} Quick Launch Favorites</span><span class="muted small">${favs.length} pinned</span></div><div class="ql-grid">${favs.map((l) => {
       const id = esc(l.id);
       const tgt = isHttp(l.url) ? ' target="_blank" rel="noopener noreferrer"' : '';
       const dot = liveStatus && hasHost(l.url) ? `<span class="dot" id="ql-dot-${id}"></span>` : '';
-      const grp = !activeSite ? `<span class="ql-grp">${esc((l.client || '').trim() || L('links.group'))}</span>` : '';
       const ms = liveStatus && hasHost(l.url) ? `<span class="lms" id="ql-ms-${id}"></span>` : '';
-      return `<a class="ql-chip" href="${esc(safeHref(l.url))}"${tgt} title="${esc(l.url)}">${dot}<span class="lic">${icon(linkIcon(l.url))}</span><span class="ql-title">${esc(l.title)}</span>${grp}${ms}</a>`;
+      const cat = l.category ? `<span class="tag ${catClass(l.category)}">${esc(l.category)}</span>` : '';
+      const grp = !activeSite ? `<span class="ql-grp">${esc((l.client || '').trim() || L('links.group'))}</span>` : '';
+      return `<a class="ql-tile" href="${esc(safeHref(l.url))}"${tgt} title="${esc(l.url)}">
+        <div class="ql-t-top">${dot}<span class="lic">${icon(linkIcon(l.url))}</span>${ms}</div>
+        <div class="ql-t-name">${esc(l.title)}</div>
+        <div class="ql-t-foot">${cat}${grp}</div>
+      </a>`;
     }).join('')}</div>`;
   }
 
@@ -1370,13 +1375,9 @@ function portal(CFG) {
     if (!card || !host || !btn) return;
     const byId = new Map(rows.map((r) => [String(r.id), r]));
     const edges = [];
-    const hasChild = new Set();
     rows.forEach((r) => {
       const pid = String(r.parent_id || '');
-      if (pid && pid !== String(r.id) && byId.has(pid)) {
-        edges.push([pid, String(r.id)]);
-        hasChild.add(pid);
-      }
+      if (pid && pid !== String(r.id) && byId.has(pid)) edges.push([pid, String(r.id)]);
     });
     const show = rows.length > 0 && (monTopoPref === 'on' || (monTopoPref === 'auto' && edges.length > 0));
     btn.hidden = !rows.length;
@@ -1384,15 +1385,15 @@ function portal(CFG) {
     card.hidden = !show;
     if (!show) { host.innerHTML = ''; return; }
 
-    const nodeW = 190, nodeH = 44, colGap = 78, rowGap = 14, padX = 18, padY = 16;
+    const nodeW = 204, nodeH = 54, gapX = 20, gapY = 42, padX = 16, padY = 12;
     const cut = (s, n) => { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
-    const badgeTxt = (m) => (m.st === 'up' && m.ms != null && m.type !== 'unifi' ? fmtMs(m.ms) + ' ms' : (MON_NO[m.st] || m.st));
+    const pillTxt = (m) => (m.st === 'up' && m.ms != null && m.type !== 'unifi' ? fmtMs(m.ms) + ' ms' : (MON_NO[m.st] || m.st));
+    const subTxt = (m) => (m.st === 'unreach' ? 'Alerts suppressed' : m.st === 'down' ? (m.err || 'No response') : (m.target || m.host || ''));
 
     if (edges.length > 0) {
-      // Bare ta med noder som inngår i minst én avhengighet
       const used = new Set();
       edges.forEach(([p, c]) => { used.add(p); used.add(c); });
-      const active = rows.filter((r) => used.has(String(r.id))).slice(0, 28);
+      const active = rows.filter((r) => used.has(String(r.id))).slice(0, 24);
       const activeIds = new Set(active.map((r) => String(r.id)));
       const aEdges = edges.filter(([p, c]) => activeIds.has(p) && activeIds.has(c));
       const parentOf = new Map();
@@ -1408,76 +1409,83 @@ function portal(CFG) {
         return d;
       };
       active.forEach((r) => getDepth(String(r.id)));
-      const cols = new Map();
+      const levels = new Map();
       active.forEach((r) => {
         const d = Math.min(3, depth.get(String(r.id)) || 0);
-        if (!cols.has(d)) cols.set(d, []);
-        cols.get(d).push(r);
+        if (!levels.has(d)) levels.set(d, []);
+        levels.get(d).push(r);
       });
-      const colKeys = [...cols.keys()].sort((a, b) => a - b);
-      const maxRows = Math.max(1, ...colKeys.map((k) => cols.get(k).length));
-      const svgW = padX * 2 + colKeys.length * nodeW + Math.max(0, colKeys.length - 1) * colGap;
-      const svgH = padY * 2 + maxRows * nodeH + Math.max(0, maxRows - 1) * rowGap;
+      // Sort nodes within each level so problem branches appear cleanly together
+      const lvKeys = [...levels.keys()].sort((a, b) => a - b);
+      lvKeys.forEach((lk) => {
+        levels.get(lk).sort((a, b) => String(parentOf.get(String(a.id)) || a.name).localeCompare(String(parentOf.get(String(b.id)) || b.name)));
+      });
+      const maxCols = Math.max(1, ...lvKeys.map((k) => levels.get(k).length));
+      const svgW = padX * 2 + maxCols * nodeW + Math.max(0, maxCols - 1) * gapX;
+      const svgH = padY * 2 + lvKeys.length * nodeH + Math.max(0, lvKeys.length - 1) * gapY;
       const pos = new Map();
-      colKeys.forEach((ck, ci) => {
-        const list = cols.get(ck);
-        const colH = list.length * nodeH + Math.max(0, list.length - 1) * rowGap;
-        const startY = (svgH - colH) / 2;
-        const x = padX + ci * (nodeW + colGap);
-        list.forEach((m, ri) => pos.set(String(m.id), { x, y: startY + ri * (nodeH + rowGap), m }));
+      lvKeys.forEach((lk, li) => {
+        const list = levels.get(lk);
+        const rowW = list.length * nodeW + Math.max(0, list.length - 1) * gapX;
+        const startX = (svgW - rowW) / 2;
+        const y = padY + li * (nodeH + gapY);
+        list.forEach((m, ri) => pos.set(String(m.id), { x: startX + ri * (nodeW + gapX), y, m }));
       });
       const paths = aEdges.map(([p, c]) => {
         const a = pos.get(p), b = pos.get(c);
         if (!a || !b) return '';
-        const x1 = a.x + nodeW, y1 = a.y + nodeH / 2, x2 = b.x, y2 = b.y + nodeH / 2;
-        const cx = (x1 + x2) / 2;
-        return `<path class="topo-edge st-${esc(b.m.st)}" d="M${x1},${y1} C${cx},${y1} ${cx},${y2} ${x2},${y2}"/>`;
+        const x1 = a.x + nodeW / 2, y1 = a.y + nodeH, x2 = b.x + nodeW / 2, y2 = b.y;
+        const cy = (y1 + y2) / 2;
+        return `<path class="topo-edge st-${esc(b.m.st)}" d="M${x1},${y1} C${x1},${cy} ${x2},${cy} ${x2},${y2}"/>`;
       }).join('');
       const nodes = [...pos.values()].map(({ x, y, m }) => `
         <g class="topo-node st-${esc(m.st)}" data-mon="${esc(m.id)}" transform="translate(${x},${y})" tabindex="0" role="button" aria-label="${esc(m.name)} – ${esc(MON_NO[m.st] || m.st)}">
           <rect width="${nodeW}" height="${nodeH}" rx="10"/>
-          <circle class="tn-dot" cx="16" cy="${nodeH / 2}" r="4.5"/>
-          <text class="tn-name" x="28" y="19">${esc(cut(m.name, 19))}</text>
-          <text class="tn-sub" x="28" y="33">${esc(badgeTxt(m))}</text>
+          <circle class="tn-dot" cx="14" cy="20" r="4"/>
+          <text class="tn-name" x="24" y="24">${esc(cut(m.name, 14))}</text>
+          <text class="tn-pill" x="${nodeW - 10}" y="23" text-anchor="end">${esc(cut(pillTxt(m), 9))}</text>
+          <text class="tn-sub" x="14" y="42">${esc(cut(subTxt(m), 26))}</text>
         </g>`).join('');
-      if (meta) meta.textContent = `${active.length} nodes · ${aEdges.length} dependency link${aEdges.length === 1 ? '' : 's'}${used.size > 28 ? ` (showing first 28 of ${used.size})` : ''}`;
-      host.innerHTML = `<svg class="topo-svg" viewBox="0 0 ${svgW} ${svgH}" role="img" aria-label="Dependency topology">${paths}${nodes}</svg>`;
+      const impacted = active.filter((r) => r.st === 'down' || r.st === 'unreach' || r.st === 'warn').length;
+      if (meta) meta.textContent = impacted ? `${impacted} node${impacted === 1 ? '' : 's'} impacted · ${active.length} total` : `${active.length} nodes · ${aEdges.length} dependency link${aEdges.length === 1 ? '' : 's'}`;
+      host.innerHTML = `<svg class="topo-svg" width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" role="img" aria-label="Live Dependency Topology">${paths}${nodes}</svg>`;
       return;
     }
 
-    // Reservevisning når bruker åpner Topology uten eksplisitte parent-avhengigheter
+    // Gruppebasert oversikt når ingen eksplisitte parent-avhengigheter er satt
     const groups = new Map();
     rows.forEach((m) => { const g = m.group || m.host || 'Checks'; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(m); });
-    const gList = [...groups.entries()].slice(0, 12);
-    const svgW = padX * 2 + nodeW * 2 + colGap;
-    const svgH = Math.max(96, padY * 2 + gList.length * nodeH + Math.max(0, gList.length - 1) * rowGap);
-    const rx = padX, ry = (svgH - nodeH) / 2;
-    const gx = padX + nodeW + colGap;
-    const totalH = gList.length * nodeH + Math.max(0, gList.length - 1) * rowGap;
-    const startY = (svgH - totalH) / 2;
+    const gList = [...groups.entries()].slice(0, 6);
+    const svgW = padX * 2 + Math.max(1, gList.length) * nodeW + Math.max(0, gList.length - 1) * gapX;
+    const svgH = padY * 2 + nodeH * 2 + gapY;
+    const rx = (svgW - nodeW) / 2, ry = padY;
+    const rowW = gList.length * nodeW + Math.max(0, gList.length - 1) * gapX;
+    const startX = (svgW - rowW) / 2, gy = padY + nodeH + gapY;
     const paths = [], nodes = [];
     gList.forEach(([name, list], i) => {
-      const y = startY + i * (nodeH + rowGap);
-      const bad = list.filter((x) => x.st === 'down' || x.st === 'unreach').length;
-      const wn = list.filter((x) => x.st === 'warn').length;
+      const x = startX + i * (nodeW + gapX);
+      const bad = list.filter((z) => z.st === 'down' || z.st === 'unreach').length;
+      const wn = list.filter((z) => z.st === 'warn').length;
       const st = bad ? 'down' : wn ? 'warn' : 'up';
-      const x1 = rx + nodeW, y1 = ry + nodeH / 2, x2 = gx, y2 = y + nodeH / 2, cx = (x1 + x2) / 2;
-      paths.push(`<path class="topo-edge st-${st}" d="M${x1},${y1} C${cx},${y1} ${cx},${y2} ${x2},${y2}"/>`);
-      nodes.push(`<g class="topo-node topo-grp st-${st}" data-tgrp="${esc(name)}" transform="translate(${gx},${y})" tabindex="0" role="button">
+      const x1 = rx + nodeW / 2, y1 = ry + nodeH, x2 = x + nodeW / 2, y2 = gy, cy = (y1 + y2) / 2;
+      paths.push(`<path class="topo-edge st-${st}" d="M${x1},${y1} C${x1},${cy} ${x2},${cy} ${x2},${y2}"/>`);
+      nodes.push(`<g class="topo-node topo-grp st-${st}" data-tgrp="${esc(name)}" transform="translate(${x},${gy})" tabindex="0" role="button">
         <rect width="${nodeW}" height="${nodeH}" rx="10"/>
-        <circle class="tn-dot" cx="16" cy="${nodeH / 2}" r="4.5"/>
-        <text class="tn-name" x="28" y="19">${esc(cut(name, 19))}</text>
-        <text class="tn-sub" x="28" y="33">${list.length - bad - wn} up${bad ? ` · ${bad} down` : ''}${wn ? ` · ${wn} warn` : ''}</text>
+        <circle class="tn-dot" cx="14" cy="20" r="4"/>
+        <text class="tn-name" x="24" y="24">${esc(cut(name, 16))}</text>
+        <text class="tn-pill" x="${nodeW - 10}" y="23" text-anchor="end">${bad ? bad + ' dn' : wn ? wn + ' wn' : 'UP'}</text>
+        <text class="tn-sub" x="14" y="42">${list.length - bad - wn}/${list.length} healthy</text>
       </g>`);
     });
     const rootNode = `<g class="topo-node st-up" transform="translate(${rx},${ry})">
       <rect width="${nodeW}" height="${nodeH}" rx="10"/>
-      <circle class="tn-dot" cx="16" cy="${nodeH / 2}" r="4.5"/>
-      <text class="tn-name" x="28" y="19">Link Portal</text>
-      <text class="tn-sub" x="28" y="33">${rows.length} checks</text>
+      <circle class="tn-dot" cx="14" cy="20" r="4"/>
+      <text class="tn-name" x="24" y="24">Link Portal</text>
+      <text class="tn-pill" x="${nodeW - 10}" y="23" text-anchor="end">${rows.length}</text>
+      <text class="tn-sub" x="14" y="42">Set parent checks for chains</text>
     </g>`;
-    if (meta) meta.textContent = `${gList.length} groups · set parent checks in Admin → Monitoring for dependency chains`;
-    host.innerHTML = `<svg class="topo-svg" viewBox="0 0 ${svgW} ${svgH}" role="img" aria-label="Monitor group topology">${paths.join('')}${rootNode}${nodes.join('')}</svg>`;
+    if (meta) meta.textContent = `${gList.length} groups · set parent checks in Admin → Monitoring for chains`;
+    host.innerHTML = `<svg class="topo-svg" width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" role="img" aria-label="Monitor group topology">${paths.join('')}${rootNode}${nodes.join('')}</svg>`;
   }
   $('mon-topo-btn')?.addEventListener('click', () => {
     const shown = !$('mon-topo-card').hidden;
@@ -1551,7 +1559,7 @@ function portal(CFG) {
         <td><span class="badge ${MON_CLS[m.st] || ''}" title="${esc(m.st === 'unreach' && m.parent ? 'Depends on ' + m.parent + ', which is down' : m.err || '')}">${MON_NO[m.st] || esc(m.st)}</span>${m.maint ? `<span class="tag maint" title="${esc('Maintenance window: ' + m.maint + ' – no notifications')}">MAINT</span>` : ''}</td>
         <td><span class="mon-name">${esc(m.name)}</span> <span class="tag mon-type">${esc(m.type === 'unifi' ? (m.model || 'UniFi') : m.type.toUpperCase())}</span>${cert !== null && cert < 30 ? ` <span class="tag ${cert < 14 ? 'gone' : 'warn'}" title="Certificate expires">${cert < 0 ? 'cert. expired' : 'cert. ' + cert + ' d'}</span>` : ''}${m.st === 'down' && m.err ? `<div class="small bad">${esc(m.err)}</div>` : ''}${m.st === 'unreach' && m.parent ? `<div class="small muted">Depends on ${esc(m.parent)}, which is down</div>` : ''}</td>
         <td class="mono small">${m.url ? `<a href="${esc(safeHref(m.url))}" target="_blank" rel="noopener noreferrer">${esc(m.target)}</a>` : esc(m.target)}</td>
-        <td class="nowrap"><canvas class="spark" id="msp-${esc(m.id)}"></canvas> <span class="small muted mono">${m.type === 'unifi' ? 'controller' : m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</span></td>
+        <td class="nowrap">${m.type === 'unifi' ? '<span class="small muted mono">via controller</span>' : `<canvas class="spark" id="msp-${esc(m.id)}"></canvas> <span class="small muted mono">${m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</span>`}</td>
         <td class="mon-up">${barsHtml(m.id)}</td>
         <td class="small muted nowrap" title="${m.since ? esc(new Date(m.since * 1000).toLocaleString('en-GB')) : ''}">${m.st === 'off' ? '' : fmtAgo(m.since)}</td></tr>`;
       });
@@ -2438,13 +2446,21 @@ function portal(CFG) {
         <div class="uf-k ${down ? 'bad' : ''}"><b>${down}</b><span>offline</span></div>
         <div class="uf-k"><b>${cl == null ? '–' : cl}</b><span>clients</span></div>
         <div class="uf-k ${upd ? 'warn' : ''}"><b>${upd}</b><span>firmware updates</span></div></div>`;
-    h += '<div class="uf-sites">' + c.sites.map((s) => {
+    h += '<div class="uf-sites uf-fleet">' + c.sites.map((s) => {
       const pct = s.devices ? Math.round((s.online / s.devices) * 100) : 0;
       const kinds = Object.entries(s.kinds).filter(([, n]) => n).map(([k, n]) => `${n} ${UF_KIND[k] || k}${n > 1 && k !== 'switch' ? 's' : n > 1 ? 'es' : ''}`).join(' · ');
-      return `<button type="button" class="uf-site${s.down_n ? ' bad' : ''}" data-ufsite="${esc(s.name)}" data-ufsite-id="${esc(s.id)}" title="${esc(kinds)} – click for history and devices">
-          <span class="dot ${s.down_n ? 'down' : s.devices ? 'up' : ''}"></span><span class="uf-sn">${esc(s.name)}</span>
-          <span class="uf-bar"><i data-pct="${pct}"></i></span><span class="uf-num mono">${s.online}/${s.devices}</span>
-          <span class="uf-cl muted">${s.clients == null ? '' : s.clients + ' clients'}</span>${s.updates ? `<span class="tag warn" title="Devices with a firmware update available">${s.updates} upd.</span>` : '<span></span>'}<span class="uf-st ${s.down_n ? 'dn' : s.devices ? 'ok' : ''}">${s.down_n ? s.down_n + ' offline' : s.devices ? 'Healthy' : 'No devices'}</span></button>`
+      const pctCls = s.down_n ? (pct < 80 ? 'dn' : 'wn') : 'ok';
+      return `<button type="button" class="uf-site uf-row-v2${s.down_n ? ' bad' : ''}" data-ufsite="${esc(s.name)}" data-ufsite-id="${esc(s.id)}" title="${esc(kinds)} – click for history and devices">
+          <div class="uf-r-top">
+            <span class="uf-sn"><span class="dot ${s.down_n ? 'down' : s.devices ? 'up' : ''}"></span>${esc(s.name)}</span>
+            <span class="uf-r-right"><span class="uf-pct mono ${pctCls}">${s.devices ? pct + '%' : '–'}</span><span class="uf-st ${s.down_n ? 'dn' : s.devices ? 'ok' : ''}">${s.down_n ? s.down_n + ' offline' : s.devices ? 'Healthy' : 'Empty'}</span></span>
+          </div>
+          <span class="uf-bar"><i class="${pctCls}" data-pct="${pct}"></i></span>
+          <div class="uf-r-sub muted small">
+            <span>${esc(kinds || 'No devices')}${s.clients != null ? ` · ${s.clients} clients` : ''}</span>
+            ${s.updates ? `<span class="tag warn" title="Devices with a firmware update available">${s.updates} FW upd.</span>` : `<span class="mono">${s.online}/${s.devices} online</span>`}
+          </div>
+        </button>`
         + (s.down.length ? '<ul class="uf-down">' + s.down.map((d) => `<li><span class="tag gone">${esc(d.state)}</span> ${esc(d.name)} <span class="muted">${esc(d.model)}${d.ip ? ' · ' + esc(d.ip) : ''}</span></li>`).join('') + (s.down_n > s.down.length ? `<li class="muted">+ ${s.down_n - s.down.length} more</li>` : '') + '</ul>' : '');
     }).join('') + '</div>';
     return h;
@@ -2553,70 +2569,76 @@ function portal(CFG) {
 
   function renderVpnMap(devs) {
     const card = $('w-vpn'), bodyEl = $('vpn-body'), sum = $('vpn-sum');
-    if (!card || !bodyEl) return;
+    const topPill = $('top-vpn-pill'), railPill = $('rail-vpn-pill'), railDot = $('rail-vpn-dot'), railTxt = $('rail-vpn-txt');
     const hubs = (devs || []).filter((d) => d && d.ok && d.vpn && Object.keys(d.vpn).length > 0);
-    const wasHidden = card.hidden;
     if (!hubs.length) {
-      card.hidden = true;
-      bodyEl.innerHTML = '';
-      if (!wasHidden) Dash.apply();
+      if (card) { const was = card.hidden; card.hidden = true; if (bodyEl) bodyEl.innerHTML = ''; if (!was) Dash.apply(); }
+      if (topPill) topPill.hidden = true;
+      if (railPill) railPill.hidden = true;
       return;
     }
     let total = 0, up = 0;
     hubs.forEach((h) => Object.values(h.vpn).forEach((v) => { total++; if (v) up++; }));
+    const down = total - up;
+    if (topPill) {
+      topPill.hidden = false;
+      topPill.className = 'top-vpn-pill ' + (down ? 'warn' : 'ok');
+      topPill.innerHTML = `<span class="dot ${down ? 'warn' : 'up'}"></span>${down ? `${down} VPN Down` : 'All VPNs Up'}`;
+      topPill.title = `${up} of ${total} IPsec tunnels up`;
+    }
+    if (railPill && railDot && railTxt) {
+      railPill.hidden = false;
+      railDot.className = 'dot ' + (down ? 'warn' : 'up');
+      railTxt.textContent = down ? `VPN · ${up}/${total} up (${down} down)` : `VPN · ${up}/${total} tunnels up`;
+    }
+    if (!card || !bodyEl) return;
+    const wasHidden = card.hidden;
     card.hidden = false;
     if (sum) sum.textContent = `${up} / ${total} tunnel${total === 1 ? '' : 's'} up`;
 
-    // Samle alle unike tunnel-endepunkter på høyre side
     const peerMap = new Map();
-    const edges = [];
     hubs.forEach((h) => {
       Object.entries(h.vpn).forEach(([peer, isUp]) => {
         const key = peer.toLowerCase();
-        if (!peerMap.has(key)) peerMap.set(key, { name: peer, up: !!isUp, fw: h.id });
-        else if (!isUp) peerMap.get(key).up = false;
-        edges.push({ fw: h.id, peer: key, up: !!isUp });
+        if (!peerMap.has(key)) peerMap.set(key, { name: peer, up: !!isUp, fw: h.id, hubs: [h.name] });
+        else {
+          const cur = peerMap.get(key);
+          if (!isUp) cur.up = false;
+          if (!cur.hubs.includes(h.name)) cur.hubs.push(h.name);
+        }
       });
     });
-    const peers = [...peerMap.entries()].sort((a, b) => (a[1].up === b[1].up ? a[1].name.localeCompare(b[1].name) : (a[1].up ? 1 : -1)));
-    const nodeW = 164, nodeH = 38, padX = 12, padY = 12, gapY = 10, colGap = 110;
-    const svgW = padX * 2 + nodeW * 2 + colGap;
-    const leftH = hubs.length * nodeH + Math.max(0, hubs.length - 1) * gapY;
-    const rightH = peers.length * nodeH + Math.max(0, peers.length - 1) * gapY;
-    const svgH = padY * 2 + Math.max(leftH, rightH);
-    const cut = (s, n) => { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+    const peers = [...peerMap.values()].sort((a, b) => (a.up === b.up ? a.name.localeCompare(b.name) : (a.up ? 1 : -1)));
 
-    const hubPos = new Map();
-    const hStart = (svgH - leftH) / 2;
-    hubs.forEach((h, i) => hubPos.set(h.id, { x: padX, y: hStart + i * (nodeH + gapY), d: h }));
-
-    const peerPos = new Map();
-    const pStart = (svgH - rightH) / 2;
-    peers.forEach(([k, p], i) => peerPos.set(k, { x: padX + nodeW + colGap, y: pStart + i * (nodeH + gapY), p }));
-
-    const pathSvg = edges.map((e) => {
-      const a = hubPos.get(e.fw), b = peerPos.get(e.peer);
-      if (!a || !b) return '';
-      const x1 = a.x + nodeW, y1 = a.y + nodeH / 2, x2 = b.x, y2 = b.y + nodeH / 2, cx = (x1 + x2) / 2;
-      return `<path class="vpn-edge ${e.up ? 'up' : 'down'}" d="M${x1},${y1} C${cx},${y1} ${cx},${y2} ${x2},${y2}"/>`;
+    const hubCards = hubs.map((h) => {
+      const hDown = h.vpn_down?.length > 0;
+      const primaryWan = (h.ifs || [])[0];
+      const sl = h.starlink;
+      const wanLine = sl && sl.ok
+        ? `Starlink ${sl.lat != null ? Math.round(sl.lat) + ' ms' : ''}${primaryWan ? ' + ' + primaryWan.name : ''}`
+        : primaryWan ? `${primaryWan.alias || primaryWan.name}${primaryWan.in != null ? ' · ↓ ' + fmtBps(primaryWan.in) : ''}` : fmtModel(h.serial) || 'FortiGate';
+      const slaBest = (h.sla || []).filter((q) => q.up && q.lat != null);
+      const latTxt = slaBest.length ? Math.round(Math.min(...slaBest.map((q) => q.lat))) + ' ms SD-WAN' : '';
+      return `<button type="button" class="vpn-card is-hub ${hDown ? 'down' : 'up'}" data-fw="${esc(h.id)}">
+        <div class="vc-top"><span class="vc-name">${icon(sl ? 'dish' : 'site')} ${esc(h.name)}</span><span class="vc-tag">HUB</span><span class="dot ${hDown ? 'warn' : 'up'}"></span></div>
+        <div class="vc-meta muted small">${esc(wanLine)}</div>
+        <div class="vc-foot mono small"><span>${h.vpn_up}/${h.vpn_total} tunnels</span>${latTxt ? `<span>${esc(latTxt)}</span>` : `<span>${nf.format(h.sessions || 0)} ses</span>`}</div>
+      </button>`;
     }).join('');
-    const hubSvg = [...hubPos.values()].map(({ x, y, d }) => {
-      const hDown = d.vpn_down?.length > 0;
-      return `<g class="vpn-node vpn-hub ${hDown ? 'down' : 'up'}" data-fw="${esc(d.id)}" transform="translate(${x},${y})" tabindex="0" role="button" aria-label="${esc(d.name)} IPsec hub">
-        <rect width="${nodeW}" height="${nodeH}" rx="10"/>
-        <circle class="vn-dot" cx="15" cy="${nodeH / 2}" r="4"/>
-        <text class="vn-name" x="26" y="17">${esc(cut(d.name, 16))}</text>
-        <text class="vn-sub" x="26" y="30">${d.vpn_up}/${d.vpn_total} up</text>
-      </g>`;
-    }).join('');
-    const peerSvg = [...peerPos.values()].map(({ x, y, p }) => `
-      <g class="vpn-node ${p.up ? 'up' : 'down'}" data-fw="${esc(p.fw)}" transform="translate(${x},${y})" tabindex="0" role="button" aria-label="${esc(p.name)} – ${p.up ? 'UP' : 'DOWN'}">
-        <rect width="${nodeW}" height="${nodeH}" rx="10"/>
-        <circle class="vn-dot" cx="15" cy="${nodeH / 2}" r="4"/>
-        <text class="vn-name" x="26" y="17">${esc(cut(p.name, 14))}</text>
-        <text class="vn-sub" x="26" y="30">${p.up ? 'IPsec UP' : 'IPsec DOWN'}</text>
-      </g>`).join('');
-    bodyEl.innerHTML = `<svg class="vpn-svg" viewBox="0 0 ${svgW} ${svgH}" role="img" aria-label="Site-to-site IPsec VPN map">${pathSvg}${hubSvg}${peerSvg}</svg>`;
+
+    const peerCards = peers.map((p) => `<button type="button" class="vpn-card is-peer ${p.up ? 'up' : 'down'}" data-fw="${esc(p.fw)}">
+          <div class="vc-top"><span class="vc-name">${icon('vpn')} ${esc(p.name)}</span><span class="vpn-pill ${p.up ? 'up' : 'down'}">${p.up ? 'UP' : 'DOWN'}</span></div>
+          <div class="vc-meta muted small">${p.up ? 'Tunnel healthy' : 'Tunnel down'}</div>
+          <div class="vc-foot mono small"><span>via ${esc(p.hubs.slice(0, 2).join(', '))}</span></div>
+        </button>`).join('');
+
+    const trunkCls = down ? 'down' : 'up';
+    const trunkLbl = down ? `IPsec · ${down} down` : `IPsec · ${up}/${total} up`;
+    bodyEl.innerHTML = `<div class="vpn-hero">
+      <div class="vpn-hubs">${hubCards}</div>
+      <div class="vpn-trunk ${trunkCls}"><span class="vpn-pill ${trunkCls}">${esc(trunkLbl)}</span></div>
+      <div class="vpn-peers">${peerCards}</div>
+    </div>`;
     if (wasHidden) Dash.apply(); else Dash.pack();
   }
   $('vpn-body')?.addEventListener('click', (e) => {
@@ -2783,7 +2805,7 @@ function portal(CFG) {
         <div><span>Obstructed</span><b class="${(sl.obs ?? 0) > 0.01 ? 'wn' : ''}">${fmtPct(sl.obs != null ? sl.obs * 100 : null, 2)}</b><small>${sl.cob ? 'right now' : sl.obs_int ? 'about every ' + Math.round(sl.obs_int / 60) + ' min' : 'of the sky'}</small>${hs ? kpiSpark(hs.obs, 'c-wn') : ''}</div>
         <div><span>Down / up</span><b>${fmtBps(sl.down)}</b><small>up ${fmtBps(sl.up)}</small>${hs ? kpiSpark(hs.down, 'c-in') : ''}</div>
         <div><span>GPS status</span><b class="${sl.gps_ok === false ? 'wn' : ''}">${sl.gps_ok === false ? 'Invalid' : 'Valid'}</b><small>${sl.gps_sats ?? '–'} satellites</small></div>
-        <div><span>Dish</span><b class="sm mono">${esc((sl.sw || '–').split('.').slice(0, 3).join('.'))}</b><small>${esc(sl.hw || '')}${sl.eth ? ' · ' + sl.eth + ' Mbit/s ethernet' : ''}</small></div>
+        <div><span>Dish</span><b class="sm mono">${esc((sl.sw || '–').split('.').slice(0, 3).join('.'))}</b><small>${esc(sl.hw || '')}${sl.eth ? ' · ' + sl.eth + ' Mbit/s' : ''}</small></div>
       </div>
       ${sl.alerts?.length || sl.outage ? `<div class="fd-alerts">${sl.outage ? `<span class="tag gone">Out: ${esc(sl.outage.cause)}${sl.outage.dur ? ' · ' + Math.round(sl.outage.dur) + ' s' : ''}</span>` : ''}${(sl.alerts || []).map((a) => `<span class="tag warn">${esc(a)}</span>`).join('')}</div>` : ''}
       ` : `<p class="fd-note small bad">Cannot reach the dish: ${esc(sl.error || '')}</p>`}
@@ -3162,6 +3184,16 @@ function portal(CFG) {
       const avail = h.ok.map((v) => (v == null ? null : Math.round(v * 1000) / 10));
       const ev = (d.events || []).map((e) => `<li><span class="muted small nowrap">${esc(new Date(e.t * 1000).toLocaleString('en-GB', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))}</span> <span class="badge ${MON_CLS[e.st] || ''}">${MON_NO[e.st] || esc(e.st)}</span> <span class="small">${esc(e.msg)}</span></li>`).join('');
       const cert = m.cert_end ? new Date(m.cert_end * 1000).toLocaleDateString('en-GB') : null;
+      const msVals = (h.ms || []).filter((v) => v != null && Number.isFinite(Number(v))).map(Number);
+      const msMin = msVals.length ? Math.min(...msVals) : null;
+      const msAvg = msVals.length ? msVals.reduce((a, b) => a + b, 0) / msVals.length : null;
+      const msMax = msVals.length ? Math.max(...msVals) : null;
+      const statsBar = msVals.length > 1
+        ? `<div class="md-stats"><div><span>Min</span><b>${fmtMs(msMin)} ms</b></div><div><span>Avg</span><b>${fmtMs(msAvg)} ms</b></div><div><span>Max</span><b>${fmtMs(msMax)} ms</b></div></div>`
+        : '';
+      const parentPill = m.parent
+        ? `<div class="md-parent">${icon('topo')} Parent: <b>${esc(m.parent)}</b></div>`
+        : '';
       $('md-body').innerHTML = `<div class="md-kpis">
           <div><span>Status</span><b class="${MON_CLS[m.st] || ''}">${MON_NO[m.st] || '–'}</b><small>${m.since ? 'since ' + esc(new Date(m.since * 1000).toLocaleString('en-GB', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })) : ''}</small></div>
           <div><span>Response now</span><b>${m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</b><small>${esc(m.err || '')}</small></div>
@@ -3169,9 +3201,11 @@ function portal(CFG) {
           ${cert ? `<div><span>Certificate</span><b>${esc(cert)}</b><small>expires</small></div>` : ''}
         </div>
         ${h.t.length > 1 ? lineChart('Response time', h.t, [{ name: 'Response time', cls: 'c-in', v: h.ms }], 'ms', { area: true, ok: okBin, w, range: mdRange })
+                         + statsBar
                          + lineChart('Availability', h.t, [{ name: 'Up', cls: 'c-cpu', v: avail }], '%', { max: 100, ok: okBin, w, h: 120, range: mdRange })
                          : '<p class="muted small">Not enough measurements in the period yet.</p>'}
-        <h3>Events</h3>${ev ? `<ul class="md-events">${ev}</ul>` : '<p class="muted small">No changes recorded.</p>'}`;
+        ${parentPill}
+        <h3>Activity &amp; Events</h3>${ev ? `<ul class="md-events">${ev}</ul>` : '<p class="muted small">No changes recorded.</p>'}`;
     } catch (e) { $('md-body').innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
   }
   if (monDlg) {
