@@ -549,6 +549,56 @@ if ($t === 'oversikt'):
     <?php if ($agOff): ?><p class="small bad"><?= count($agOff) ?> <?= count($agOff) > 1 ? 'agents have' : 'agent has' ?> had no contact for over 10 minutes: <?= h(implode(', ', array_map('agent_display', array_slice($agOff, 0, 6)))) ?></p><?php endif; ?>
   </div>
 
+  <?php
+  // Kommende EOL-nedtelling (OS fra agenter + FortiOS fra brannmurer), sortert etter færrest dager igjen
+  require_once __DIR__ . '/eol.php';
+  $eolRows = [];
+  foreach (agents_list() as $ag) {
+      $ad = agent_data($ag['id']) ?? [];
+      $meta = (array)($ad['meta'] ?? []);
+      if (!$meta && !empty($ad['os'])) {
+          $os = (array)$ad['os'];
+          $meta = ['os_family' => 'linux', 'os_id' => strtolower((string)($os['name'] ?? '')), 'os_version' => (string)($os['ver'] ?? ''), 'os_name' => trim(($os['name'] ?? '') . ' ' . ($os['ver'] ?? ''))];
+      }
+      if ($meta && ($eo = agent_eol($meta))) {
+          $left = (int)floor(($eo['ts'] - time()) / 86400);
+          $eolRows[] = ['name' => agent_display($ag), 'what' => trim((string)($meta['os_name'] ?? '') ?: ucfirst((string)($eo['product'] ?? '')) . ' ' . (string)($eo['cycle'] ?? '')),
+                        'date' => $eo['date'], 'ts' => $eo['ts'], 'left' => $left, 'href' => '?t=agents&id=' . $ag['id']];
+      }
+  }
+  foreach (fgt_devices() as $fd) {
+      $fc = read_json('fgt-cache-' . preg_replace('/[^a-z0-9]/', '', $fd['id']) . '.json', []);
+      $ver = (string)($fc['view']['version'] ?? '');
+      if ($ver !== '' && preg_match('/v?(\d+\.\d+)/', $ver, $br) && ($eo = eol_lookup('fortios', $br[1]))) {
+          $left = (int)floor(($eo['ts'] - time()) / 86400);
+          $eolRows[] = ['name' => $fd['name'], 'what' => 'FortiOS ' . ltrim($ver, 'v'), 'date' => $eo['date'], 'ts' => $eo['ts'], 'left' => $left, 'href' => 'admin.php?p=fgt'];
+      }
+  }
+  usort($eolRows, fn($a, $b) => $a['left'] <=> $b['left']);
+  if ($eolRows): ?>
+  <div class="card sec-eol-card">
+    <div class="card-head">
+      <h2>Upcoming EOL <?= help('End-of-life countdown for agent operating systems and FortiOS branches (from endoflife.date + built-in fallback table).') ?></h2>
+      <span class="muted small"><?= count($eolRows) ?> tracked</span>
+    </div>
+    <ul class="eol-list">
+      <?php foreach (array_slice($eolRows, 0, 8) as $er):
+        $cls = $er['left'] < 0 ? 'bad' : ($er['left'] <= 90 ? 'warn' : ($er['left'] <= 180 ? 'info' : 'ok'));
+        $rem = $er['left'] < 0 ? 'Ended ' . abs($er['left']) . ' d ago'
+             : ($er['left'] >= 730 ? round($er['left'] / 365, 1) . ' yr left'
+             : ($er['left'] >= 120 ? (int)round($er['left'] / 30) . ' mo left' : $er['left'] . ' d left')); ?>
+      <li class="eol-row">
+        <div class="eol-l">
+          <a href="<?= h($er['href']) ?>"><strong><?= h($er['name']) ?></strong></a>
+          <span class="muted small"><?= h($er['what']) ?> · <?= h(date('d.m.Y', $er['ts'])) ?></span>
+        </div>
+        <span class="eol-pill <?= $cls ?> mono"><?= h($rem) ?></span>
+      </li>
+      <?php endforeach; ?>
+    </ul>
+  </div>
+  <?php endif; ?>
+
   <?php if ($orgs['customers']):
     $perC = [];
     foreach ($open as $x) { $c = $x['customer'] ?? ''; $perC[$c][$x['severity']] = ($perC[$c][$x['severity']] ?? 0) + 1; } ?>

@@ -1628,6 +1628,8 @@ svg.trend path[class^="tr-"] { fill:none; stroke-width:1.6; stroke-linejoin:roun
 .mon-topo-card { padding:14px 16px; margin-bottom:14px; }
 .topo-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:8px; }
 .topo-title-grp { display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; }
+.topo-head-r { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.topo-ok { display:inline-flex; align-items:center; gap:10px; padding:10px 14px; border-radius:10px; background:var(--upb); border:1px solid color-mix(in srgb, var(--up) 26%, transparent); font-size:12.5px; color:var(--fg); }
 .mon-topo { overflow-x:auto; padding:4px 0 2px; text-align:center; }
 .topo-svg { display:inline-block; max-width:none; height:auto; }
 .topo-edge { fill:none; stroke:var(--line-hi); stroke-width:2; opacity:.62; }
@@ -1664,13 +1666,38 @@ svg.trend path[class^="tr-"] { fill:none; stroke-width:1.6; stroke-linejoin:roun
 .mon-tbl-wrap { overflow-x:auto; -webkit-overflow-scrolling:touch; }
 .mon-tbl th:nth-child(4) { width:196px; }
 
-/* Monitor detail modal Min/Avg/Max & Parent pill */
+/* Monitor detail modal Min/Avg/Max, clickable Parent pill & Mute button */
 .md-stats { display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; margin:-4px 0 12px; padding:8px 10px; border-radius:10px; background:var(--hov); border:1px solid var(--line); }
 .md-stats > div { display:flex; flex-direction:column; align-items:center; gap:1px; }
 .md-stats span { font-size:10px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); }
 .md-stats b { font-size:13.5px; font-variant-numeric:tabular-nums; }
-.md-parent { display:inline-flex; align-items:center; gap:7px; margin:10px 0 2px; padding:5px 11px; border-radius:999px; font-size:12px; color:var(--up); background:var(--upb); border:1px solid color-mix(in srgb, var(--up) 28%, transparent); }
-.md-parent svg.i { width:13px; height:13px; }
+.md-parent { display:inline-flex; align-items:center; gap:7px; margin:10px 0 2px; padding:5px 11px; border-radius:999px; font-size:12px; color:var(--mut); background:var(--hov); border:1px solid var(--line); box-shadow:none; backdrop-filter:none; transition:border-color .14s ease, transform .12s ease, background .14s ease; }
+button.md-parent { cursor:pointer; }
+button.md-parent:hover { transform:translateY(-1px); border-color:var(--line-hi); }
+.md-parent.st-up { color:var(--up); background:var(--upb); border-color:color-mix(in srgb, var(--up) 30%, transparent); }
+.md-parent.st-warn { color:var(--wn); background:var(--wnb); border-color:color-mix(in srgb, var(--wn) 35%, transparent); }
+.md-parent.st-down { color:var(--dn); background:var(--dnb); border-color:color-mix(in srgb, var(--dn) 40%, transparent); }
+.md-parent svg.i { width:13px; height:13px; flex:none; }
+.md-p-st { font:10px ui-monospace,"SF Mono",Menlo,Consolas,monospace; font-weight:700; padding:1px 6px; border-radius:999px; background:color-mix(in srgb, currentColor 14%, transparent); }
+#md-mute.is-muted { color:var(--wn); border-color:color-mix(in srgb, var(--wn) 40%, transparent); background:var(--wnb); }
+
+/* VPN hub linked UniFi line, Starlink Outage log, TV auto-rotate & Upcoming EOL */
+.vc-unifi { display:flex; align-items:center; gap:5px; color:var(--cyan); font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.vc-unifi svg.i { width:12px; height:12px; flex:none; }
+.sl-events { margin-top:14px; padding-top:12px; border-top:1px solid var(--line); }
+.sl-ev-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:8px; }
+.sl-ev-head h3 { margin:0; font-size:13.5px; }
+#tv-rot.on { color:var(--cyan); border-color:color-mix(in srgb, var(--cyan) 40%, transparent); background:var(--cyanb); }
+.eol-list { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:7px; }
+.eol-row { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 10px; border-radius:10px; background:var(--hov); border:1px solid var(--line); }
+.eol-l { display:flex; flex-direction:column; gap:1px; min-width:0; }
+.eol-l a { color:var(--fg); text-decoration:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.eol-l a:hover { color:var(--cyan); }
+.eol-pill { font-size:11px; font-weight:700; padding:2px 8px; border-radius:999px; white-space:nowrap; flex:none; }
+.eol-pill.bad { color:var(--dn); background:var(--dnb); border:1px solid color-mix(in srgb, var(--dn) 38%, transparent); }
+.eol-pill.warn { color:var(--wn); background:var(--wnb); border:1px solid color-mix(in srgb, var(--wn) 38%, transparent); }
+.eol-pill.info { color:var(--cyan); background:var(--cyanb); border:1px solid color-mix(in srgb, var(--cyan) 32%, transparent); }
+.eol-pill.ok { color:var(--up); background:var(--upb); border:1px solid color-mix(in srgb, var(--up) 30%, transparent); }
 
 /* Starlink top bar (rammeløs, matcher v2_starlink_telemetry) */
 .sl-top-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:12px; }

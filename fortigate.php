@@ -64,6 +64,7 @@ function fgt_clean(array $in, ?array $old): array {
     $d = [
         'id'         => $old['id'] ?? bin2hex(random_bytes(5)),
         'name'       => $s('name', 60),
+        'site'       => $s('site', 60),
         'host'       => strtolower($s('host', 253)),
         'port'       => (int)($in['port'] ?? 161) ?: 161,
         'user'       => $s('user', 64),
@@ -241,7 +242,7 @@ function fgt_status(array $d): array {
         $now = microtime(true);
         if (($c['ts'] ?? 0) > $now - FGT_CACHE_SECONDS && isset($c['view'])) return $c['view'];
 
-        $view = ['id' => $d['id'], 'name' => $d['name'], 'host' => $d['host'], 'ok' => false, 'ts' => (int)$now];
+        $view = ['id' => $d['id'], 'name' => $d['name'], 'site' => (string)($d['site'] ?? ''), 'host' => $d['host'], 'ok' => false, 'ts' => (int)$now];
         try {
             $m = fgt_poll($d);
             $dt = $now - (float)($c['raw_ts'] ?? 0);

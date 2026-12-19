@@ -305,6 +305,13 @@ function admin_session_start(): void {
     if (!empty($_SESSION['admin']) && time() - ($_SESSION['last'] ?? 0) > ADMIN_IDLE_SECONDS) unset($_SESSION['admin']);
     $_SESSION['last'] = time();
 }
+function admin_session_active(): bool {
+    $https = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
+    $name = $https ? '__Host-linkportal' : 'linkportal';
+    if (empty($_COOKIE[$name])) return false;
+    admin_session_start();
+    return !empty($_SESSION['admin']);
+}
 
 function csrf_token(): string {
     if (empty($_SESSION['csrf'])) $_SESSION['csrf'] = bin2hex(random_bytes(16));
@@ -745,6 +752,7 @@ function page_foot(array $scripts = []): void { ?>
     </main>
     <div class="tv-bar" id="tv-bar" hidden>
       <span class="tv-live"><span class="lp-dot"></span><span id="tv-clock" class="mono"></span></span>
+      <button type="button" id="tv-rot" class="small ghost" title="Cycle Overview → Monitor → Starlink every 30s" hidden>Auto-rotate 30s</button>
       <button type="button" id="tv-exit" class="small">Exit TV mode <kbd>Esc</kbd></button>
     </div>
   </div>
