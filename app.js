@@ -39,6 +39,68 @@ function toast(msg, type = 'ok', ms = 2600) {
 }
 
 // ---------------------------------------------------------------
+//  App-Rail (kollaps / mobilskuff) og TV / Wallboard-modus
+// ---------------------------------------------------------------
+(function shellControls() {
+  const railCompact = document.getElementById('rail-compact');
+  const railToggle = document.getElementById('rail-toggle');
+  const railClose = document.getElementById('rail-close');
+  const railScrim = document.getElementById('rail-scrim');
+  const tvToggle = document.getElementById('tv-toggle');
+  const tvExit = document.getElementById('tv-exit');
+  const tvBar = document.getElementById('tv-bar');
+  const tvClock = document.getElementById('tv-clock');
+  let tvTick = null;
+
+  const setRailOpen = (open) => {
+    document.body.classList.toggle('rail-open', open);
+    if (railScrim) railScrim.hidden = !open;
+  };
+  railCompact?.addEventListener('click', () => {
+    const slim = document.documentElement.classList.toggle('rail-slim');
+    try { localStorage.setItem('lp-rail', slim ? 'slim' : 'full'); } catch (e) {}
+    setTimeout(() => window.dispatchEvent(new Event('resize')), 190);
+  });
+  railToggle?.addEventListener('click', () => setRailOpen(!document.body.classList.contains('rail-open')));
+  railClose?.addEventListener('click', () => setRailOpen(false));
+  railScrim?.addEventListener('click', () => setRailOpen(false));
+  document.getElementById('rail-nav')?.addEventListener('click', (e) => {
+    if (e.target.closest('.rail-item') && window.innerWidth <= 960) setRailOpen(false);
+  });
+
+  const paintTvClock = () => {
+    if (tvClock) tvClock.textContent = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  };
+  const setTvMode = (on) => {
+    document.body.classList.toggle('tv-mode', on);
+    if (tvBar) tvBar.hidden = !on;
+    clearInterval(tvTick);
+    if (on) {
+      setRailOpen(false);
+      paintTvClock();
+      tvTick = setInterval(paintTvClock, 1000);
+    }
+    setTimeout(() => window.dispatchEvent(new Event('resize')), 120);
+  };
+  tvToggle?.addEventListener('click', () => setTvMode(!document.body.classList.contains('tv-mode')));
+  tvExit?.addEventListener('click', () => setTvMode(false));
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (document.body.classList.contains('rail-open')) { setRailOpen(false); return; }
+      if (document.body.classList.contains('tv-mode') && !document.querySelector('dialog[open]')) { setTvMode(false); return; }
+    }
+    const tag = (e.target?.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key.toLowerCase() === 't' && !document.querySelector('dialog[open]')) {
+      setTvMode(!document.body.classList.contains('tv-mode'));
+    }
+  });
+
+  if (new URLSearchParams(location.search).get('tv') === '1' || location.hash === '#kiosk') setTvMode(true);
+})();
+
+// ---------------------------------------------------------------
 //  Admin: live status for nettverksskanning og «Sjekk nå» på agenter
 // ---------------------------------------------------------------
 // Hjelp: ?-knapper med forklaring (data-help), og systemloggen live
@@ -393,9 +455,28 @@ function portal(CFG) {
   let view = 'links';
   const subState = { tools: 'scan', monitor: 'checks' };
   const CALC_SUBS = ['vlsm', 'agg', 'mask', 'mac', 'pw'];
+  let activeSite = '';
+  let siteList = [];
+  try { activeSite = sessionStorage.getItem('lp.site') || ''; } catch (e) {}
+
+  function syncRail() {
+    document.querySelectorAll('#rail-nav [data-view]').forEach((b) => {
+      const match = b.dataset.view === view && (!b.dataset.vsub || b.dataset.vsub === subState[view]);
+      b.classList.toggle('on', match);
+    });
+    const h = $('page-heading');
+    if (h) {
+      h.textContent = view === 'monitor'
+        ? (subState.monitor === 'starlink' ? 'Starlink' : 'Monitor & Map')
+        : view === 'tools' ? 'NetOps & Tools' : 'Overview';
+    }
+    const sb = $('site-bar');
+    if (sb) sb.hidden = (view !== 'links' && !(view === 'monitor' && subState.monitor === 'checks')) || siteList.length < 2;
+  }
 
   function setView(v, sub) {
     // Kalkulatorer og Diff ligger nå under Verktøy – gamle lenker (#calc/vlsm, #diff) virker fortsatt
+    if (v === 'kiosk') v = 'links';
     if (v === 'calc') v = 'tools';
     if (v === 'diff') { v = 'tools'; sub = 'diff'; }
     if (!$('v-' + v)) v = 'links';
@@ -403,6 +484,7 @@ function portal(CFG) {
     document.querySelectorAll('#nav [data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
     document.querySelectorAll('main > section').forEach((s) => { s.hidden = s.id !== 'v-' + v; });
     if (subState[v]) setSub(v, sub || subState[v], false);
+    syncRail();
     history.replaceState(null, '', '#' + v + (subState[v] ? '/' + subState[v] : ''));
     stopMonitor();
     render();
@@ -414,6 +496,7 @@ function portal(CFG) {
     nav.querySelectorAll('[data-sub]').forEach((b) => b.classList.toggle('on', b.dataset.sub === sub));
     document.querySelectorAll(`[data-pane^="${group}-"]`).forEach((p) => { p.hidden = p.dataset.pane !== `${group}-${sub}`; });
     if (updateHash) history.replaceState(null, '', `#${group}/${sub}`);
+    syncRail();
     if (CALC_SUBS.includes(sub)) runCalc(sub);
     if (updateHash && group === 'monitor' && view === 'monitor') renderMonitor();
     const pane = document.querySelector(`[data-pane="${group}-${sub}"]`);
@@ -432,7 +515,9 @@ function portal(CFG) {
     setSub('tools', b.dataset.sub);
     e.target.value = ''; e.target.dispatchEvent(new Event('input'));   // vis hele menyen igjen
   });
-  document.querySelectorAll('#nav [data-view]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
+  document.querySelectorAll('#nav [data-view], #rail-nav [data-view], #rail-live-pill[data-view]').forEach((b) =>
+    b.addEventListener('click', () => setView(b.dataset.view, b.dataset.vsub || undefined))
+  );
   document.querySelectorAll('[data-subnav]').forEach((nav) => nav.addEventListener('click', (e) => {
     const b = e.target.closest('[data-sub]');
     if (b) setSub(nav.dataset.subnav, b.dataset.sub);
@@ -493,6 +578,8 @@ function portal(CFG) {
   function filteredLinks() {
     const q = $('q').value.trim().toLowerCase();
     return links.filter((l) => {
+      const grp = (l.client || '').trim() || L('links.group');
+      if (activeSite && grp !== activeSite) return false;
       if (q && !(has(l.title, q) || has(l.url, q) || has(l.category, q) || has(l.client, q))) return false;
       if (statusFilter !== 'all' && linkState(l.id) !== statusFilter) return false;
       return true;
@@ -516,17 +603,19 @@ function portal(CFG) {
     function nameOf(id) {
       if (id === 'status') return L('status.title');
       if (id === 'vuln') return L('vuln.title');
+      if (id === 'vpn') return 'Locations & Site-to-Site VPN Map';
       if (id.startsWith('grp:')) return id.slice(4);
       const d = (CFG.fgt?.devices || []).find((x) => 'fgt:' + x.id === id);
       if (d) return d.name;
       const u = (CFG.unifi?.ctrls || []).find((x) => 'unifi:' + x.id === id);
-      return u ? 'UniFi · ' + u.name : id;
+      return u ? 'UniFi Fleet · ' + u.name : id;
     }
     // Standardoppsett: brannmurer på halv bredde, status og sårbarheter fyller resten av raden, lenkegrupper i to kolonner
     function defaults(ids) {
       const m = {}, fgt = ids.filter((i) => i.startsWith('fgt:'));
       fgt.forEach((i) => { m[i] = 6; });
       ids.filter((i) => i.startsWith('unifi:')).forEach((i) => { m[i] = 6; });
+      if (ids.includes('vpn')) m.vpn = 12;
       const rest = fgt.length % 2 ? 6 : 12;
       const st = ids.includes('status') && present(grid.querySelector('[data-w="status"]')), vu = ids.includes('vuln');
       if (st && vu) { m.status = rest === 6 ? 3 : 8; m.vuln = rest === 6 ? 3 : 4; }
@@ -576,13 +665,13 @@ function portal(CFG) {
     function pack() {
       if (packing) return;
       packing = true;
-      const list = [...grid.querySelectorAll(':scope > .w, :scope > .w-msg')].filter((e) => !e.hidden && !e.classList.contains('w-off'));
+      const list = [...grid.querySelectorAll(':scope > .w, :scope > .w-msg')].filter((e) => !e.hidden && !e.classList.contains('w-off') && !e.classList.contains('site-off'));
       list.forEach((el) => { el.style.minHeight = ''; });
       const hs = list.map((el) => el.getBoundingClientRect().height);
       list.forEach((el, i) => { el.style.gridRowEnd = 'span ' + Math.max(1, Math.ceil((hs[i] + GAP) / ROW)); });
       const rows = new Map();
       list.forEach((el, i) => {
-        if (!el.matches('.fw-card, .w-status, .w-vuln, .w-unifi') || el.classList.contains('w-fixh')) return;
+        if (!el.matches('.fw-card, .w-vuln, .w-unifi, .w-vpn') || el.classList.contains('w-fixh')) return;
         const k = el.offsetTop;
         if (!rows.has(k)) rows.set(k, []);
         rows.get(k).push(i);
@@ -609,8 +698,8 @@ function portal(CFG) {
       if (!c) { c = document.createElement('div'); c.className = 'w-ctl'; el.prepend(c); }
       c.innerHTML = `<span class="w-grip" title="Drag to move">${icon('grip')}</span>
         <span class="w-name">${esc(nameOf(it.id))}</span>
-        <button type="button" data-dmove="-1" title="Flytt bakover">${icon('left')}</button>
-        <button type="button" data-dmove="1" title="Flytt fremover">${icon('right')}</button>
+        <button type="button" data-dmove="-1" title="Move back">${icon('left')}</button>
+        <button type="button" data-dmove="1" title="Move forward">${icon('right')}</button>
         <span class="w-sizes">${WIDTHS.map((w) => `<button type="button" data-dw="${w}" class="${it.w === w ? 'on' : ''}" title="Width ${WLABEL[w]}">${WLABEL[w]}</button>`).join('')}</span>
         ${COMPACTABLE(it.id) ? `<button type="button" data-dc title="${it.c ? 'Expanded view' : 'Compact view'}">${icon(it.c ? 'expand' : 'shrink')}</button>` : ''}
         ${it.hgt ? `<button type="button" data-dah title="Automatic height (${it.hgt} px now)">↕ auto</button>` : ''}
@@ -760,7 +849,7 @@ function portal(CFG) {
       }));
     });
 
-    return { apply, setEditing, get editing() { return editing; } };
+    return { apply, pack, setEditing, get editing() { return editing; } };
   })();
 
   // Grupper og meldinger byttes ut uten å røre brannmur-, status- og sårbarhetswidgets
@@ -785,6 +874,107 @@ function portal(CFG) {
     $('live-pill-txt').textContent = fwState === 'err' ? 'LIVE · error' : 'LIVE';
   }
 
+  function updateRailLive(up, warn, down, checked, total) {
+    const dot = $('rail-live-dot'), txt = $('rail-live-txt');
+    if (!dot || !txt) return;
+    if (!liveStatus) { dot.className = 'dot idle'; txt.textContent = 'Live status off'; return; }
+    if (!total) { dot.className = 'dot idle'; txt.textContent = 'No hosts checked'; return; }
+    if (down > 0) { dot.className = 'dot down'; txt.textContent = `${down} down · ${up}/${total} up`; }
+    else if (warn > 0) { dot.className = 'dot warn'; txt.textContent = `${warn} warn · ${up}/${total} up`; }
+    else if (checked > 0) { dot.className = 'dot up'; txt.textContent = `Live · ${up}/${total} up`; }
+    else { dot.className = 'dot'; txt.textContent = 'Checking hosts …'; }
+  }
+
+  function siteHealth(site) {
+    let up = 0, warn = 0, down = 0;
+    links.forEach((l) => {
+      if (((l.client || '').trim() || L('links.group')) !== site) return;
+      const st = linkState(l.id);
+      if (st === 'down') down++;
+      else if (st === 'warn') warn++;
+      else if (st === 'up') up++;
+    });
+    return down ? 'down' : warn ? 'warn' : up ? 'up' : 'idle';
+  }
+
+  function buildSiteBar() {
+    const sb = $('site-bar');
+    if (!sb) return;
+    const set = new Set();
+    links.forEach((l) => set.add((l.client || '').trim() || L('links.group')));
+    if (set.size < 2) {
+      monData.forEach((m) => {
+        const g = String(m.group || '').trim();
+        if (g && !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(g) && !g.includes(':')) set.add(g);
+      });
+    }
+    siteList = [...set].sort((a, b) => a.localeCompare(b, 'no'));
+    if (activeSite && !siteList.includes(activeSite)) activeSite = '';
+    if (siteList.length < 2) { sb.hidden = true; sb.innerHTML = ''; return; }
+    sb.innerHTML = `<button type="button" class="site-pill${!activeSite ? ' on' : ''}" data-site="">All sites</button>`
+      + siteList.map((s) => {
+        const st = liveStatus ? siteHealth(s) : 'idle';
+        return `<button type="button" class="site-pill${activeSite === s ? ' on' : ''}" data-site="${esc(s)}"><span class="dot ${st}"></span>${esc(s)}</button>`;
+      }).join('');
+    sb.hidden = view !== 'links' && !(view === 'monitor' && subState.monitor === 'checks');
+  }
+
+  function setActiveSite(site) {
+    activeSite = site || '';
+    try { sessionStorage.setItem('lp.site', activeSite); } catch (e) {}
+    buildSiteBar();
+    applySiteToInfra();
+    if (view === 'links') renderLinks();
+    else if (view === 'monitor') paintMonitor();
+  }
+
+  $('site-bar')?.addEventListener('click', (e) => {
+    const b = e.target.closest('.site-pill');
+    if (!b) return;
+    setActiveSite(b.dataset.site || '');
+  });
+
+  function applySiteToInfra() {
+    const cards = [...document.querySelectorAll('#groups > .fw-card, #groups > .w-unifi')];
+    if (!activeSite) { cards.forEach((el) => el.classList.remove('site-off')); return; }
+    const q = activeSite.toLowerCase();
+    const hits = cards.filter((el) => {
+      const id = el.dataset.fw || el.dataset.uc || '';
+      const txt = (el.querySelector('.fw-id b, .w-title')?.textContent || '').toLowerCase();
+      return txt.includes(q) || id.toLowerCase().includes(q);
+    });
+    if (!hits.length) { cards.forEach((el) => el.classList.remove('site-off')); return; }
+    cards.forEach((el) => el.classList.toggle('site-off', !hits.includes(el)));
+  }
+
+  function renderQuickLaunch() {
+    const dock = $('quick-launch');
+    if (!dock) return;
+    const q = $('q').value.trim().toLowerCase();
+    const favs = links.filter((l) => {
+      if (!l.fav) return false;
+      const grp = (l.client || '').trim() || L('links.group');
+      if (activeSite && grp !== activeSite) return false;
+      if (q && !(has(l.title, q) || has(l.url, q) || has(l.category, q) || has(l.client, q))) return false;
+      return true;
+    }).sort((a, b) => (a.title || '').localeCompare(b.title || '', 'no'));
+    if (!favs.length) { dock.hidden = true; dock.innerHTML = ''; return; }
+    dock.hidden = false;
+    dock.innerHTML = `<div class="ql-head"><span class="ql-lbl">${icon('star')} Quick Launch Favorites</span><span class="muted small">${favs.length} pinned</span></div><div class="ql-grid">${favs.map((l) => {
+      const id = esc(l.id);
+      const tgt = isHttp(l.url) ? ' target="_blank" rel="noopener noreferrer"' : '';
+      const dot = liveStatus && hasHost(l.url) ? `<span class="dot" id="ql-dot-${id}"></span>` : '';
+      const ms = liveStatus && hasHost(l.url) ? `<span class="lms" id="ql-ms-${id}"></span>` : '';
+      const cat = l.category ? `<span class="tag ${catClass(l.category)}">${esc(l.category)}</span>` : '';
+      const grp = !activeSite ? `<span class="ql-grp">${esc((l.client || '').trim() || L('links.group'))}</span>` : '';
+      return `<a class="ql-tile" href="${esc(safeHref(l.url))}"${tgt} title="${esc(l.url)}">
+        <div class="ql-t-top">${dot}<span class="lic">${icon(linkIcon(l.url))}</span>${ms}</div>
+        <div class="ql-t-name">${esc(l.title)}</div>
+        <div class="ql-t-foot">${cat}${grp}</div>
+      </a>`;
+    }).join('')}</div>`;
+  }
+
   function updateKpi() {
     const bar = $('kpi-bar');
     if (!bar) return;
@@ -793,7 +983,6 @@ function portal(CFG) {
     $('w-status').hidden = !loaded || !hosts.length;
     if (wasHidden !== $('w-status').hidden) Dash.apply();
     updateLivePill();
-    if ($('w-status').hidden) return;
     let up = 0, warn = 0, down = 0, latSum = 0, latN = 0;
     hosts.forEach((l) => {
       const s = statusCache[String(l.id)];
@@ -803,6 +992,8 @@ function portal(CFG) {
       else down++;
     });
     const checked = up + warn + down;
+    updateRailLive(up, warn, down, checked, hosts.length);
+    if ($('w-status').hidden) return;
     $('kpi-up').textContent = String(up);
     $('kpi-up-sub').textContent = checked ? `of ${hosts.length} · ${Math.round((up / checked) * 100)} %` : (liveStatus ? 'checking …' : 'live off');
     $('kpi-warn').textContent = String(warn);
@@ -831,6 +1022,7 @@ function portal(CFG) {
       else if (warn) card.classList.add('health-warn');
       else if (up) card.classList.add('health-up');
     });
+    buildSiteBar();
   }
 
   $('kpi-bar')?.addEventListener('click', (e) => {
@@ -844,6 +1036,9 @@ function portal(CFG) {
 
   function renderLinks() {
     if (!loaded) return;
+    buildSiteBar();
+    applySiteToInfra();
+    renderQuickLaunch();
     const list = filteredLinks();
     const groups = {};
     list.forEach((l) => { const c = (l.client || '').trim() || L('links.group'); (groups[c] ||= []).push(l); });
@@ -860,15 +1055,17 @@ function portal(CFG) {
           const dot = liveStatus && hasHost(l.url) ? `<span class="dot" id="dot-${id}"></span>` : '';
           const proto = protoLabel(l.url);
           const cat = l.category ? `<span class="tag ${catClass(l.category)}">${esc(l.category)}</span>` : '';
+          const favMark = l.fav ? `<span class="fav-pin" title="Pinned to Quick Launch">${icon('star')}</span>` : '';
           const host = (String(l.url || '').match(/^[a-z][a-z0-9+.\-]*:\/\/(?:[^@\/\s]*@)?(\[[^\]]+\]|[^\/:\s?#]+)/i) || [])[1] || '';
           return `<div class="lrow" data-id="${id}">
-            <span class="lmain">${dot}<span class="lic">${icon(linkIcon(l.url))}</span><a class="ltitle" href="${esc(safeHref(l.url))}"${tgt} title="${esc(l.url)}">${esc(l.title)}</a>${cat}</span>
+            <span class="lmain">${dot}<span class="lic">${icon(linkIcon(l.url))}</span><a class="ltitle" href="${esc(safeHref(l.url))}"${tgt} title="${esc(l.url)}">${esc(l.title)}</a>${favMark}${cat}</span>
             <span class="lmeta">
               ${liveStatus && hasHost(l.url) ? `<span class="lms" id="ms-${id}"></span>` : ''}
               ${proto ? `<span class="proto">${esc(proto)}</span>` : ''}
               <span class="lhost mono" title="${esc(host)}">${esc(host)}</span>
             </span>
             <span class="lact">
+              <button type="button" data-act="fav" class="edit-only fav-btn${l.fav ? ' is-fav' : ''}" title="${l.fav ? 'Remove from Quick Launch' : 'Pin to Quick Launch'}">${icon('star')}</button>
               <button type="button" data-act="copy" title="${esc(L('links.copy'))}">${icon('copy')}</button>
               <button type="button" data-act="edit" class="edit-only" title="${esc(L('links.edit'))}">${icon('edit')}</button>
               <button type="button" data-act="del" class="edit-only danger" title="${esc(L('links.delete'))}">${icon('trash')}</button>
@@ -898,7 +1095,17 @@ function portal(CFG) {
     const l = links.find((x) => String(x.id) === id);
     if (!l) return;
     if (b.dataset.act === 'copy') flashBtn(b, await copyText(l.url || ''), 'Copied: ' + l.url);
-    if (body.classList.contains('locked')) return;   // rediger/slett bare når ulåst
+    if (body.classList.contains('locked')) return;   // rediger/slett/stjerne bare når ulåst
+    if (b.dataset.act === 'fav') {
+      const nextFav = !l.fav;
+      const next = links.map((x) => {
+        if (String(x.id) !== id) return x;
+        const copy = { ...x };
+        if (nextFav) copy.fav = true; else delete copy.fav;
+        return copy;
+      });
+      saveLinks(next, nextFav ? 'Pinned to Quick Launch' : 'Removed from Quick Launch');
+    }
     if (b.dataset.act === 'edit') openDialog(l);
     if (b.dataset.act === 'del' && confirm(L('links.confirm').replace('{title}', l.title))) {
       saveLinks(links.filter((x) => String(x.id) !== id), 'Deleted: ' + l.title);
@@ -914,6 +1121,7 @@ function portal(CFG) {
     $('f-title').value = l ? l.title || '' : '';
     $('f-url').value = l ? l.url || '' : '';
     $('f-cat').value = l ? l.category || '' : '';
+    if ($('f-fav')) $('f-fav').checked = !!(l && l.fav);
     dlg.showModal();
     (l ? $('f-title') : $('f-client')).focus();
   }
@@ -926,6 +1134,7 @@ function portal(CFG) {
       client: $('f-client').value.trim(), title: $('f-title').value.trim(),
       url: $('f-url').value.trim(), category: $('f-cat').value.trim(),
     };
+    if ($('f-fav')?.checked) item.fav = true;
     if (!item.title || !item.url) return;
     const isEdit = links.some((x) => String(x.id) === item.id);
     const next = isEdit ? links.map((x) => (String(x.id) === item.id ? item : x)) : [...links, item];
@@ -975,18 +1184,20 @@ function portal(CFG) {
   }
   function paintDot(id) {
     const s = statusCache[id];
-    const el = $('dot-' + id);
-    if (el) {
-      el.className = 'dot' + (s ? (s.up ? ' up' : s.hostUp ? ' warn' : ' down') : '');
-      el.title = s ? `${statusText(s)} · ${new Date(s.ts).toLocaleTimeString('en-GB')}` : '…';
-    }
-    const ms = $('ms-' + id);
-    if (ms) {
+    const dotCls = 'dot' + (s ? (s.up ? ' up' : s.hostUp ? ' warn' : ' down') : '');
+    const dotTitle = s ? `${statusText(s)} · ${new Date(s.ts).toLocaleTimeString('en-GB')}` : '…';
+    ['dot-', 'ql-dot-'].forEach((pfx) => {
+      const el = $(pfx + id);
+      if (el) { el.className = dotCls; el.title = dotTitle; }
+    });
+    ['ms-', 'ql-ms-'].forEach((pfx) => {
+      const ms = $(pfx + id);
+      if (!ms) return;
       if (!s) { ms.textContent = ''; ms.className = 'lms'; }
       else if (s.up) { ms.textContent = `${fmtMs(s.latency)} ms`; ms.className = 'lms up'; ms.title = statusText(s); }
       else if (s.hostUp) { ms.textContent = 'SERVICE'; ms.className = 'lms warn'; ms.title = statusText(s); }
       else { ms.textContent = s.err ? 'ERROR' : 'DOWN'; ms.className = 'lms down'; ms.title = statusText(s); }
-    }
+    });
   }
   const fmtMs = (n) => (n < 10 ? String(Math.max(0.1, Math.round(n * 10) / 10)) : String(Math.round(n)));
   function statusText(s) {
@@ -1151,10 +1362,160 @@ function portal(CFG) {
       monData = d.checks || [];
       if (d.bars) monBars = { ...d.bars, bars: d.bars.bars || {} };
       $('mon-stale').hidden = !!d.running || !monData.length;
+      buildSiteBar();
       paintMonitor();
     } catch (e) { $('mon-sum').textContent = 'Could not fetch status: ' + e.message; }
     finally { monBusy = false; }
   }
+
+  let monTopoPref = 'auto';
+  try { const tp = localStorage.getItem('lp.monTopo'); if (tp === 'on' || tp === 'off') monTopoPref = tp; } catch (e) {}
+  function renderMonTopology(rows) {
+    const card = $('mon-topo-card'), host = $('mon-topo'), meta = $('mon-topo-meta'), btn = $('mon-topo-btn');
+    if (!card || !host || !btn) return;
+    const byId = new Map(rows.map((r) => [String(r.id), r]));
+    const edges = [];
+    rows.forEach((r) => {
+      const pid = String(r.parent_id || '');
+      if (pid && pid !== String(r.id) && byId.has(pid)) edges.push([pid, String(r.id)]);
+    });
+    const show = rows.length > 0 && (monTopoPref === 'on' || (monTopoPref === 'auto' && edges.length > 0));
+    btn.hidden = !rows.length;
+    btn.classList.toggle('on', show);
+    card.hidden = !show;
+    if (!show) { host.innerHTML = ''; return; }
+
+    const nodeW = 204, nodeH = 54, gapX = 20, gapY = 42, padX = 16, padY = 12;
+    const cut = (s, n) => { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+    const pillTxt = (m) => (m.st === 'up' && m.ms != null && m.type !== 'unifi' ? fmtMs(m.ms) + ' ms' : (MON_NO[m.st] || m.st));
+    const subTxt = (m) => (m.st === 'unreach' ? 'Alerts suppressed' : m.st === 'down' ? (m.err || 'No response') : (m.target || m.host || ''));
+
+    if (edges.length > 0) {
+      const used = new Set();
+      edges.forEach(([p, c]) => { used.add(p); used.add(c); });
+      const active = rows.filter((r) => used.has(String(r.id))).slice(0, 24);
+      const activeIds = new Set(active.map((r) => String(r.id)));
+      const aEdges = edges.filter(([p, c]) => activeIds.has(p) && activeIds.has(c));
+      const parentOf = new Map();
+      aEdges.forEach(([p, c]) => { if (!parentOf.has(c)) parentOf.set(c, p); });
+      const depth = new Map();
+      const getDepth = (id, seen = new Set()) => {
+        if (depth.has(id)) return depth.get(id);
+        if (seen.has(id)) return 0;
+        seen.add(id);
+        const p = parentOf.get(id);
+        const d = p ? getDepth(p, seen) + 1 : 0;
+        depth.set(id, d);
+        return d;
+      };
+      active.forEach((r) => getDepth(String(r.id)));
+      const levels = new Map();
+      active.forEach((r) => {
+        const d = Math.min(3, depth.get(String(r.id)) || 0);
+        if (!levels.has(d)) levels.set(d, []);
+        levels.get(d).push(r);
+      });
+      // Sort nodes within each level so problem branches appear cleanly together
+      const lvKeys = [...levels.keys()].sort((a, b) => a - b);
+      lvKeys.forEach((lk) => {
+        levels.get(lk).sort((a, b) => String(parentOf.get(String(a.id)) || a.name).localeCompare(String(parentOf.get(String(b.id)) || b.name)));
+      });
+      const maxCols = Math.max(1, ...lvKeys.map((k) => levels.get(k).length));
+      const svgW = padX * 2 + maxCols * nodeW + Math.max(0, maxCols - 1) * gapX;
+      const svgH = padY * 2 + lvKeys.length * nodeH + Math.max(0, lvKeys.length - 1) * gapY;
+      const pos = new Map();
+      lvKeys.forEach((lk, li) => {
+        const list = levels.get(lk);
+        const rowW = list.length * nodeW + Math.max(0, list.length - 1) * gapX;
+        const startX = (svgW - rowW) / 2;
+        const y = padY + li * (nodeH + gapY);
+        list.forEach((m, ri) => pos.set(String(m.id), { x: startX + ri * (nodeW + gapX), y, m }));
+      });
+      const paths = aEdges.map(([p, c]) => {
+        const a = pos.get(p), b = pos.get(c);
+        if (!a || !b) return '';
+        const x1 = a.x + nodeW / 2, y1 = a.y + nodeH, x2 = b.x + nodeW / 2, y2 = b.y;
+        const cy = (y1 + y2) / 2;
+        return `<path class="topo-edge st-${esc(b.m.st)}" d="M${x1},${y1} C${x1},${cy} ${x2},${cy} ${x2},${y2}"/>`;
+      }).join('');
+      const nodes = [...pos.values()].map(({ x, y, m }) => `
+        <g class="topo-node st-${esc(m.st)}" data-mon="${esc(m.id)}" transform="translate(${x},${y})" tabindex="0" role="button" aria-label="${esc(m.name)} – ${esc(MON_NO[m.st] || m.st)}">
+          <rect width="${nodeW}" height="${nodeH}" rx="10"/>
+          <circle class="tn-dot" cx="14" cy="20" r="4"/>
+          <text class="tn-name" x="24" y="24">${esc(cut(m.name, 14))}</text>
+          <text class="tn-pill" x="${nodeW - 10}" y="23" text-anchor="end">${esc(cut(pillTxt(m), 9))}</text>
+          <text class="tn-sub" x="14" y="42">${esc(cut(subTxt(m), 26))}</text>
+        </g>`).join('');
+      const impacted = active.filter((r) => r.st === 'down' || r.st === 'unreach' || r.st === 'warn').length;
+      if (meta) meta.textContent = impacted ? `${impacted} node${impacted === 1 ? '' : 's'} impacted · ${active.length} total` : `${active.length} nodes · ${aEdges.length} dependency link${aEdges.length === 1 ? '' : 's'}`;
+      host.innerHTML = `<svg class="topo-svg" width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" role="img" aria-label="Live Dependency Topology">${paths}${nodes}</svg>`;
+      return;
+    }
+
+    // Gruppebasert oversikt når ingen eksplisitte parent-avhengigheter er satt
+    const groups = new Map();
+    rows.forEach((m) => { const g = m.group || m.host || 'Checks'; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(m); });
+    const gList = [...groups.entries()].slice(0, 6);
+    const svgW = padX * 2 + Math.max(1, gList.length) * nodeW + Math.max(0, gList.length - 1) * gapX;
+    const svgH = padY * 2 + nodeH * 2 + gapY;
+    const rx = (svgW - nodeW) / 2, ry = padY;
+    const rowW = gList.length * nodeW + Math.max(0, gList.length - 1) * gapX;
+    const startX = (svgW - rowW) / 2, gy = padY + nodeH + gapY;
+    const paths = [], nodes = [];
+    gList.forEach(([name, list], i) => {
+      const x = startX + i * (nodeW + gapX);
+      const bad = list.filter((z) => z.st === 'down' || z.st === 'unreach').length;
+      const wn = list.filter((z) => z.st === 'warn').length;
+      const st = bad ? 'down' : wn ? 'warn' : 'up';
+      const x1 = rx + nodeW / 2, y1 = ry + nodeH, x2 = x + nodeW / 2, y2 = gy, cy = (y1 + y2) / 2;
+      paths.push(`<path class="topo-edge st-${st}" d="M${x1},${y1} C${x1},${cy} ${x2},${cy} ${x2},${y2}"/>`);
+      nodes.push(`<g class="topo-node topo-grp st-${st}" data-tgrp="${esc(name)}" transform="translate(${x},${gy})" tabindex="0" role="button">
+        <rect width="${nodeW}" height="${nodeH}" rx="10"/>
+        <circle class="tn-dot" cx="14" cy="20" r="4"/>
+        <text class="tn-name" x="24" y="24">${esc(cut(name, 16))}</text>
+        <text class="tn-pill" x="${nodeW - 10}" y="23" text-anchor="end">${bad ? bad + ' dn' : wn ? wn + ' wn' : 'UP'}</text>
+        <text class="tn-sub" x="14" y="42">${list.length - bad - wn}/${list.length} healthy</text>
+      </g>`);
+    });
+    const rootNode = `<g class="topo-node st-up" transform="translate(${rx},${ry})">
+      <rect width="${nodeW}" height="${nodeH}" rx="10"/>
+      <circle class="tn-dot" cx="14" cy="20" r="4"/>
+      <text class="tn-name" x="24" y="24">Link Portal</text>
+      <text class="tn-pill" x="${nodeW - 10}" y="23" text-anchor="end">${rows.length}</text>
+      <text class="tn-sub" x="14" y="42">Set parent checks for chains</text>
+    </g>`;
+    if (meta) meta.textContent = `${gList.length} groups · set parent checks in Admin → Monitoring for chains`;
+    host.innerHTML = `<svg class="topo-svg" width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" role="img" aria-label="Monitor group topology">${paths.join('')}${rootNode}${nodes.join('')}</svg>`;
+  }
+  $('mon-topo-btn')?.addEventListener('click', () => {
+    const shown = !$('mon-topo-card').hidden;
+    monTopoPref = shown ? 'off' : 'on';
+    try { localStorage.setItem('lp.monTopo', monTopoPref); } catch (e) {}
+    paintMonitor();
+  });
+  $('mon-topo')?.addEventListener('click', (e) => {
+    const grp = e.target.closest('[data-tgrp]');
+    if (grp) {
+      monQ = grp.dataset.tgrp;
+      if ($('mon-q')) $('mon-q').value = monQ;
+      paintMonitor();
+      return;
+    }
+    const n = e.target.closest('[data-mon]');
+    if (n && monDlg) {
+      mdId = n.dataset.mon;
+      $('md-body').innerHTML = '<div class="fw-skel"></div>';
+      if (!monDlg.open) monDlg.showModal();
+      loadMonDetail();
+    }
+  });
+  $('mon-topo')?.addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-mon], [data-tgrp]')) {
+      e.preventDefault();
+      e.target.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    }
+  });
+
   function paintMonitor() {
     const c = { up: 0, down: 0, warn: 0, unreach: 0, other: 0 };
     monData.forEach((m) => { c[m.st in c ? m.st : 'other']++; });
@@ -1164,8 +1525,11 @@ function portal(CFG) {
       + (c.other ? `<span class="ms-k"><b>${c.other}</b> pending/off</span>` : '')
       + (nMaint ? `<span class="ms-k maint" title="In a maintenance window – no notifications"><b>${nMaint}</b> in maintenance</span>` : '');
     const q = monQ.toLowerCase();
-    const rows = monData.filter((m) => (monFilter === 'all' || (monFilter === 'bad' ? m.st === 'down' || m.st === 'warn' || m.st === 'unreach' : m.st === monFilter))
+    const sq = activeSite.toLowerCase();
+    const rows = monData.filter((m) => (!sq || String(m.group || '').toLowerCase().includes(sq))
+      && (monFilter === 'all' || (monFilter === 'bad' ? m.st === 'down' || m.st === 'warn' || m.st === 'unreach' : m.st === monFilter))
       && (!q || `${m.name} ${m.target} ${m.group} ${m.host}`.toLowerCase().includes(q)));
+    renderMonTopology(rows);
     const tb = $('mon').tBodies[0];
     if (!rows.length) {
       tb.innerHTML = `<tr><td colspan="6" class="empty">${monData.length ? 'No checks match this filter.' : esc(L('mon.empty'))}</td></tr>`;
@@ -1195,7 +1559,7 @@ function portal(CFG) {
         <td><span class="badge ${MON_CLS[m.st] || ''}" title="${esc(m.st === 'unreach' && m.parent ? 'Depends on ' + m.parent + ', which is down' : m.err || '')}">${MON_NO[m.st] || esc(m.st)}</span>${m.maint ? `<span class="tag maint" title="${esc('Maintenance window: ' + m.maint + ' – no notifications')}">MAINT</span>` : ''}</td>
         <td><span class="mon-name">${esc(m.name)}</span> <span class="tag mon-type">${esc(m.type === 'unifi' ? (m.model || 'UniFi') : m.type.toUpperCase())}</span>${cert !== null && cert < 30 ? ` <span class="tag ${cert < 14 ? 'gone' : 'warn'}" title="Certificate expires">${cert < 0 ? 'cert. expired' : 'cert. ' + cert + ' d'}</span>` : ''}${m.st === 'down' && m.err ? `<div class="small bad">${esc(m.err)}</div>` : ''}${m.st === 'unreach' && m.parent ? `<div class="small muted">Depends on ${esc(m.parent)}, which is down</div>` : ''}</td>
         <td class="mono small">${m.url ? `<a href="${esc(safeHref(m.url))}" target="_blank" rel="noopener noreferrer">${esc(m.target)}</a>` : esc(m.target)}</td>
-        <td class="nowrap"><canvas class="spark" id="msp-${esc(m.id)}"></canvas> <span class="small muted mono">${m.type === 'unifi' ? 'controller' : m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</span></td>
+        <td class="nowrap">${m.type === 'unifi' ? '<span class="small muted mono">via controller</span>' : `<canvas class="spark" id="msp-${esc(m.id)}"></canvas> <span class="small muted mono">${m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</span>`}</td>
         <td class="mon-up">${barsHtml(m.id)}</td>
         <td class="small muted nowrap" title="${m.since ? esc(new Date(m.since * 1000).toLocaleString('en-GB')) : ''}">${m.st === 'off' ? '' : fmtAgo(m.since)}</td></tr>`;
       });
@@ -1235,6 +1599,7 @@ function portal(CFG) {
     try { const d = await api({ a: 'fgt' }); slDevs = (d.devices || []).filter((x) => x && x.starlink); }
     catch (e) { slDevs = []; }
     const t = $('mon-tab-sl'); if (t) t.hidden = !slDevs.length;
+    const rt = $('rail-starlink'); if (rt) rt.hidden = !slDevs.length;
     if (!slDevs.length && subState.monitor === 'starlink') setSub('monitor', 'checks');
   }
   async function renderStarlink() {
@@ -1845,6 +2210,10 @@ function portal(CFG) {
       { kind: 'nav', title: 'Security › Network scan', sub: 'Scan now, targets and schedule', group: 'Admin', run: () => { location.href = 'security.php?t=net'; } },
       { kind: 'nav', title: 'Security › Agents', sub: 'Machines with an agent, add an agent', group: 'Admin', run: () => { location.href = 'security.php?t=agents'; } },
       { kind: 'nav', title: 'FortiGate', sub: 'SNMPv3 devices on the front page', group: 'Admin', run: () => { location.href = 'admin.php?p=fgt'; } },
+      ...(siteList.length >= 2 ? [
+        { kind: 'nav', title: 'All sites', sub: 'Show links and checks across every site', group: 'Switch site', run: () => setActiveSite('') },
+        ...siteList.map((s) => ({ kind: 'nav', title: s, sub: `Filter overview and Monitor to ${s}`, group: 'Switch site', run: () => setActiveSite(s) })),
+      ] : []),
     ];
   }
   function renderCmd() {
@@ -2077,13 +2446,21 @@ function portal(CFG) {
         <div class="uf-k ${down ? 'bad' : ''}"><b>${down}</b><span>offline</span></div>
         <div class="uf-k"><b>${cl == null ? '–' : cl}</b><span>clients</span></div>
         <div class="uf-k ${upd ? 'warn' : ''}"><b>${upd}</b><span>firmware updates</span></div></div>`;
-    h += '<div class="uf-sites">' + c.sites.map((s) => {
+    h += '<div class="uf-sites uf-fleet">' + c.sites.map((s) => {
       const pct = s.devices ? Math.round((s.online / s.devices) * 100) : 0;
       const kinds = Object.entries(s.kinds).filter(([, n]) => n).map(([k, n]) => `${n} ${UF_KIND[k] || k}${n > 1 && k !== 'switch' ? 's' : n > 1 ? 'es' : ''}`).join(' · ');
-      return `<button type="button" class="uf-site${s.down_n ? ' bad' : ''}" data-ufsite="${esc(s.name)}" data-ufsite-id="${esc(s.id)}" title="${esc(kinds)} – click for history and devices">
-          <span class="dot ${s.down_n ? 'down' : s.devices ? 'up' : ''}"></span><span class="uf-sn">${esc(s.name)}</span>
-          <span class="uf-bar"><i data-pct="${pct}"></i></span><span class="uf-num mono">${s.online}/${s.devices}</span>
-          <span class="uf-cl muted">${s.clients == null ? '' : s.clients + ' clients'}</span>${s.updates ? `<span class="tag warn" title="Devices with a firmware update available">${s.updates} upd.</span>` : '<span></span>'}<span class="uf-st ${s.down_n ? 'dn' : s.devices ? 'ok' : ''}">${s.down_n ? s.down_n + ' offline' : s.devices ? 'Healthy' : 'No devices'}</span></button>`
+      const pctCls = s.down_n ? (pct < 80 ? 'dn' : 'wn') : 'ok';
+      return `<button type="button" class="uf-site uf-row-v2${s.down_n ? ' bad' : ''}" data-ufsite="${esc(s.name)}" data-ufsite-id="${esc(s.id)}" title="${esc(kinds)} – click for history and devices">
+          <div class="uf-r-top">
+            <span class="uf-sn"><span class="dot ${s.down_n ? 'down' : s.devices ? 'up' : ''}"></span>${esc(s.name)}</span>
+            <span class="uf-r-right"><span class="uf-pct mono ${pctCls}">${s.devices ? pct + '%' : '–'}</span><span class="uf-st ${s.down_n ? 'dn' : s.devices ? 'ok' : ''}">${s.down_n ? s.down_n + ' offline' : s.devices ? 'Healthy' : 'Empty'}</span></span>
+          </div>
+          <span class="uf-bar"><i class="${pctCls}" data-pct="${pct}"></i></span>
+          <div class="uf-r-sub muted small">
+            <span>${esc(kinds || 'No devices')}${s.clients != null ? ` · ${s.clients} clients` : ''}</span>
+            ${s.updates ? `<span class="tag warn" title="Devices with a firmware update available">${s.updates} FW upd.</span>` : `<span class="mono">${s.online}/${s.devices} online</span>`}
+          </div>
+        </button>`
         + (s.down.length ? '<ul class="uf-down">' + s.down.map((d) => `<li><span class="tag gone">${esc(d.state)}</span> ${esc(d.name)} <span class="muted">${esc(d.model)}${d.ip ? ' · ' + esc(d.ip) : ''}</span></li>`).join('') + (s.down_n > s.down.length ? `<li class="muted">+ ${s.down_n - s.down.length} more</li>` : '') + '</ul>' : '');
     }).join('') + '</div>';
     return h;
@@ -2190,6 +2567,91 @@ function portal(CFG) {
     });
   }
 
+  function renderVpnMap(devs) {
+    const card = $('w-vpn'), bodyEl = $('vpn-body'), sum = $('vpn-sum');
+    const topPill = $('top-vpn-pill'), railPill = $('rail-vpn-pill'), railDot = $('rail-vpn-dot'), railTxt = $('rail-vpn-txt');
+    const hubs = (devs || []).filter((d) => d && d.ok && d.vpn && Object.keys(d.vpn).length > 0);
+    if (!hubs.length) {
+      if (card) { const was = card.hidden; card.hidden = true; if (bodyEl) bodyEl.innerHTML = ''; if (!was) Dash.apply(); }
+      if (topPill) topPill.hidden = true;
+      if (railPill) railPill.hidden = true;
+      return;
+    }
+    let total = 0, up = 0;
+    hubs.forEach((h) => Object.values(h.vpn).forEach((v) => { total++; if (v) up++; }));
+    const down = total - up;
+    if (topPill) {
+      topPill.hidden = false;
+      topPill.className = 'top-vpn-pill ' + (down ? 'warn' : 'ok');
+      topPill.innerHTML = `<span class="dot ${down ? 'warn' : 'up'}"></span>${down ? `${down} VPN Down` : 'All VPNs Up'}`;
+      topPill.title = `${up} of ${total} IPsec tunnels up`;
+    }
+    if (railPill && railDot && railTxt) {
+      railPill.hidden = false;
+      railDot.className = 'dot ' + (down ? 'warn' : 'up');
+      railTxt.textContent = down ? `VPN · ${up}/${total} up (${down} down)` : `VPN · ${up}/${total} tunnels up`;
+    }
+    if (!card || !bodyEl) return;
+    const wasHidden = card.hidden;
+    card.hidden = false;
+    if (sum) sum.textContent = `${up} / ${total} tunnel${total === 1 ? '' : 's'} up`;
+
+    const peerMap = new Map();
+    hubs.forEach((h) => {
+      Object.entries(h.vpn).forEach(([peer, isUp]) => {
+        const key = peer.toLowerCase();
+        if (!peerMap.has(key)) peerMap.set(key, { name: peer, up: !!isUp, fw: h.id, hubs: [h.name] });
+        else {
+          const cur = peerMap.get(key);
+          if (!isUp) cur.up = false;
+          if (!cur.hubs.includes(h.name)) cur.hubs.push(h.name);
+        }
+      });
+    });
+    const peers = [...peerMap.values()].sort((a, b) => (a.up === b.up ? a.name.localeCompare(b.name) : (a.up ? 1 : -1)));
+
+    const hubCards = hubs.map((h) => {
+      const hDown = h.vpn_down?.length > 0;
+      const primaryWan = (h.ifs || [])[0];
+      const sl = h.starlink;
+      const wanLine = sl && sl.ok
+        ? `Starlink ${sl.lat != null ? Math.round(sl.lat) + ' ms' : ''}${primaryWan ? ' + ' + primaryWan.name : ''}`
+        : primaryWan ? `${primaryWan.alias || primaryWan.name}${primaryWan.in != null ? ' · ↓ ' + fmtBps(primaryWan.in) : ''}` : fmtModel(h.serial) || 'FortiGate';
+      const slaBest = (h.sla || []).filter((q) => q.up && q.lat != null);
+      const latTxt = slaBest.length ? Math.round(Math.min(...slaBest.map((q) => q.lat))) + ' ms SD-WAN' : '';
+      return `<button type="button" class="vpn-card is-hub ${hDown ? 'down' : 'up'}" data-fw="${esc(h.id)}">
+        <div class="vc-top"><span class="vc-name">${icon(sl ? 'dish' : 'site')} ${esc(h.name)}</span><span class="vc-tag">HUB</span><span class="dot ${hDown ? 'warn' : 'up'}"></span></div>
+        <div class="vc-meta muted small">${esc(wanLine)}</div>
+        <div class="vc-foot mono small"><span>${h.vpn_up}/${h.vpn_total} tunnels</span>${latTxt ? `<span>${esc(latTxt)}</span>` : `<span>${nf.format(h.sessions || 0)} ses</span>`}</div>
+      </button>`;
+    }).join('');
+
+    const peerCards = peers.map((p) => `<button type="button" class="vpn-card is-peer ${p.up ? 'up' : 'down'}" data-fw="${esc(p.fw)}">
+          <div class="vc-top"><span class="vc-name">${icon('vpn')} ${esc(p.name)}</span><span class="vpn-pill ${p.up ? 'up' : 'down'}">${p.up ? 'UP' : 'DOWN'}</span></div>
+          <div class="vc-meta muted small">${p.up ? 'Tunnel healthy' : 'Tunnel down'}</div>
+          <div class="vc-foot mono small"><span>via ${esc(p.hubs.slice(0, 2).join(', '))}</span></div>
+        </button>`).join('');
+
+    const trunkCls = down ? 'down' : 'up';
+    const trunkLbl = down ? `IPsec · ${down} down` : `IPsec · ${up}/${total} up`;
+    bodyEl.innerHTML = `<div class="vpn-hero">
+      <div class="vpn-hubs">${hubCards}</div>
+      <div class="vpn-trunk ${trunkCls}"><span class="vpn-pill ${trunkCls}">${esc(trunkLbl)}</span></div>
+      <div class="vpn-peers">${peerCards}</div>
+    </div>`;
+    if (wasHidden) Dash.apply(); else Dash.pack();
+  }
+  $('vpn-body')?.addEventListener('click', (e) => {
+    const n = e.target.closest('[data-fw]');
+    if (n && typeof openFw === 'function') openFw(n.dataset.fw);
+  });
+  $('vpn-body')?.addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-fw]')) {
+      e.preventDefault();
+      if (typeof openFw === 'function') openFw(e.target.dataset.fw);
+    }
+  });
+
   let fwBusy = false;
   async function pollFw() {
     if (!CFG.fgt || fwBusy || document.hidden) return;
@@ -2209,6 +2671,7 @@ function portal(CFG) {
         placeY(el);
         el.querySelectorAll('canvas.sl-sky').forEach(drawMiniSky);
       }
+      renderVpnMap(d.devices);
       fwState = 'ok';
     } catch (e) {
       fwState = 'err';
@@ -2342,7 +2805,7 @@ function portal(CFG) {
         <div><span>Obstructed</span><b class="${(sl.obs ?? 0) > 0.01 ? 'wn' : ''}">${fmtPct(sl.obs != null ? sl.obs * 100 : null, 2)}</b><small>${sl.cob ? 'right now' : sl.obs_int ? 'about every ' + Math.round(sl.obs_int / 60) + ' min' : 'of the sky'}</small>${hs ? kpiSpark(hs.obs, 'c-wn') : ''}</div>
         <div><span>Down / up</span><b>${fmtBps(sl.down)}</b><small>up ${fmtBps(sl.up)}</small>${hs ? kpiSpark(hs.down, 'c-in') : ''}</div>
         <div><span>GPS status</span><b class="${sl.gps_ok === false ? 'wn' : ''}">${sl.gps_ok === false ? 'Invalid' : 'Valid'}</b><small>${sl.gps_sats ?? '–'} satellites</small></div>
-        <div><span>Dish</span><b class="sm mono">${esc((sl.sw || '–').split('.').slice(0, 3).join('.'))}</b><small>${esc(sl.hw || '')}${sl.eth ? ' · ' + sl.eth + ' Mbit/s ethernet' : ''}</small></div>
+        <div><span>Dish</span><b class="sm mono">${esc((sl.sw || '–').split('.').slice(0, 3).join('.'))}</b><small>${esc(sl.hw || '')}${sl.eth ? ' · ' + sl.eth + ' Mbit/s' : ''}</small></div>
       </div>
       ${sl.alerts?.length || sl.outage ? `<div class="fd-alerts">${sl.outage ? `<span class="tag gone">Out: ${esc(sl.outage.cause)}${sl.outage.dur ? ' · ' + Math.round(sl.outage.dur) + ' s' : ''}</span>` : ''}${(sl.alerts || []).map((a) => `<span class="tag warn">${esc(a)}</span>`).join('')}</div>` : ''}
       ` : `<p class="fd-note small bad">Cannot reach the dish: ${esc(sl.error || '')}</p>`}
@@ -2721,6 +3184,16 @@ function portal(CFG) {
       const avail = h.ok.map((v) => (v == null ? null : Math.round(v * 1000) / 10));
       const ev = (d.events || []).map((e) => `<li><span class="muted small nowrap">${esc(new Date(e.t * 1000).toLocaleString('en-GB', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))}</span> <span class="badge ${MON_CLS[e.st] || ''}">${MON_NO[e.st] || esc(e.st)}</span> <span class="small">${esc(e.msg)}</span></li>`).join('');
       const cert = m.cert_end ? new Date(m.cert_end * 1000).toLocaleDateString('en-GB') : null;
+      const msVals = (h.ms || []).filter((v) => v != null && Number.isFinite(Number(v))).map(Number);
+      const msMin = msVals.length ? Math.min(...msVals) : null;
+      const msAvg = msVals.length ? msVals.reduce((a, b) => a + b, 0) / msVals.length : null;
+      const msMax = msVals.length ? Math.max(...msVals) : null;
+      const statsBar = msVals.length > 1
+        ? `<div class="md-stats"><div><span>Min</span><b>${fmtMs(msMin)} ms</b></div><div><span>Avg</span><b>${fmtMs(msAvg)} ms</b></div><div><span>Max</span><b>${fmtMs(msMax)} ms</b></div></div>`
+        : '';
+      const parentPill = m.parent
+        ? `<div class="md-parent">${icon('topo')} Parent: <b>${esc(m.parent)}</b></div>`
+        : '';
       $('md-body').innerHTML = `<div class="md-kpis">
           <div><span>Status</span><b class="${MON_CLS[m.st] || ''}">${MON_NO[m.st] || '–'}</b><small>${m.since ? 'since ' + esc(new Date(m.since * 1000).toLocaleString('en-GB', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })) : ''}</small></div>
           <div><span>Response now</span><b>${m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</b><small>${esc(m.err || '')}</small></div>
@@ -2728,9 +3201,11 @@ function portal(CFG) {
           ${cert ? `<div><span>Certificate</span><b>${esc(cert)}</b><small>expires</small></div>` : ''}
         </div>
         ${h.t.length > 1 ? lineChart('Response time', h.t, [{ name: 'Response time', cls: 'c-in', v: h.ms }], 'ms', { area: true, ok: okBin, w, range: mdRange })
+                         + statsBar
                          + lineChart('Availability', h.t, [{ name: 'Up', cls: 'c-cpu', v: avail }], '%', { max: 100, ok: okBin, w, h: 120, range: mdRange })
                          : '<p class="muted small">Not enough measurements in the period yet.</p>'}
-        <h3>Events</h3>${ev ? `<ul class="md-events">${ev}</ul>` : '<p class="muted small">No changes recorded.</p>'}`;
+        ${parentPill}
+        <h3>Activity &amp; Events</h3>${ev ? `<ul class="md-events">${ev}</ul>` : '<p class="muted small">No changes recorded.</p>'}`;
     } catch (e) { $('md-body').innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
   }
   if (monDlg) {

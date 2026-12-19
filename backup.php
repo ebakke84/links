@@ -14,7 +14,7 @@ const FULLBK_ITER   = 200000;
 const FULLBK_PREFIX = 'linkportal-backup-';
 // Hoppes over (relativ sti i datamappa): cache, sesjoner, låser, triggere og midlertidige filer,
 // og oui.csv (IEEE-lista, ~4 MB – lastes ned på nytt av install.sh / Admin → Data)
-const FULLBK_SKIP = '#(^|/)(sessions|osv|tmp)(/|$)|\.(lock|trigger|tmp|new)$|^login_attempts\.json$|^fgt-cache-|^oui\.csv$|\.(db|sqlite)-(wal|shm|journal)$#';
+const FULLBK_SKIP = '#(^|/)(sessions|osv|tmp)(/|$)|\.(lock|trigger|tmp|new)$|^login_attempts\.json$|^fgt-cache-|^sys-status\.json$|^sl-map-|^oui\.csv$|\.(db|sqlite)-(wal|shm|journal)$#';
 const FULLBK_CHUNK = 1048576;   // krypteres i biter på 1 MiB, så minnebruken er den samme uansett størrelse
 
 /** Innstillinger for automatisk backup, skrevet av install.sh (backup.json i datamappa) */

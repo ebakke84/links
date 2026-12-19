@@ -15,7 +15,8 @@ $hash   = (string)setting('admin_hash', '');
 $authed = !empty($_SESSION['admin']);
 $a      = (string)($_POST['a'] ?? '');
 
-$nav = '<nav class="seg"><a href="index.php">Portal</a><a href="security.php">Security</a><a href="admin.php" class="on">Admin</a></nav>';
+$hasStarlink = false;
+foreach (fgt_devices() as $fd) if (fgt_starlink($fd)) { $hasStarlink = true; break; }
 
 // ---------- Innlogging ----------
 if ($a === 'login' && $hash !== '') {
@@ -52,7 +53,12 @@ if (in_array($_GET['p'] ?? '', ['scan', 'agents'], true) || isset($_GET['json'])
 }
 
 if (!$authed) {
-    page_head('Admin', $nav); ?>
+    page_head('Admin', '', '', [
+        'page' => 'admin',
+        'rail_starlink' => $hasStarlink,
+        'rail_sec' => true,
+        'rail_news' => news_unseen(),
+    ]); ?>
     <?php foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></div><?php endforeach; ?>
     <div class="card narrow">
       <?php if ($hash === ''): ?>
@@ -356,8 +362,36 @@ if ($a !== '') {
 
 // ---------- Visning ----------
 $p = $_GET['p'] ?? 'labels';
+$sm = status_model();
+$scnt = $sm['count'];
+$railStatus = [
+    'lvl' => $scnt['fail'] ? 'fail' : ($scnt['warn'] || ($sm['stale'] && $sm['t']) ? 'warn' : ($sm['t'] ? 'ok' : 'idle')),
+    'label' => $scnt['fail'] ? $scnt['fail'] . ' failed' : ($scnt['warn'] ? $scnt['warn'] . ' warning' . ($scnt['warn'] > 1 ? 's' : '') : ($sm['t'] ? ($scnt['ok'] + $scnt['run']) . ' jobs/svcs OK' : 'Status pending')),
+];
+require_once __DIR__ . '/agents.php';
+require_once __DIR__ . '/backup.php';
+$rAg = agents_list(); $rAgOn = count(array_filter($rAg, fn($x) => $x['online']));
+$rBk = fullbk_list()[0] ?? null; $rBkc = fullbk_conf();
+$rDnsSvc = null;
+foreach ($sm['svcs'] as $sv) if (str_starts_with($sv['id'], 'linkportal-dns')) { $rDnsSvc = $sv; break; }
+$railTelemetry = [
+    ['dot' => $rAg ? ($rAgOn < count($rAg) ? 'warn' : 'up') : 'idle', 'text' => $rAg ? "Agents · $rAgOn/" . count($rAg) . ' online' : 'Agents · none', 'href' => 'security.php?t=agents'],
+    ['dot' => $rBk ? (time() - $rBk['mtime'] > 2 * 86400 ? 'warn' : 'up') : ($rBkc['dir'] !== '' ? 'warn' : 'idle'), 'text' => $rBk ? 'Backup ' . ($rBk['enc'] ? 'AES-256' : 'plain') . ' · OK' : ($rBkc['dir'] !== '' ? 'Backup · pending' : 'Backup · off'), 'href' => 'admin.php?p=data'],
+    dns_enabled()
+        ? ['dot' => $rDnsSvc ? ($rDnsSvc['lvl'] === 'ok' ? 'up' : ($rDnsSvc['lvl'] === 'fail' ? 'down' : 'warn')) : 'up', 'text' => 'PowerDNS · ' . ($rDnsSvc ? ($rDnsSvc['lvl'] === 'ok' ? 'active' : $rDnsSvc['active']) : 'enabled'), 'href' => 'admin.php?p=dns']
+        : ['dot' => $railStatus['lvl'] === 'ok' ? 'up' : ($railStatus['lvl'] === 'fail' ? 'down' : ($railStatus['lvl'] === 'warn' ? 'warn' : 'idle')), 'text' => 'Jobs · ' . $railStatus['label'], 'href' => 'admin.php?p=status'],
+];
 $right = '<form method="post" class="inline">' . csrf_field() . '<input type="hidden" name="a" value="logout"><button class="btn small">Log out</button></form>';
-page_head('Admin', $nav, $right);
+page_head('Admin', '', $right, [
+    'page' => 'admin',
+    'admin_page' => $p,
+    'rail_starlink' => $hasStarlink,
+    'rail_dns' => dns_enabled(),
+    'rail_sec' => true,
+    'rail_news' => news_unseen(),
+    'rail_status' => $railStatus,
+    'rail_telemetry' => $railTelemetry,
+]);
 foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></div><?php endforeach; ?>
 
 <div class="adminbar">

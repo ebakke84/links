@@ -277,7 +277,7 @@ function mon_public(): array {
                   'ms' => $s['ms'] ?? null, 'err' => (string)($s['err'] ?? ''), 'code' => (int)($s['code'] ?? 0), 'last' => (int)($s['last'] ?? 0),
                   'cert_end' => $s['cert_end'] ?? null, 'up24' => mon_uptime($s, 1), 'up7' => mon_uptime($s, 7),
                   'hist' => array_values((array)($s['hist'] ?? [])), 'interval' => (int)$m['interval'],
-                  'maint' => $mw ? (string)$mw['name'] : '', 'parent' => $pid !== null ? ($mons[$pid]['name'] !== '' ? $mons[$pid]['name'] : mon_target($mons[$pid])) : '',
+                  'maint' => $mw ? (string)$mw['name'] : '', 'parent_id' => $pid !== null ? (string)$pid : '', 'parent' => $pid !== null ? ($mons[$pid]['name'] !== '' ? $mons[$pid]['name'] : mon_target($mons[$pid])) : '',
                   'kind' => (string)($m['kind'] ?? ''), 'model' => (string)($m['model'] ?? ''),
                   'url' => $m['src'] === 'link' ? $m['link_url'] : (in_array($m['type'], ['http', 'https'], true) ? mon_target($m) : '')];
     }

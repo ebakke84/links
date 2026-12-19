@@ -6,6 +6,11 @@ require __DIR__ . '/lib.php';
 require __DIR__ . '/scanner.php';
 require __DIR__ . '/agents.php';
 require __DIR__ . '/sec_core.php';
+require_once __DIR__ . '/status.php';
+require_once __DIR__ . '/backup.php';
+require_once __DIR__ . '/fortigate.php';
+require_once __DIR__ . '/store.php';
+require_once __DIR__ . '/dns.php';
 admin_session_start();
 $GLOBALS['LP_LANG'] = 'en';   // Sikkerhet er kun på engelsk
 
@@ -336,9 +341,37 @@ $dueTxt = function (array $x): string {
 $kevTag = fn(array $x) => $x['kev'] ? '<span class="tag kev" title="' . h('CISA KEV: actively exploited' . (!empty($x['kev']['ransomware']) ? ' – also by ransomware' : '') . (!empty($x['kev']['due']) ? ', due ' . $x['kev']['due'] : '')) . '">KEV</span>' : '';
 $epssTag = fn(array $x) => $x['epss'] !== null && $x['epss'] >= 0.01 ? '<span class="tag" title="EPSS: probability of exploitation in the next 30 days">EPSS ' . h(number_format($x['epss'] * 100, $x['epss'] < 0.1 ? 1 : 0, '.', '')) . ' %</span>' : '';
 
-$nav = '<nav class="seg"><a href="index.php">Portal</a><a href="security.php" class="on">Security</a><a href="admin.php">Admin</a></nav>';
+$hasStarlink = false;
+foreach (fgt_devices() as $fd) if (fgt_starlink($fd)) { $hasStarlink = true; break; }
+$sm = status_model();
+$scnt = $sm['count'];
+$railStatus = [
+    'lvl' => $scnt['fail'] ? 'fail' : ($scnt['warn'] || ($sm['stale'] && $sm['t']) ? 'warn' : ($sm['t'] ? 'ok' : 'idle')),
+    'label' => $scnt['fail'] ? $scnt['fail'] . ' failed' : ($scnt['warn'] ? $scnt['warn'] . ' warning' . ($scnt['warn'] > 1 ? 's' : '') : ($sm['t'] ? ($scnt['ok'] + $scnt['run']) . ' jobs/svcs OK' : 'Status pending')),
+];
+$rAg = agents_list(); $rAgOn = count(array_filter($rAg, fn($x) => $x['online']));
+$rBk = fullbk_list()[0] ?? null; $rBkc = fullbk_conf();
+$rDnsSvc = null;
+foreach ($sm['svcs'] as $sv) if (str_starts_with($sv['id'], 'linkportal-dns')) { $rDnsSvc = $sv; break; }
+$railTelemetry = [
+    ['dot' => $rAg ? ($rAgOn < count($rAg) ? 'warn' : 'up') : 'idle', 'text' => $rAg ? "Agents · $rAgOn/" . count($rAg) . ' online' : 'Agents · none', 'href' => 'security.php?t=agents'],
+    ['dot' => $rBk ? (time() - $rBk['mtime'] > 2 * 86400 ? 'warn' : 'up') : ($rBkc['dir'] !== '' ? 'warn' : 'idle'), 'text' => $rBk ? 'Backup ' . ($rBk['enc'] ? 'AES-256' : 'plain') . ' · OK' : ($rBkc['dir'] !== '' ? 'Backup · pending' : 'Backup · off'), 'href' => 'admin.php?p=data'],
+    dns_enabled()
+        ? ['dot' => $rDnsSvc ? ($rDnsSvc['lvl'] === 'ok' ? 'up' : ($rDnsSvc['lvl'] === 'fail' ? 'down' : 'warn')) : 'up', 'text' => 'PowerDNS · ' . ($rDnsSvc ? ($rDnsSvc['lvl'] === 'ok' ? 'active' : $rDnsSvc['active']) : 'enabled'), 'href' => 'admin.php?p=dns']
+        : ['dot' => $railStatus['lvl'] === 'ok' ? 'up' : ($railStatus['lvl'] === 'fail' ? 'down' : ($railStatus['lvl'] === 'warn' ? 'warn' : 'idle')), 'text' => 'Jobs · ' . $railStatus['label'], 'href' => 'admin.php?p=status'],
+];
+$secSumHead = $srcs ? sec_summary() : null;
 $right = '<form method="post" action="admin.php" class="inline">' . csrf_field() . '<input type="hidden" name="a" value="logout"><button class="btn small">Log out</button></form>';
-page_head('Security', $nav, $right);
+page_head('Security & EOL', '', $right, [
+    'page' => 'security',
+    'rail_starlink' => $hasStarlink,
+    'rail_dns' => dns_enabled(),
+    'rail_sec' => true,
+    'rail_sec_grade' => $secSumHead ? (string)$secSumHead['score']['grade'] : '',
+    'rail_news' => news_unseen(),
+    'rail_status' => $railStatus,
+    'rail_telemetry' => $railTelemetry,
+]);
 foreach (flash() as [$ft, $fm]): ?><div class="flash <?= h($ft) ?>"><?= h($fm) ?></div><?php endforeach; ?>
 
 <div class="adminbar sec-bar">
@@ -377,38 +410,47 @@ if ($t === 'oversikt'):
         return (bool)array_intersect($ports, [22, 3389, 445, 5985, 5986]);
     });
     $agOff = array_filter(agents_list(), fn($x) => !$x['online']); ?>
-<div class="sec-top">
+<div class="sec-hero-grid">
   <?php // Dekning: andel av maskinene som har agent eller ikke ser ut som en server/PC uten agent. Sist vurdert: nyeste «sist sett» i funnlageret.
   $cov = $assets ? (int)round(100 * (count($assets) - count($noAgent)) / count($assets)) : null;
   $lastEval = 0; foreach (sec_store() as $e) $lastEval = max($lastEval, (int)($e['last_seen'] ?? 0)); ?>
   <div class="card sec-score sec-posture grade-<?= h($sc['grade']) ?>">
-    <div class="sp-head"><span class="ss-lbl">Security posture <?= help('100 = no open findings. Each open finding pulls the score down by severity, twice as much if it is actively exploited (KEV) and 50 % more if it is overdue. Pending updates count less each. The number is scaled by the number of devices. A ≥ 90, B ≥ 75, C ≥ 60, D ≥ 40, otherwise E.') ?></span>
-      <a class="kev-pill<?= $sum['kev'] ? ' hot' : '' ?>" href="?t=funn&amp;kev=1" title="Actively exploited vulnerabilities (CISA KEV)"><?= (int)$sum['kev'] ?> CISA KEV</a></div>
-    <div class="sp-body">
-      <?= sec_grade_ring($sc['grade'], (int)$sc['score'], 104) ?>
-      <dl class="sp-facts">
-        <div><dt>Devices</dt><dd><?= (int)$sum['assets'] ?> <small>· <?= count($srcs) ?> sources</small></dd></div>
-        <div><dt>Asset coverage</dt><dd class="<?= $cov !== null && $cov < 80 ? 'wn' : '' ?>"><?= $cov === null ? '–' : $cov . ' %' ?></dd></div>
-        <div><dt>Last evaluated</dt><dd><?= $lastEval ? h(date('d.m H:i', $lastEval)) : '–' ?></dd></div>
-      </dl>
+    <div class="sp-head">
+      <div class="sp-head-l">
+        <span class="ss-lbl">Security Posture <?= help('100 = no open findings. Each open finding pulls the score down by severity, twice as much if it is actively exploited (KEV) and 50 % more if it is overdue. Pending updates count less each. The number is scaled by the number of devices. A ≥ 90, B ≥ 75, C ≥ 60, D ≥ 40, otherwise E.') ?></span>
+        <span class="muted small"><?= $cov === null ? 'No devices yet' : $cov . '% coverage' ?><?= $lastEval ? ' · Evaluated ' . h(date('d.m H:i', $lastEval)) : '' ?></span>
+      </div>
+      <a class="kev-pill<?= $sum['kev'] ? ' hot' : '' ?>" href="?t=funn&amp;kev=1" title="Actively exploited vulnerabilities (CISA KEV)"><?= (int)$sum['kev'] ?> CISA KEV</a>
+    </div>
+    <div class="sp-body-v2">
+      <?= sec_grade_ring($sc['grade'], (int)$sc['score'], 116) ?>
+      <div class="sev-tiles sp-tiles">
+        <?php foreach (VULN_SEVERITIES as $s): ?>
+        <a class="sev-tile sev-<?= $s ?><?= (int)$sum['counts'][$s] ? '' : ' zero' ?>" href="?t=funn&amp;sev=<?= $s ?>"><b><?= (int)$sum['counts'][$s] ?></b><span><?= VULN_SEV_EN[$s] ?></span></a>
+        <?php endforeach; ?>
+      </div>
+    </div>
+    <div class="sp-foot muted small">
+      <span><?= (int)$sum['assets'] ?> device<?= $sum['assets'] === 1 ? '' : 's' ?> · <?= count($srcs) ?> source<?= count($srcs) === 1 ? '' : 's' ?></span>
+      <span><a href="?t=funn&amp;overdue=1" class="<?= $sum['overdue'] ? 'bad' : '' ?>"><?= (int)$sum['overdue'] ?> overdue</a> · <a href="?t=funn&amp;status=accepted"><?= (int)$sum['accepted'] ?> accepted</a></span>
     </div>
   </div>
-  <div class="sev-tiles sec-tiles">
-    <?php foreach (VULN_SEVERITIES as $s): ?>
-    <a class="sev-tile sev-<?= $s ?><?= (int)$sum['counts'][$s] ? '' : ' zero' ?>" href="?t=funn&amp;sev=<?= $s ?>"><b><?= (int)$sum['counts'][$s] ?></b><span><?= VULN_SEV_EN[$s] ?></span></a>
-    <?php endforeach; ?>
-    <a class="sev-tile<?= $sum['overdue'] ? ' hot' : '' ?>" href="?t=funn&amp;overdue=1"><b><?= (int)$sum['overdue'] ?></b><span>Overdue</span></a>
-    <a class="sev-tile" href="?t=funn&amp;status=accepted"><b><?= (int)$sum['accepted'] ?></b><span>Accepted</span></a>
+  <div class="card sec-trend-card">
+    <div class="card-head">
+      <h2>Open Findings Trend <span class="h-sub">(90 days)</span></h2>
+      <span class="muted small"><?= count($open) ?> unresolved</span>
+    </div>
+    <?= sec_trend_svg($trend, 90) ?>
   </div>
 </div>
 
 <div class="sec-cols">
 <div class="sec-col">
   <div class="card">
-    <div class="card-head"><h2>Fix first <?= help('The open findings with the highest risk. Single findings are shown before pending updates, since updates are usually solved together with one apt upgrade / Windows Update.') ?> <span class="h-sub">Highest risk first – act on these</span></h2><a class="small" href="?t=funn">All findings →</a></div>
+    <div class="card-head"><h2>Fix First <?= help('The open findings with the highest risk. Single findings are shown before pending updates, since updates are usually solved together with one apt upgrade / Windows Update.') ?> <span class="h-sub">Highest risk first</span></h2><a class="small" href="?t=funn">All findings →</a></div>
     <?php // Enkeltfunn først – ventende oppdateringer fyller på (de løses gjerne samlet)
     $top = array_slice(array_merge(array_filter($open, fn($x) => $x['kind'] !== 'update' || $x['kev']), array_filter($open, fn($x) => $x['kind'] === 'update' && !$x['kev'])), 0, 8);
-    if (!$top): ?><p class="muted small">No open findings. 👍</p><?php else: ?>
+    if (!$top): ?><p class="muted small">No open findings. Everything looks clean.</p><?php else: ?>
     <?php // Ikon og kort handling per type funn
     $fixKind = fn(string $k) => match ($k) {
         'update' => ['download', 'Install updates'], 'eol' => ['warn', 'Plan upgrade'], 'firmware' => ['wifi', 'Update firmware'],
@@ -420,7 +462,7 @@ if ($t === 'oversikt'):
         <td class="fx-main"><a href="?t=funn&amp;f=<?= h($x['id']) ?>"><?= h($x['title']) ?></a>
           <div class="fx-meta"><?= $sevPill($x['severity']) ?> <?= $kevTag($x) ?> <?= $epssTag($x) ?> <span class="muted small"><?= h($x['asset_name']) ?> · <?= h($srcLabel($x['src'])) ?></span></div></td>
         <td class="r nowrap fx-risk"><span class="risk" title="Risk 0–10: severity, KEV, EPSS, due date and how critical the device is"><?= h(number_format($x['risk'], 1, '.', '')) ?></span><div><?= $dueTxt($x) ?></div></td>
-        <td class="r fx-act"><a class="btn small ghost" href="?t=funn&amp;f=<?= h($x['id']) ?>" title="<?= h(str_cut((string)($x['fix'] ?? ''), 200)) ?>"><?= h($fxAct) ?></a></td></tr>
+        <td class="r fx-act"><a class="btn small ghost" href="?t=funn&amp;f=<?= h($x['id']) ?>" title="<?= h(str_cut((string)($x['fix'] ?? ''), 200)) ?>"><?= h($fxAct) ?> →</a></td></tr>
     <?php endforeach; ?>
     </tbody></table>
     <?php endif; ?>
@@ -464,14 +506,12 @@ if ($t === 'oversikt'):
   </div>
 </div>
 <div class="sec-col">
-  <div class="card">
-    <h2>Open findings trend <span class="h-sub">Last 90 days, stacked by severity</span></h2>
-    <?= sec_trend_svg($trend, 90) ?>
-  </div>
-
   <?php $rs = sec_resolution_stats(90); ?>
   <div class="card">
-    <h2>Resolution time (MTTR) &amp; sources <?= help("Time to resolve (MTTR): from a finding was opened (or reopened) until it was resolved, for findings resolved in the last 90 days. The median is less affected by a few very old findings.\nAccepted findings are not counted.\nOpen findings per source shows where the work is.") ?></h2>
+    <div class="card-head">
+      <h2>Sources, MTTR &amp; Agents <?= help("Time to resolve (MTTR): from a finding was opened (or reopened) until it was resolved, for findings resolved in the last 90 days. The median is less affected by a few very old findings.\nAccepted findings are not counted.\nOpen findings per source shows where the work is.") ?></h2>
+      <span class="vc-pill ok"><?= count($srcs) ?> connected</span>
+    </div>
     <?php if ($rs['all']): ?>
     <div class="mttr">
       <div class="mttr-all"><span>Median time to resolve</span><b><?= h(sec_fmt_dur($rs['all']['median'])) ?></b><small>mean <?= h(sec_fmt_dur($rs['all']['mean'])) ?> · <?= $rs['all']['n'] ?> resolved in 90 days</small></div>
@@ -488,14 +528,11 @@ if ($t === 'oversikt'):
         <span class="src-n"><?= h($rs['labels'][$sid] ?? $sid) ?><small><?= $tot ?> open</small></span>
         <span class="src-track"><?php foreach (VULN_SEVERITIES as $sv): if (!$c[$sv]) continue; ?><i class="sb-<?= $sv ?>" data-w="<?= round(100 * $c[$sv] / $smax, 2) ?>" title="<?= h(VULN_SEV_NO[$sv] . ': ' . $c[$sv]) ?>"></i><?php endforeach; ?></span>
         <span class="src-pct mono"><?= $sall ? round(100 * $tot / $sall) : 0 ?> %</span>
-        <span class="src-mttr" title="Median time to resolve for this source, last 90 days"><?= $m ? h(sec_fmt_dur($m['median'])) . ' <small>median MTTR</small>' : '<small>no MTTR yet</small>' ?></span></div>
+        <span class="src-mttr" title="Median time to resolve for this source, last 90 days"><?= $m ? h(sec_fmt_dur($m['median'])) . ' <small>MTTR</small>' : '<small>no MTTR</small>' ?></span></div>
       <?php endforeach; ?>
     </div>
     <?php endif; ?>
-  </div>
-
-  <div class="card">
-    <h2>Coverage and sources <?= help('Where the data comes from, and what is missing: machines that answer on SSH, RDP or SMB in the scan but have no agent, and agents that have not contacted the portal in the last 10 minutes.') ?></h2>
+    <h3 class="sub">Coverage &amp; feeds</h3>
     <ul class="sec-src">
       <?php foreach ($srcs as $sid => $s): $stt = ($s['status'])(); ?>
       <li><span class="dot <?= ['ok' => 'up', 'wn' => 'wn', 'dn' => 'down'][$stt['level'] ?? ''] ?? '' ?>"></span><a href="<?= h($stt['link'] ?? '#') ?>"><strong><?= h($s['label']) ?></strong></a> <span class="muted small"><?= h($stt['text'] ?? '') ?></span></li>
@@ -504,7 +541,7 @@ if ($t === 'oversikt'):
       <li><span class="dot <?= ($kevMeta['fetched'] ?? 0) > time() - 3 * 86400 ? 'up' : 'wn' ?>"></span><strong>CISA KEV</strong> <span class="muted small"><?= !empty($kevMeta['fetched']) ? count((array)$kevMeta['cves']) . ' known exploited · ' . h($ago((int)$kevMeta['fetched'])) : 'not fetched yet' ?></span></li>
     </ul>
     <?php if ($noAgent): ?>
-    <p class="small"><strong><?= count($noAgent) ?> <?= count($noAgent) === 1 ? 'machine' : 'machines' ?> without agent</strong> <span class="muted">– answering on SSH/RDP/SMB in the scan, but with no agent. With an agent you see packages, updates and hardening.</span></p>
+    <p class="small"><strong><?= count($noAgent) ?> <?= count($noAgent) === 1 ? 'machine' : 'machines' ?> without agent</strong> <span class="muted">– answering on SSH/RDP/SMB in the scan.</span></p>
     <div class="chg-list"><?php foreach (array_slice($noAgent, 0, 12, true) as $aid => $x): ?><a class="tag" href="?t=enheter&amp;a=<?= h($aid) ?>"><?= h(sec_asset_label($x)) ?></a><?php endforeach; ?><?= count($noAgent) > 12 ? '<span class="muted small">…</span>' : '' ?></div>
     <?php endif; ?>
     <?php $agHttp = array_filter(agents_list(), fn($x) => in_array($x['transport'] ?? '', ['http', 'https-unverified'], true));
@@ -528,6 +565,42 @@ if ($t === 'oversikt'):
 </div>
 </div>
 <?php endif; ?>
+<?php
+// Under panseret · System status (kun vist til innlogget admin)
+$dd = data_dir();
+$free = @disk_free_space($dd); $tot = @disk_total_space($dd);
+$dbSz = @filesize(data_file(STORE_FILE));
+$bk = fullbk_list()[0] ?? null; $bkc = fullbk_conf();
+$tls = portal_tls();
+$certLeft = (int)($tls['cert_not_after'] ?? 0) ? (int)$tls['cert_not_after'] - time() : null;
+$stCls = ['ok' => 'up', 'warn' => 'warn', 'fail' => 'down', 'idle' => 'idle'][$railStatus['lvl']] ?? 'idle';
+$hoodUnits = array_merge($sm['jobs'], $sm['svcs']);
+?>
+<div class="card sec-hood no-print">
+  <div class="hood-top">
+    <div class="hood-brand">
+      <span class="dot <?= h($stCls) ?>"></span>
+      <span class="hood-eyebrow">Under the hood · System status</span>
+    </div>
+    <div class="hood-units">
+      <?php foreach (array_slice($hoodUnits, 0, 7) as $u):
+        $uDot = $u['lvl'] === 'fail' ? 'down' : ($u['lvl'] === 'warn' ? 'warn' : ($u['lvl'] === 'run' ? 'run pulse' : 'up'));
+        $uCls = $u['lvl'] === 'fail' ? 'dn' : ($u['lvl'] === 'warn' ? 'wn' : ($u['lvl'] === 'run' ? 'run' : 'ok'));
+        $uLabel = str_replace('.service', '', $u['id']); ?>
+      <span class="hood-pill <?= $uCls ?>" title="<?= h($u['name'] . ': ' . ($u['active'] ?: '?')) ?>"><span class="dot <?= $uDot ?>"></span><?= h($uLabel) ?></span>
+      <?php endforeach; ?>
+      <a class="btn small ghost hood-open" href="admin.php?p=status">Open Status <?= icon('right') ?></a>
+    </div>
+  </div>
+  <div class="hood-meta small muted">
+    <span>SQLite <b class="mono"><?= $dbSz !== false ? h(status_bytes((int)$dbSz)) : '–' ?></b></span>
+    <span>Disk <b<?= $free !== false && $tot && $free / $tot < 0.1 ? ' class="wn"' : '' ?>><?= $free !== false ? h(status_bytes((int)$free)) : '–' ?> free</b></span>
+    <span>Backup <b<?= $bk && time() - $bk['mtime'] > 2 * 86400 ? ' class="wn"' : '' ?>><?= $bk ? ($bk['enc'] ? 'AES-256 · ' : '') . h(status_ago($bk['mtime'])) : ($bkc['dir'] !== '' ? 'Pending' : 'Off') ?></b></span>
+    <span>TLS <b<?= $certLeft !== null && $certLeft < 30 * 86400 ? ($certLeft <= 0 ? ' class="dn"' : ' class="wn"') : '' ?>><?= $certLeft !== null ? ($certLeft > 0 ? 'valid ' . h(status_dur($certLeft)) : 'expired') : h($tls['mode'] !== '' ? $tls['mode'] : 'external') ?></b></span>
+    <span>Agents <b<?= $rAg && $rAgOn < count($rAg) ? ' class="wn"' : '' ?>><?= $rAg ? $rAgOn . '/' . count($rAg) . ' online' : '0' ?></b></span>
+    <span><?= $sm['t'] ? 'Collected ' . h(status_ago($sm['t'])) : 'Not collected yet' ?></span>
+  </div>
+</div>
 
 <?php
 // =====================================================================

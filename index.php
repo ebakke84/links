@@ -6,17 +6,10 @@ require __DIR__ . '/scanner.php';
 require __DIR__ . '/agents.php';
 require __DIR__ . '/sec_core.php';
 
-$views = ['links' => 'nav.links', 'monitor' => 'nav.monitor', 'tools' => 'nav.tools'];
-$nav = '<nav class="seg" id="nav">';
-foreach ($views as $v => $k) $nav .= '<button type="button" data-view="' . $v . '"' . ($v === 'links' ? ' class="on"' : '') . '>' . h(t($k)) . '</button>';
-$nav .= '</nav>';
-
-$right = '<button type="button" id="cmd-open" class="cmd-btn" title="Quick search (Ctrl+K / ⌘K)">' . icon('search') . '<kbd>⌘K</kbd></button>'
+$right = '<button type="button" id="cmd-open" class="cmd-btn" title="Quick search (Ctrl+K / ⌘K)">' . icon('search') . '<span class="cmd-lbl">Search everything …</span><kbd>⌘K</kbd></button>'
        . '<button type="button" id="lock" class="icon" title="' . h(t('top.locked')) . '">'
        . '<span class="when-locked">' . icon('lock') . '</span><span class="when-unlocked">' . icon('unlock') . '</span></button>'
-       . '<button type="button" id="live" class="icon" title="' . h(t('top.status')) . '">' . icon('pulse') . '</button>'
-       . (sec_sources() ? '<a class="btn icon" href="security.php" title="Security">' . icon('shield') . '</a>' : '')
-       . '<a class="btn icon" href="' . (news_unseen() ? 'admin.php?p=news' : 'admin.php') . '" title="' . h(t('top.admin')) . (news_unseen() ? ' – new in version ' . h(news_latest()) : '') . '">' . icon('admin') . (news_unseen() ? '<span class="nb-dot"></span>' : '') . '</a>';
+       . '<button type="button" id="live" class="icon" title="' . h(t('top.status')) . '">' . icon('pulse') . '</button>';
 
 // Til JavaScript: tekster og innstillinger (data, ikke kjørbart skript – tillatt av CSP)
 $jsCfg = [
@@ -35,21 +28,47 @@ $jsCfg['unifi'] = unifi_settings()['front'] && unifi_controllers()
     : null;
 $vuln = vuln_summary();
 $sec = null;
+$naCounts = ['fortinet' => 0, 'unifi' => 0, 'eol' => 0];
 if ($vuln) {
-    try { sec_sync(); $sec = sec_summary(); } catch (Throwable $e) { error_log('linkportal sec: ' . $e->getMessage()); }
+    try {
+        sec_sync();
+        $sec = sec_summary();
+        foreach (sec_findings(['status' => 'open']) as $fx) {
+            if (($fx['kind'] ?? '') === 'eol') $naCounts['eol']++;
+            elseif (($fx['src'] ?? '') === 'fortinet') $naCounts['fortinet']++;
+            elseif (($fx['src'] ?? '') === 'unifi') $naCounts['unifi']++;
+        }
+    } catch (Throwable $e) { error_log('linkportal sec: ' . $e->getMessage()); }
     if ($sec) { $vuln['counts'] = $sec['counts']; $vuln['accepted'] = $sec['accepted']; }   // samme tall som Sikkerhet-siden
 }
+$hasStarlink = false;
+foreach (fgt_devices() as $fd) if (fgt_starlink($fd)) { $hasStarlink = true; break; }
 $jsCfg['dashboard'] = setting('dashboard');
 
 $GLOBALS['LP_LANG'] = 'en';   // forsiden er kun på engelsk
-page_head(t('nav.links'), $nav, $right);
+page_head('Overview', '', $right, [
+    'page' => 'portal',
+    'rail_starlink' => $hasStarlink,
+    'rail_sec' => (bool)sec_sources(),
+    'rail_sec_grade' => $sec ? (string)$sec['score']['grade'] : '',
+    'rail_news' => news_unseen(),
+    'site_bar' => true,
+]);
 ?>
 <script type="application/json" id="cfg"><?= json_encode($jsCfg, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?></script>
 
 <!-- ============ Lenker ============ -->
 <section id="v-links">
+  <div id="dash-bar" class="dash-bar" hidden>
+    <span class="db-hint"><?= icon('grid') ?> <?= h(t('dash.hint')) ?></span>
+    <span id="dash-hidden" class="db-hidden"></span>
+    <span id="dash-saved" class="muted small"></span>
+    <button type="button" id="dash-reset" class="ghost"><?= h(t('dash.reset')) ?></button>
+    <button type="button" id="dash-done" class="primary"><?= icon('check') ?> <?= h(t('dash.done')) ?></button>
+  </div>
+  <div id="quick-launch" class="ql-dock" hidden></div>
   <div class="toolbar">
-    <div class="search"><?= icon('search') ?><input type="search" id="q" placeholder="<?= h(t('links.search')) ?>" autocomplete="off"></div>
+    <div class="search"><?= icon('search') ?><input type="search" id="q" placeholder="Filter links …" autocomplete="off"></div>
     <button type="button" id="add-link" class="primary edit-only"><?= icon('plus') ?> <?= h(t('links.add')) ?></button>
     <button type="button" id="filter-clear" class="filter-chip" hidden></button>
     <span id="link-count" class="muted small"></span>
@@ -58,14 +77,16 @@ page_head(t('nav.links'), $nav, $right);
       <button type="button" id="dash-edit" class="edit-only" title="<?= h(t('dash.hint')) ?>"><?= icon('grid') ?> <?= h(t('dash.edit')) ?></button>
     </span>
   </div>
-  <div id="dash-bar" class="dash-bar" hidden>
-    <span class="db-hint"><?= icon('grid') ?> <?= h(t('dash.hint')) ?></span>
-    <span id="dash-hidden" class="db-hidden"></span>
-    <span id="dash-saved" class="muted small"></span>
-    <button type="button" id="dash-reset" class="ghost"><?= h(t('dash.reset')) ?></button>
-    <button type="button" id="dash-done" class="primary"><?= icon('check') ?> <?= h(t('dash.done')) ?></button>
-  </div>
   <div id="groups" class="dash">
+    <?php if (!empty($jsCfg['fgt']['devices'])): ?>
+    <div class="w w-vpn" data-w="vpn" id="w-vpn" hidden>
+      <div class="w-head">
+        <span class="w-title"><?= icon('vpn') ?> Locations &amp; Site-to-Site VPN Map</span>
+        <span id="vpn-sum" class="muted small"></span>
+      </div>
+      <div id="vpn-body" class="vpn-body"></div>
+    </div>
+    <?php endif; ?>
     <?php foreach ($jsCfg['fgt']['devices'] ?? [] as $d): ?>
     <article class="w fw-card loading" data-w="fgt:<?= h($d['id']) ?>" data-fw="<?= h($d['id']) ?>">
       <div class="fw-body"><header class="fw-top"><span class="dot"></span><div class="fw-id"><b><?= h($d['name']) ?></b><span class="muted small">…</span></div></header><div class="fw-skel"></div></div>
@@ -73,7 +94,7 @@ page_head(t('nav.links'), $nav, $right);
     <?php endforeach; ?>
     <?php foreach ($jsCfg['unifi']['ctrls'] ?? [] as $uc): ?>
     <div class="w w-unifi loading" data-w="unifi:<?= h($uc['id']) ?>" data-uc="<?= h($uc['id']) ?>">
-      <div class="w-head"><span class="w-title"><?= icon('wifi') ?> <?= h($uc['name']) ?></span><span class="muted small uf-age">…</span></div>
+      <div class="w-head"><span class="w-title"><?= icon('wifi') ?> UniFi Fleet · <?= h($uc['name']) ?></span><span class="muted small uf-age">…</span></div>
       <div class="uf-body"><div class="fw-skel"></div></div>
     </div>
     <?php endforeach; ?>
@@ -108,7 +129,7 @@ page_head(t('nav.links'), $nav, $right);
       $tileLink = 'security.php?t=funn'; ?>
     <div class="w w-vuln<?= $worst ? ' worst-' . $worst : '' ?>" data-w="vuln">
       <div class="w-head">
-        <span class="w-title"><?= icon('shield') ?> <?= h(t('vuln.title')) ?></span>
+        <span class="w-title"><?= icon('shield') ?> Needs Attention</span>
         <?php if ($sec): ?><span class="w-grade grade-<?= h($sec['score']['grade']) ?>" title="Security score <?= (int)$sec['score']['score'] ?>/100"><?= h($sec['score']['grade']) ?></span><?php endif; ?>
         <a class="w-go" href="security.php"><?= h(t('vuln.open')) ?> <?= icon('right') ?></a>
       </div>
@@ -120,9 +141,16 @@ page_head(t('nav.links'), $nav, $right);
         <a class="vt sev-<?= $sv ?><?= $vuln['counts'][$sv] ? '' : ' zero' ?>" href="<?= h($tileLink) ?>&amp;sev=<?= $sv ?>"><b><?= (int)$vuln['counts'][$sv] ?></b><span><?= h(VULN_SEV_EN[$sv]) ?></span></a>
         <?php endforeach; ?>
       </div>
+      <div class="na-list">
+        <?php if ($naCounts['fortinet']): ?><a class="na-row" href="security.php?t=funn&amp;src=fortinet"><span class="dot warn"></span><span class="na-txt"><b><?= (int)$naCounts['fortinet'] ?></b> FortiOS NVD advisories</span><?= icon('right') ?></a><?php endif; ?>
+        <?php if ($naCounts['unifi']): ?><a class="na-row" href="security.php?t=funn&amp;src=unifi"><span class="dot chg"></span><span class="na-txt"><b><?= (int)$naCounts['unifi'] ?></b> UniFi firmware updates</span><?= icon('right') ?></a><?php endif; ?>
+        <?php if ($naCounts['eol']): ?><a class="na-row" href="security.php?t=funn"><span class="dot warn"></span><span class="na-txt"><b><?= (int)$naCounts['eol'] ?></b> End-of-life notices</span><?= icon('right') ?></a><?php endif; ?>
+        <?php if ($sec && $sec['kev']): ?><a class="na-row bad" href="security.php?t=funn&amp;kev=1"><span class="dot down"></span><span class="na-txt"><b><?= (int)$sec['kev'] ?></b> CISA KEV actively exploited</span><?= icon('right') ?></a>
+        <?php elseif (!$worst): ?><a class="na-row ok" href="security.php"><span class="dot up"></span><span class="na-txt">0 CISA KEV · All clear</span><?= icon('right') ?></a><?php endif; ?>
+        <?php if ($agt && $agt['offline']): ?><a class="na-row bad" href="security.php?t=agents"><span class="dot down"></span><span class="na-txt"><b><?= (int)$agt['offline'] ?></b> agent<?= $agt['offline'] === 1 ? '' : 's' ?> offline</span><?= icon('right') ?></a><?php endif; ?>
+      </div>
       <?php endif; ?>
       <div class="vuln-foot small">
-        <?php if (!$worst && !$never): ?><span class="vf-ok"><?= icon('check') ?> <?= h(t('vuln.none')) ?></span><?php endif; ?>
         <?php if ($net): ?>
           <a class="vf-src" href="security.php?t=net">
             <?php if ($net['running']): ?><span class="dot wn pulse"></span><?= h(t('vuln.running')) ?>
@@ -130,9 +158,8 @@ page_head(t('nav.links'), $nav, $right);
           </a>
         <?php endif; ?>
         <?php if ($agt): ?>
-          <a class="vf-src" href="security.php?t=agents">Agents: <?= (int)$agt['total'] ?><?= $agt['offline'] ? ' · <span class="bad">' . (int)$agt['offline'] . ' offline</span>' : '' ?><?= $agt['security_updates'] ? ' · ' . (int)$agt['security_updates'] . ' updates' : '' ?></a>
+          <a class="vf-src" href="security.php?t=agents">Agents: <?= (int)$agt['total'] ?><?= $agt['security_updates'] ? ' · ' . (int)$agt['security_updates'] . ' updates' : '' ?></a>
         <?php endif; ?>
-        <?php if ($sec && $sec['kev']): ?><a class="vf-src bad" href="security.php?t=funn&amp;kev=1"><b><?= (int)$sec['kev'] ?></b> actively exploited</a><?php endif; ?>
         <?php if ($sec && $sec['overdue']): ?><a class="vf-src" href="security.php?t=funn&amp;overdue=1"><?= (int)$sec['overdue'] ?> overdue</a><?php endif; ?>
         <?php if ($vuln['accepted']): ?><span class="muted"><?= (int)$vuln['accepted'] ?> accepted</span><?php endif; ?>
       </div>
@@ -148,21 +175,41 @@ page_head(t('nav.links'), $nav, $right);
     <button type="button" data-sub="starlink" id="mon-tab-sl" hidden>✦ Starlink</button>
   </nav>
   <div data-pane="monitor-checks">
-  <div class="card mon-head">
-    <div class="mon-sum" id="mon-sum">…</div>
-    <div class="seg" id="mon-filter"><button type="button" data-f="all" class="on">All</button><button type="button" data-f="bad">Down/warning</button><button type="button" data-f="up">Up</button></div>
-    <input id="mon-q" type="search" placeholder="Filter …" autocomplete="off">
-    <button type="button" class="btn small ghost" id="mon-fold" title="Collapse or expand all groups">Collapse all</button>
-    <a class="btn small" href="admin.php?p=mon" title="Add services from the network scan, custom checks and notifications"><?= icon('admin') ?> Manage</a>
-  </div>
   <p class="flash warn small" id="mon-stale" hidden>Monitoring has not run in the last 10 minutes. Check that <code>linkportal-mon.timer</code> is running (<code>sudo ./install.sh</code> sets it up).</p>
-  <div class="card"><table class="list mon-tbl" id="mon">
-    <thead><tr><th><?= h(t('mon.status')) ?></th><th><?= h(t('mon.name')) ?></th><th><?= h(t('mon.target')) ?></th><th><?= h(t('mon.latency')) ?></th><th class="mon-up-h"><?= h(t('mon.uptime')) ?> <span class="seg mini" id="mon-bars-range"><button type="button" data-r="24h" class="on">24 h</button><button type="button" data-r="14d">14 d</button></span></th><th><?= h(t('mon.since')) ?></th></tr></thead>
-    <tbody><tr><td colspan="6" class="empty">…</td></tr></tbody>
-  </table></div>
+  <div class="card mon-topo-card" id="mon-topo-card" hidden>
+    <div class="topo-head">
+      <div class="topo-title-grp">
+        <span class="w-title"><?= icon('topo') ?> Live Dependency Topology</span>
+        <span id="mon-topo-meta" class="muted small"></span>
+      </div>
+      <span class="muted small">Auto-refresh: 20s</span>
+    </div>
+    <div id="mon-topo" class="mon-topo"></div>
+  </div>
+  <div class="card mon-tbl-card">
+    <div class="mon-card-head">
+      <div class="mon-head-l">
+        <h2>Monitor Table</h2>
+        <div class="mon-sum" id="mon-sum">…</div>
+      </div>
+      <div class="mon-head-r">
+        <div class="seg" id="mon-filter"><button type="button" data-f="all" class="on">All</button><button type="button" data-f="bad">Down/warning</button><button type="button" data-f="up">Up</button></div>
+        <input id="mon-q" type="search" placeholder="Search monitors …" autocomplete="off">
+        <button type="button" class="btn small ghost" id="mon-topo-btn" title="Show or hide dependency topology"><?= icon('topo') ?> Topology</button>
+        <button type="button" class="btn small ghost" id="mon-fold" title="Collapse or expand all groups">Collapse all</button>
+        <a class="btn small" href="admin.php?p=mon" title="Add services from the network scan, custom checks and notifications"><?= icon('admin') ?> Manage</a>
+      </div>
+    </div>
+    <div class="mon-tbl-wrap">
+      <table class="list mon-tbl" id="mon">
+        <thead><tr><th><?= h(t('mon.status')) ?></th><th><?= h(t('mon.name')) ?></th><th><?= h(t('mon.target')) ?></th><th><?= h(t('mon.latency')) ?></th><th class="mon-up-h"><?= h(t('mon.uptime')) ?> <span class="seg mini" id="mon-bars-range"><button type="button" data-r="24h" class="on">24 h</button><button type="button" data-r="14d">14 d</button></span></th><th><?= h(t('mon.since')) ?></th></tr></thead>
+        <tbody><tr><td colspan="6" class="empty">…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
   </div>
   <div data-pane="monitor-starlink" hidden>
-    <div class="card mon-head sl-head">
+    <div class="sl-top-bar">
       <div class="mon-sum" id="sl-sum">…</div>
       <div class="seg" id="sl-range"><button type="button" data-r="1h">1 h</button><button type="button" data-r="6h">6 h</button><button type="button" data-r="24h" class="on">24 h</button><button type="button" data-r="7d">7 d</button></div>
     </div>
@@ -375,6 +422,7 @@ page_head(t('nav.links'), $nav, $right);
     <label><?= h(t('field.title')) ?><input id="f-title" required autocomplete="off"></label>
     <label><?= h(t('field.url')) ?><input id="f-url" required class="mono" placeholder="https://10.0.0.1 or ssh://admin@10.0.0.1" autocomplete="off"></label>
     <label><?= h(t('field.category')) ?><input id="f-cat" list="dl-cats" autocomplete="off"></label>
+    <label class="check fav-check"><input type="checkbox" id="f-fav"> Pin to Quick Launch</label>
     <datalist id="dl-clients"></datalist><datalist id="dl-cats"></datalist>
     <div class="btns">
       <button type="button" id="dlg-cancel"><?= h(t('btn.cancel')) ?></button>
