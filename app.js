@@ -988,6 +988,15 @@ function portal(CFG) {
     cards.forEach((el) => el.classList.toggle('site-off', !hits.includes(el)));
   }
 
+  const isMonitored = (l) => l && hasHost(l.url) && l.check !== 'none';
+  const checkBadge = (l) => {
+    if (!l || !l.check) return protoLabel(l?.url);
+    if (l.check === 'none') return protoLabel(l.url);
+    if (l.check === 'ping') return 'PING';
+    if (l.check === 'tcp') return l.check_port ? `TCP:${l.check_port}` : 'TCP';
+    return l.check.toUpperCase() + (l.check_port ? ':' + l.check_port : '');
+  };
+
   function renderQuickLaunch() {
     const dock = $('quick-launch');
     if (!dock) return;
@@ -1005,8 +1014,8 @@ function portal(CFG) {
     dock.innerHTML = `<div class="ql-head"><span class="ql-lbl">${icon('star')} Quick Launch Favorites${siteTag}</span><span class="muted small">${favs.length} pinned</span></div><div class="ql-grid">${favs.map((l) => {
       const id = esc(l.id);
       const tgt = isHttp(l.url) ? ' target="_blank" rel="noopener noreferrer"' : '';
-      const dot = liveStatus && hasHost(l.url) ? `<span class="dot" id="ql-dot-${id}"></span>` : '';
-      const ms = liveStatus && hasHost(l.url) ? `<span class="lms" id="ql-ms-${id}"></span>` : '';
+      const dot = liveStatus && isMonitored(l) ? `<span class="dot" id="ql-dot-${id}"></span>` : '';
+      const ms = liveStatus && isMonitored(l) ? `<span class="lms" id="ql-ms-${id}"></span>` : '';
       const cat = l.category ? `<span class="tag ${catClass(l.category)}">${esc(l.category)}</span>` : '';
       const grp = !activeSite ? `<span class="ql-grp">${esc((l.client || '').trim() || L('links.group'))}</span>` : '';
       return `<a class="ql-tile" href="${esc(safeHref(l.url))}"${tgt} title="${esc(l.url)}">
@@ -1020,7 +1029,7 @@ function portal(CFG) {
   function updateKpi() {
     const bar = $('kpi-bar');
     if (!bar) return;
-    const hosts = links.filter((l) => hasHost(l.url));
+    const hosts = links.filter(isMonitored);
     const wasHidden = $('w-status').hidden;
     $('w-status').hidden = !loaded || !hosts.length;
     if (wasHidden !== $('w-status').hidden) Dash.apply();
@@ -1094,16 +1103,16 @@ function portal(CFG) {
         const rows = groups[g].sort((a, b) => (a.category || '').localeCompare(b.category || '', 'no') || (a.title || '').localeCompare(b.title || '', 'no')).map((l) => {
           const id = esc(l.id);
           const tgt = isHttp(l.url) ? ' target="_blank" rel="noopener noreferrer"' : '';
-          const dot = liveStatus && hasHost(l.url) ? `<span class="dot" id="dot-${id}"></span>` : '';
-          const proto = protoLabel(l.url);
+          const dot = liveStatus && isMonitored(l) ? `<span class="dot" id="dot-${id}"></span>` : '';
+          const proto = checkBadge(l);
           const cat = l.category ? `<span class="tag ${catClass(l.category)}">${esc(l.category)}</span>` : '';
           const favMark = l.fav ? `<span class="fav-pin" title="Pinned to Quick Launch">${icon('star')}</span>` : '';
           const host = (String(l.url || '').match(/^[a-z][a-z0-9+.\-]*:\/\/(?:[^@\/\s]*@)?(\[[^\]]+\]|[^\/:\s?#]+)/i) || [])[1] || '';
           return `<div class="lrow" data-id="${id}">
             <span class="lmain">${dot}<span class="lic">${icon(linkIcon(l.url))}</span><a class="ltitle" href="${esc(safeHref(l.url))}"${tgt} title="${esc(l.url)}">${esc(l.title)}</a>${favMark}${cat}</span>
             <span class="lmeta">
-              ${liveStatus && hasHost(l.url) ? `<span class="lms" id="ms-${id}"></span>` : ''}
-              ${proto ? `<span class="proto">${esc(proto)}</span>` : ''}
+              ${liveStatus && isMonitored(l) ? `<span class="lms" id="ms-${id}"></span>` : ''}
+              ${proto ? `<span class="proto" title="${l.check ? 'Monitoring: ' + esc(proto) : ''}">${esc(proto)}</span>` : ''}
               <span class="lhost mono" title="${esc(host)}">${esc(host)}</span>
             </span>
             <span class="lact">
@@ -1117,7 +1126,7 @@ function portal(CFG) {
       }).join(''), allGroups);
     }
 
-    gridQueue = liveStatus ? links.filter((l) => hasHost(l.url)).map((l) => ({ id: String(l.id), url: l.url })) : [];
+    gridQueue = liveStatus ? links.filter(isMonitored).map((l) => ({ id: String(l.id), url: l.url, check: l.check || '', check_port: l.check_port || 0 })) : [];
     gridQueue.forEach((t) => paintDot(t.id));
     updateGroupHealth();
     updateKpi();
@@ -1156,6 +1165,16 @@ function portal(CFG) {
 
   // Dialog for ny/rediger lenke
   const dlg = $('dlg');
+  const syncCheckPort = () => {
+    const chk = $('f-check')?.value || '';
+    const wrap = $('f-cport-wrap'), inp = $('f-cport');
+    if (!wrap || !inp) return;
+    const needPort = chk === 'tcp' || chk === 'http' || chk === 'https';
+    wrap.hidden = !needPort;
+    inp.required = chk === 'tcp';
+    inp.placeholder = chk === 'https' ? '443' : chk === 'http' ? '80' : '22';
+  };
+  $('f-check')?.addEventListener('change', syncCheckPort);
   function openDialog(l = null) {
     $('dlg-title').textContent = L(l ? 'modal.edit' : 'modal.add');
     $('f-id').value = l ? l.id : '';
@@ -1163,6 +1182,9 @@ function portal(CFG) {
     $('f-title').value = l ? l.title || '' : '';
     $('f-url').value = l ? l.url || '' : '';
     $('f-cat').value = l ? l.category || '' : '';
+    if ($('f-check')) $('f-check').value = l && l.check ? l.check : '';
+    if ($('f-cport')) $('f-cport').value = l && l.check_port ? String(l.check_port) : '';
+    syncCheckPort();
     if ($('f-fav')) $('f-fav').checked = !!(l && l.fav);
     dlg.showModal();
     (l ? $('f-title') : $('f-client')).focus();
@@ -1176,8 +1198,15 @@ function portal(CFG) {
       client: $('f-client').value.trim(), title: $('f-title').value.trim(),
       url: $('f-url').value.trim(), category: $('f-cat').value.trim(),
     };
+    const chk = $('f-check')?.value || '';
+    if (chk) {
+      item.check = chk;
+      const cp = parseInt($('f-cport')?.value || '', 10);
+      if ((chk === 'tcp' || chk === 'http' || chk === 'https') && cp >= 1 && cp <= 65535) item.check_port = cp;
+    }
     if ($('f-fav')?.checked) item.fav = true;
     if (!item.title || !item.url) return;
+    delete statusCache[item.id];
     const isEdit = links.some((x) => String(x.id) === item.id);
     const next = isEdit ? links.map((x) => (String(x.id) === item.id ? item : x)) : [...links, item];
     if (await saveLinks(next, isEdit ? 'Updated: ' + item.title : 'Added: ' + item.title)) dlg.close();
@@ -1215,7 +1244,10 @@ function portal(CFG) {
     let up = false, latency = 0, err = false;
     let via = '', port = 0, hostUp = false;
     try {
-      const d = await api({ a: 'status', target: task.url });
+      const q = { a: 'status', target: task.url };
+      if (task.check) q.check = task.check;
+      if (task.check_port) q.port = task.check_port;
+      const d = await api(q);
       up = !!d.up; latency = d.latency || 0; via = d.via || ''; port = d.port || 0; hostUp = !!d.host_up;
     } catch { err = true; }
     statusCache[task.id] = { up, latency, err, via, port, hostUp, ts: Date.now() };

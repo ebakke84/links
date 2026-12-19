@@ -1572,6 +1572,8 @@ svg.trend path[class^="tr-"] { fill:none; stroke-width:1.6; stroke-linejoin:roun
 .lact button.fav-btn.is-fav { color:var(--wn); }
 .lact button.fav-btn.is-fav svg.i { fill:currentColor; }
 .fav-check { margin-top:4px; align-self:flex-start; }
+.chk-row { display:grid; grid-template-columns:1fr 110px; gap:10px; }
+.chk-row > label { min-width:0; }
 
 /* Locations & Site-to-Site VPN Map hero widget */
 .w-vpn { padding:15px 18px 16px; border-radius:16px; background:var(--card); backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px); border:1px solid var(--line); box-shadow:var(--shadow), inset 0 1px 0 var(--hi); }

@@ -429,6 +429,17 @@ page_head('Overview', '', $right, [
     <label><?= h(t('field.title')) ?><input id="f-title" required autocomplete="off"></label>
     <label><?= h(t('field.url')) ?><input id="f-url" required class="mono" placeholder="https://10.0.0.1 or ssh://admin@10.0.0.1" autocomplete="off"></label>
     <label><?= h(t('field.category')) ?><input id="f-cat" list="dl-cats" autocomplete="off"></label>
+    <div class="chk-row">
+      <label>Monitoring<select id="f-check">
+        <option value="">Auto (from URL)</option>
+        <option value="ping">Ping (ICMP)</option>
+        <option value="tcp">TCP port</option>
+        <option value="http">HTTP</option>
+        <option value="https">HTTPS</option>
+        <option value="none">Off (no check)</option>
+      </select></label>
+      <label id="f-cport-wrap" hidden>Port<input id="f-cport" type="number" min="1" max="65535" class="mono" placeholder="22"></label>
+    </div>
     <label class="check fav-check"><input type="checkbox" id="f-fav"> Pin to Quick Launch</label>
     <datalist id="dl-clients"></datalist><datalist id="dl-cats"></datalist>
     <div class="btns">

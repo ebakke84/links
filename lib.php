@@ -126,6 +126,14 @@ function clean_link(array $l): ?array {
         'category' => $s('category', 80),
     ];
     if (!empty($l['fav'])) $out['fav'] = true;
+    $chk = strtolower($s('check', 10));
+    if (in_array($chk, ['ping', 'tcp', 'http', 'https', 'none'], true)) {
+        $out['check'] = $chk;
+        if (in_array($chk, ['tcp', 'http', 'https'], true)) {
+            $cp = (int)($l['check_port'] ?? 0);
+            if ($cp >= 1 && $cp <= 65535) $out['check_port'] = $cp;
+        }
+    }
     return ($out['title'] === '' || $out['url'] === '') ? null : $out;
 }
 
