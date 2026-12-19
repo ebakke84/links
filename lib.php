@@ -126,6 +126,14 @@ function clean_link(array $l): ?array {
         'category' => $s('category', 80),
     ];
     if (!empty($l['fav'])) $out['fav'] = true;
+    $chk = strtolower($s('check', 10));
+    if (in_array($chk, ['ping', 'tcp', 'http', 'https', 'none'], true)) {
+        $out['check'] = $chk;
+        if (in_array($chk, ['tcp', 'http', 'https'], true)) {
+            $cp = (int)($l['check_port'] ?? 0);
+            if ($cp >= 1 && $cp <= 65535) $out['check_port'] = $cp;
+        }
+    }
     return ($out['title'] === '' || $out['url'] === '') ? null : $out;
 }
 
@@ -304,6 +312,13 @@ function admin_session_start(): void {
     session_start();
     if (!empty($_SESSION['admin']) && time() - ($_SESSION['last'] ?? 0) > ADMIN_IDLE_SECONDS) unset($_SESSION['admin']);
     $_SESSION['last'] = time();
+}
+function admin_session_active(): bool {
+    $https = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
+    $name = $https ? '__Host-linkportal' : 'linkportal';
+    if (empty($_COOKIE[$name])) return false;
+    admin_session_start();
+    return !empty($_SESSION['admin']);
 }
 
 function csrf_token(): string {
@@ -745,6 +760,7 @@ function page_foot(array $scripts = []): void { ?>
     </main>
     <div class="tv-bar" id="tv-bar" hidden>
       <span class="tv-live"><span class="lp-dot"></span><span id="tv-clock" class="mono"></span></span>
+      <button type="button" id="tv-rot" class="small ghost" title="Cycle Overview → Monitor → Starlink every 30s" hidden>Auto-rotate 30s</button>
       <button type="button" id="tv-exit" class="small">Exit TV mode <kbd>Esc</kbd></button>
     </div>
   </div>

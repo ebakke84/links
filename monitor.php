@@ -108,10 +108,19 @@ function mon_from_link(array $l): ?array {
     if ($host === '' && preg_match('/^[a-z0-9.-]+\.[a-z]{2,}$/i', $url)) $host = $url;   // bare et navn, f.eks. www.vg.no → ping
     $host = strtolower($host);
     if ($host === '' || !mon_valid_host($host)) return null;
+    $chk = strtolower((string)($l['check'] ?? ''));
+    if ($chk === 'none') return null;
     $scheme = strtolower((string)($p['scheme'] ?? ''));
     $ports = ['http' => 80, 'https' => 443, 'ssh' => 22, 'sftp' => 22, 'rdp' => 3389, 'vnc' => 5900, 'telnet' => 23, 'ftp' => 21, 'smb' => 445, 'winbox' => 8291];
     $port = isset($p['port']) ? (int)$p['port'] : ($ports[$scheme] ?? 0);
     $type = $port ? (in_array($scheme, ['http', 'https'], true) ? $scheme : 'tcp') : 'ping';
+    if ($chk === 'ping') {
+        $type = 'ping'; $port = 0;
+    } elseif (in_array($chk, ['tcp', 'http', 'https'], true)) {
+        $cp = (int)($l['check_port'] ?? 0);
+        $port = ($cp >= 1 && $cp <= 65535) ? $cp : ($chk === 'https' ? 443 : ($chk === 'http' ? 80 : $port));
+        $type = ($chk === 'tcp' && $port <= 0) ? 'ping' : $chk;
+    }
     return ['id' => 'l' . $l['id'], 'name' => (string)($l['title'] ?? $host), 'host' => $host, 'type' => $type, 'port' => $port,
             'path' => $type === 'ping' || $type === 'tcp' ? '/' : (($p['path'] ?? '') !== '' ? (string)$p['path'] : '/'),
             'expect' => 'any', 'interval' => 60, 'src' => 'link', 'via' => 'portal', 'client' => (string)($l['client'] ?? ''), 'link_url' => $url];
@@ -277,7 +286,9 @@ function mon_public(): array {
                   'ms' => $s['ms'] ?? null, 'err' => (string)($s['err'] ?? ''), 'code' => (int)($s['code'] ?? 0), 'last' => (int)($s['last'] ?? 0),
                   'cert_end' => $s['cert_end'] ?? null, 'up24' => mon_uptime($s, 1), 'up7' => mon_uptime($s, 7),
                   'hist' => array_values((array)($s['hist'] ?? [])), 'interval' => (int)$m['interval'],
-                  'maint' => $mw ? (string)$mw['name'] : '', 'parent_id' => $pid !== null ? (string)$pid : '', 'parent' => $pid !== null ? ($mons[$pid]['name'] !== '' ? $mons[$pid]['name'] : mon_target($mons[$pid])) : '',
+                  'maint' => $mw ? (string)$mw['name'] : '', 'maint_id' => $mw ? (string)($mw['id'] ?? '') : '',
+                  'parent_id' => $pid !== null ? (string)$pid : '', 'parent' => $pid !== null ? ($mons[$pid]['name'] !== '' ? $mons[$pid]['name'] : mon_target($mons[$pid])) : '',
+                  'parent_st' => $pid !== null ? (empty($mons[$pid]['enabled']) ? 'off' : (string)($st[$pid]['st'] ?? 'unknown')) : '',
                   'kind' => (string)($m['kind'] ?? ''), 'model' => (string)($m['model'] ?? ''),
                   'url' => $m['src'] === 'link' ? $m['link_url'] : (in_array($m['type'], ['http', 'https'], true) ? mon_target($m) : '')];
     }

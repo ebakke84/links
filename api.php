@@ -14,7 +14,7 @@ function fail(int $code, string $msg): never {
     exit;
 }
 function out(array $data): never {
-    echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
     exit;
 }
 
@@ -153,6 +153,35 @@ if ($api === 'mon' || $api === 'mon_hist') {
     $range = in_array($_GET['range'] ?? '', ['1h', '6h', '24h', '7d'], true) ? $_GET['range'] : '24h';
     $pub = array_values(array_filter(mon_public(), fn($x) => $x['id'] === $id))[0] ?? null;
     out(['check' => $pub, 'hist' => mon_history($id, $range), 'events' => mon_events($id, 30), 'range' => $range]);
+}
+
+if ($api === 'mon_mute') {
+    if ($method !== 'POST') fail(405, 'Only POST');
+    admin_session_start();
+    if (empty($_SESSION['admin'])) fail(401, 'Admin login required');
+    $in = json_decode((string)file_get_contents('php://input'), true) ?: [];
+    if (!hash_equals($_SESSION['csrf'] ?? '', (string)($in['csrf'] ?? ''))) fail(403, 'Invalid CSRF token');
+    require_once __DIR__ . '/vuln.php';
+    require_once __DIR__ . '/monitor.php';
+    $id = (string)($in['id'] ?? '');
+    $mons = mon_all();
+    if (!isset($mons[$id])) fail(404, 'Unknown check');
+    $m = $mons[$id];
+    $conf = mon_conf();
+    $cur = mon_in_maint($m, $conf, time());
+    if (!empty($in['unmute']) && $cur && !empty($cur['id'])) {
+        mon_maint_delete((string)$cur['id']);
+        lplog('monitor', 'info', 'Maintenance ended early: ' . ($cur['name'] ?? $m['name']));
+        out(['status' => 'ok', 'muted' => false]);
+    }
+    $mins = max(15, min(1440, (int)($in['minutes'] ?? 60)));
+    $scope = $m['src'] === 'unifi' && $m['name'] !== '' ? $m['name'] : ($m['host'] !== '' ? $m['host'] : $m['name']);
+    $label = $m['name'] !== '' ? $m['name'] : mon_target($m);
+    $from = date('Y-m-d H:i', time() - 30);
+    $to = date('Y-m-d H:i', time() + $mins * 60);
+    mon_maint_save(['kind' => 'once', 'name' => "Quick mute: $label ({$mins}m)", 'scope' => $scope, 'from' => $from, 'to' => $to]);
+    lplog('monitor', 'info', "Quick mute ({$mins} min) for $label ($scope)");
+    out(['status' => 'ok', 'muted' => true, 'minutes' => $mins]);
 }
 
 if ($api === 'fgt_detail') {
@@ -502,13 +531,26 @@ if ($api === 'status') {
     if (!validHost($host)) out(['up' => false, 'latency' => 0]);
 
     // Lenker med en tjeneste (https://, ssh://, port …) sjekkes på tjenesten. Ping brukes bare
-    // for rene IP-adresser/vertsnavn, og for å si om verten lever når tjenesten ikke svarer.
+    // for rene IP-adresser/vertsnavn, eller når brukeren eksplisitt har valgt check=ping på lenken.
+    $chk     = strtolower((string)($_GET['check'] ?? ''));
+    $cport   = (int)($_GET['port'] ?? 0);
     $scheme  = strtolower($parsed['scheme'] ?? '');
     $ports   = ['http' => 80, 'https' => 443, 'ssh' => 22, 'sftp' => 22, 'rdp' => 3389, 'vnc' => 5900,
                 'telnet' => 23, 'ftp' => 21, 'smb' => 445, 'winbox' => 8291];
     $port    = isset($parsed['port']) ? (int)$parsed['port'] : ($ports[$scheme] ?? 0);
     $service = $port > 0;
     $isWeb   = $scheme === 'http' || $scheme === 'https';
+    $pingOnly = false;
+    if ($chk === 'ping') {
+        $service = false; $isWeb = false; $port = 0; $pingOnly = true;
+    } elseif ($chk === 'tcp') {
+        $port = ($cport >= 1 && $cport <= 65535) ? $cport : $port;
+        $service = $port > 0; $isWeb = false;
+    } elseif ($chk === 'http' || $chk === 'https') {
+        $scheme = $chk;
+        $port = ($cport >= 1 && $cport <= 65535) ? $cport : ($chk === 'https' ? 443 : 80);
+        $service = true; $isWeb = true;
+    }
 
     $tcp = function (int $port, float $timeout) use ($host): ?float {
         $start = microtime(true);
@@ -539,7 +581,7 @@ if ($api === 'status') {
         if ($latency === null && ($latency = $tcp($port, 1.0)) !== null) $via = 'tcp';
     } else {
         if (($latency = $ping()) !== null) $via = 'ping';
-        elseif (($latency = $tcp(443, 1.0)) !== null || ($latency = $tcp(80, 1.0)) !== null) $via = 'tcp';
+        elseif (!$pingOnly && (($latency = $tcp(443, 1.0)) !== null || ($latency = $tcp(80, 1.0)) !== null)) $via = 'tcp';
     }
 
     $up = $latency !== null;

@@ -2,6 +2,16 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.24.0 – 2026-12-19
+
+- **Monitor modal quick actions & interactive parent:** the `Parent:` pill in Monitor detail modals is now colour-coded by the parent check's live status (`UP` / `WARNING` / `DOWN`) and clickable to jump straight to the parent check. Signed-in admins also get a one-click **Mute 1h** / **Muted · unmute** button right in the modal header to create or end a 1-hour maintenance window without leaving Monitor.
+- **Only issues / All toggle on Live Dependency Topology:** switch between **All** and **Only issues** in the topology header to keep large trees compact and focus only on impacted nodes and their dependency chains (with a clean green summary and **Show all** button when everything is healthy).
+- **Unified Site linking across Overview & Monitor:** FortiGate devices can now be tagged with an optional **Site** under Admin → FortiGate (suggested from existing link groups and UniFi sites). Hub cards in **Locations & Site-to-Site VPN Map** automatically pull live UniFi client counts and device health for the matching site, and selecting a site in the top bar now filters **Quick Launch**, **VPN Map**, **FortiGate cards**, and **Live Dependency Topology** (while keeping parent chains connected).
+- **Starlink Recent Outages & Events log:** each dish panel under **Starlink** now ends with a chronological outage and alert log (combining active outages, logged Starlink events, and outage windows from history).
+- **TV Mode Auto-rotate (30 s):** an **Auto-rotate 30s** toggle in the bottom wallboard bar cycles automatically between **Overview → Monitor & Map → Starlink** with a live countdown (remembered in the browser).
+- **Per-link monitoring override:** unlock Overview and edit any link to choose how it is monitored — **Auto (from URL)**, **Ping (ICMP)**, **TCP port**, **HTTP**, **HTTPS**, or **Off (no check)**. Applies to both front-page live status dots and server-side Monitoring (e.g. ping a firewall whose HTTPS management port isn't reachable from the portal, while keeping the `https://` link intact).
+- **Upcoming EOL countdown in Security & EOL:** Security → Overview now includes an **Upcoming EOL** card listing tracked agent operating systems and FortiOS branches sorted by days remaining, colour-coded by urgency.
+
 ## 1.23.0 – 2026-12-18
 
 - **Unified App-Rail navigation and slim top bar:** Overview, Monitor & Map, Starlink, NetOps & Tools, Security & EOL, DNS (when enabled), Admin, and System Status share a calm left App-Rail with an inline version pill, Security grade badge, Admin news dot, and a 3-line telemetry footer (live status and VPN count on Overview; Agents, AES-256 backup, and PowerDNS/Jobs status when signed in to Security or Admin). Collapse it to a slim icon rail on desktop (remembered in the browser) or open it as a slide-out drawer on mobile.

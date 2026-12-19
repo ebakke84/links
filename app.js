@@ -48,9 +48,12 @@ function toast(msg, type = 'ok', ms = 2600) {
   const railScrim = document.getElementById('rail-scrim');
   const tvToggle = document.getElementById('tv-toggle');
   const tvExit = document.getElementById('tv-exit');
+  const tvRot = document.getElementById('tv-rot');
   const tvBar = document.getElementById('tv-bar');
   const tvClock = document.getElementById('tv-clock');
-  let tvTick = null;
+  const isPortal = !!document.querySelector('.rail-item[data-view="links"]');
+  let tvTick = null, tvRotOn = false, tvRotLeft = 30;
+  try { tvRotOn = localStorage.getItem('lp.tvRot') === '1'; } catch (e) {}
 
   const setRailOpen = (open) => {
     document.body.classList.toggle('rail-open', open);
@@ -68,8 +71,33 @@ function toast(msg, type = 'ok', ms = 2600) {
     if (e.target.closest('.rail-item') && window.innerWidth <= 960) setRailOpen(false);
   });
 
+  const tvRoutes = () => {
+    const list = ['links', 'monitor/checks'];
+    const slBtn = document.getElementById('rail-starlink');
+    if (slBtn && !slBtn.hidden) list.push('monitor/starlink');
+    return list;
+  };
+  const paintTvRot = () => {
+    if (!tvRot) return;
+    tvRot.hidden = !isPortal;
+    tvRot.classList.toggle('on', tvRotOn);
+    tvRot.textContent = tvRotOn ? `Auto-rotate · ${tvRotLeft}s` : 'Auto-rotate 30s';
+  };
+  const stepTvRot = () => {
+    const routes = tvRoutes();
+    const cur = (location.hash || '#links').replace(/^#/, '');
+    const idx = routes.findIndex((r) => cur === r || (r === 'monitor/checks' && cur === 'monitor'));
+    const next = routes[(idx + 1) % routes.length];
+    location.hash = '#' + next;
+    tvRotLeft = 30;
+  };
   const paintTvClock = () => {
     if (tvClock) tvClock.textContent = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    if (isPortal && tvRotOn && document.body.classList.contains('tv-mode') && !document.querySelector('dialog[open]')) {
+      tvRotLeft--;
+      if (tvRotLeft <= 0) stepTvRot();
+      paintTvRot();
+    }
   };
   const setTvMode = (on) => {
     document.body.classList.toggle('tv-mode', on);
@@ -77,6 +105,8 @@ function toast(msg, type = 'ok', ms = 2600) {
     clearInterval(tvTick);
     if (on) {
       setRailOpen(false);
+      tvRotLeft = 30;
+      paintTvRot();
       paintTvClock();
       tvTick = setInterval(paintTvClock, 1000);
     }
@@ -84,6 +114,12 @@ function toast(msg, type = 'ok', ms = 2600) {
   };
   tvToggle?.addEventListener('click', () => setTvMode(!document.body.classList.contains('tv-mode')));
   tvExit?.addEventListener('click', () => setTvMode(false));
+  tvRot?.addEventListener('click', () => {
+    tvRotOn = !tvRotOn;
+    tvRotLeft = 30;
+    try { localStorage.setItem('lp.tvRot', tvRotOn ? '1' : '0'); } catch (e) {}
+    paintTvRot();
+  });
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
@@ -919,11 +955,14 @@ function portal(CFG) {
     sb.hidden = view !== 'links' && !(view === 'monitor' && subState.monitor === 'checks');
   }
 
+  let lastFgtDevs = [], lastUnifiCtrls = [];
+
   function setActiveSite(site) {
     activeSite = site || '';
     try { sessionStorage.setItem('lp.site', activeSite); } catch (e) {}
     buildSiteBar();
     applySiteToInfra();
+    if (lastFgtDevs.length && typeof renderVpnMap === 'function') renderVpnMap(lastFgtDevs);
     if (view === 'links') renderLinks();
     else if (view === 'monitor') paintMonitor();
   }
@@ -939,6 +978,8 @@ function portal(CFG) {
     if (!activeSite) { cards.forEach((el) => el.classList.remove('site-off')); return; }
     const q = activeSite.toLowerCase();
     const hits = cards.filter((el) => {
+      const site = (el.dataset.site || '').trim().toLowerCase();
+      if (site) return site === q || site.includes(q);
       const id = el.dataset.fw || el.dataset.uc || '';
       const txt = (el.querySelector('.fw-id b, .w-title')?.textContent || '').toLowerCase();
       return txt.includes(q) || id.toLowerCase().includes(q);
@@ -946,6 +987,15 @@ function portal(CFG) {
     if (!hits.length) { cards.forEach((el) => el.classList.remove('site-off')); return; }
     cards.forEach((el) => el.classList.toggle('site-off', !hits.includes(el)));
   }
+
+  const isMonitored = (l) => l && hasHost(l.url) && l.check !== 'none';
+  const checkBadge = (l) => {
+    if (!l || !l.check) return protoLabel(l?.url);
+    if (l.check === 'none') return protoLabel(l.url);
+    if (l.check === 'ping') return 'PING';
+    if (l.check === 'tcp') return l.check_port ? `TCP:${l.check_port}` : 'TCP';
+    return l.check.toUpperCase() + (l.check_port ? ':' + l.check_port : '');
+  };
 
   function renderQuickLaunch() {
     const dock = $('quick-launch');
@@ -960,11 +1010,12 @@ function portal(CFG) {
     }).sort((a, b) => (a.title || '').localeCompare(b.title || '', 'no'));
     if (!favs.length) { dock.hidden = true; dock.innerHTML = ''; return; }
     dock.hidden = false;
-    dock.innerHTML = `<div class="ql-head"><span class="ql-lbl">${icon('star')} Quick Launch Favorites</span><span class="muted small">${favs.length} pinned</span></div><div class="ql-grid">${favs.map((l) => {
+    const siteTag = activeSite ? ` <span class="muted">· ${esc(activeSite)}</span>` : '';
+    dock.innerHTML = `<div class="ql-head"><span class="ql-lbl">${icon('star')} Quick Launch Favorites${siteTag}</span><span class="muted small">${favs.length} pinned</span></div><div class="ql-grid">${favs.map((l) => {
       const id = esc(l.id);
       const tgt = isHttp(l.url) ? ' target="_blank" rel="noopener noreferrer"' : '';
-      const dot = liveStatus && hasHost(l.url) ? `<span class="dot" id="ql-dot-${id}"></span>` : '';
-      const ms = liveStatus && hasHost(l.url) ? `<span class="lms" id="ql-ms-${id}"></span>` : '';
+      const dot = liveStatus && isMonitored(l) ? `<span class="dot" id="ql-dot-${id}"></span>` : '';
+      const ms = liveStatus && isMonitored(l) ? `<span class="lms" id="ql-ms-${id}"></span>` : '';
       const cat = l.category ? `<span class="tag ${catClass(l.category)}">${esc(l.category)}</span>` : '';
       const grp = !activeSite ? `<span class="ql-grp">${esc((l.client || '').trim() || L('links.group'))}</span>` : '';
       return `<a class="ql-tile" href="${esc(safeHref(l.url))}"${tgt} title="${esc(l.url)}">
@@ -978,7 +1029,7 @@ function portal(CFG) {
   function updateKpi() {
     const bar = $('kpi-bar');
     if (!bar) return;
-    const hosts = links.filter((l) => hasHost(l.url));
+    const hosts = links.filter(isMonitored);
     const wasHidden = $('w-status').hidden;
     $('w-status').hidden = !loaded || !hosts.length;
     if (wasHidden !== $('w-status').hidden) Dash.apply();
@@ -1052,16 +1103,16 @@ function portal(CFG) {
         const rows = groups[g].sort((a, b) => (a.category || '').localeCompare(b.category || '', 'no') || (a.title || '').localeCompare(b.title || '', 'no')).map((l) => {
           const id = esc(l.id);
           const tgt = isHttp(l.url) ? ' target="_blank" rel="noopener noreferrer"' : '';
-          const dot = liveStatus && hasHost(l.url) ? `<span class="dot" id="dot-${id}"></span>` : '';
-          const proto = protoLabel(l.url);
+          const dot = liveStatus && isMonitored(l) ? `<span class="dot" id="dot-${id}"></span>` : '';
+          const proto = checkBadge(l);
           const cat = l.category ? `<span class="tag ${catClass(l.category)}">${esc(l.category)}</span>` : '';
           const favMark = l.fav ? `<span class="fav-pin" title="Pinned to Quick Launch">${icon('star')}</span>` : '';
           const host = (String(l.url || '').match(/^[a-z][a-z0-9+.\-]*:\/\/(?:[^@\/\s]*@)?(\[[^\]]+\]|[^\/:\s?#]+)/i) || [])[1] || '';
           return `<div class="lrow" data-id="${id}">
             <span class="lmain">${dot}<span class="lic">${icon(linkIcon(l.url))}</span><a class="ltitle" href="${esc(safeHref(l.url))}"${tgt} title="${esc(l.url)}">${esc(l.title)}</a>${favMark}${cat}</span>
             <span class="lmeta">
-              ${liveStatus && hasHost(l.url) ? `<span class="lms" id="ms-${id}"></span>` : ''}
-              ${proto ? `<span class="proto">${esc(proto)}</span>` : ''}
+              ${liveStatus && isMonitored(l) ? `<span class="lms" id="ms-${id}"></span>` : ''}
+              ${proto ? `<span class="proto" title="${l.check ? 'Monitoring: ' + esc(proto) : ''}">${esc(proto)}</span>` : ''}
               <span class="lhost mono" title="${esc(host)}">${esc(host)}</span>
             </span>
             <span class="lact">
@@ -1075,7 +1126,7 @@ function portal(CFG) {
       }).join(''), allGroups);
     }
 
-    gridQueue = liveStatus ? links.filter((l) => hasHost(l.url)).map((l) => ({ id: String(l.id), url: l.url })) : [];
+    gridQueue = liveStatus ? links.filter(isMonitored).map((l) => ({ id: String(l.id), url: l.url, check: l.check || '', check_port: l.check_port || 0 })) : [];
     gridQueue.forEach((t) => paintDot(t.id));
     updateGroupHealth();
     updateKpi();
@@ -1114,6 +1165,16 @@ function portal(CFG) {
 
   // Dialog for ny/rediger lenke
   const dlg = $('dlg');
+  const syncCheckPort = () => {
+    const chk = $('f-check')?.value || '';
+    const wrap = $('f-cport-wrap'), inp = $('f-cport');
+    if (!wrap || !inp) return;
+    const needPort = chk === 'tcp' || chk === 'http' || chk === 'https';
+    wrap.hidden = !needPort;
+    inp.required = chk === 'tcp';
+    inp.placeholder = chk === 'https' ? '443' : chk === 'http' ? '80' : '22';
+  };
+  $('f-check')?.addEventListener('change', syncCheckPort);
   function openDialog(l = null) {
     $('dlg-title').textContent = L(l ? 'modal.edit' : 'modal.add');
     $('f-id').value = l ? l.id : '';
@@ -1121,6 +1182,9 @@ function portal(CFG) {
     $('f-title').value = l ? l.title || '' : '';
     $('f-url').value = l ? l.url || '' : '';
     $('f-cat').value = l ? l.category || '' : '';
+    if ($('f-check')) $('f-check').value = l && l.check ? l.check : '';
+    if ($('f-cport')) $('f-cport').value = l && l.check_port ? String(l.check_port) : '';
+    syncCheckPort();
     if ($('f-fav')) $('f-fav').checked = !!(l && l.fav);
     dlg.showModal();
     (l ? $('f-title') : $('f-client')).focus();
@@ -1134,8 +1198,15 @@ function portal(CFG) {
       client: $('f-client').value.trim(), title: $('f-title').value.trim(),
       url: $('f-url').value.trim(), category: $('f-cat').value.trim(),
     };
+    const chk = $('f-check')?.value || '';
+    if (chk) {
+      item.check = chk;
+      const cp = parseInt($('f-cport')?.value || '', 10);
+      if ((chk === 'tcp' || chk === 'http' || chk === 'https') && cp >= 1 && cp <= 65535) item.check_port = cp;
+    }
     if ($('f-fav')?.checked) item.fav = true;
     if (!item.title || !item.url) return;
+    delete statusCache[item.id];
     const isEdit = links.some((x) => String(x.id) === item.id);
     const next = isEdit ? links.map((x) => (String(x.id) === item.id ? item : x)) : [...links, item];
     if (await saveLinks(next, isEdit ? 'Updated: ' + item.title : 'Added: ' + item.title)) dlg.close();
@@ -1173,7 +1244,10 @@ function portal(CFG) {
     let up = false, latency = 0, err = false;
     let via = '', port = 0, hostUp = false;
     try {
-      const d = await api({ a: 'status', target: task.url });
+      const q = { a: 'status', target: task.url };
+      if (task.check) q.check = task.check;
+      if (task.check_port) q.port = task.check_port;
+      const d = await api(q);
       up = !!d.up; latency = d.latency || 0; via = d.via || ''; port = d.port || 0; hostUp = !!d.host_up;
     } catch { err = true; }
     statusCache[task.id] = { up, latency, err, via, port, hostUp, ts: Date.now() };
@@ -1370,30 +1444,81 @@ function portal(CFG) {
 
   let monTopoPref = 'auto';
   try { const tp = localStorage.getItem('lp.monTopo'); if (tp === 'on' || tp === 'off') monTopoPref = tp; } catch (e) {}
+  let monTopoMode = 'all';
+  try { monTopoMode = localStorage.getItem('lp.topoMode') === 'issues' ? 'issues' : 'all'; } catch (e) {}
+  const syncTopoModeUi = () => {
+    $('topo-mode')?.querySelectorAll('button[data-tm]').forEach((b) => b.classList.toggle('on', b.dataset.tm === monTopoMode));
+  };
+  syncTopoModeUi();
+  $('topo-mode')?.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-tm]');
+    if (!b) return;
+    monTopoMode = b.dataset.tm === 'issues' ? 'issues' : 'all';
+    try { localStorage.setItem('lp.topoMode', monTopoMode); } catch (err) {}
+    syncTopoModeUi();
+    paintMonitor();
+  });
+
   function renderMonTopology(rows) {
     const card = $('mon-topo-card'), host = $('mon-topo'), meta = $('mon-topo-meta'), btn = $('mon-topo-btn');
     if (!card || !host || !btn) return;
-    const byId = new Map(rows.map((r) => [String(r.id), r]));
+    const allById = new Map(monData.map((r) => [String(r.id), r]));
+    const scopeMap = new Map(rows.map((r) => [String(r.id), r]));
+    if (activeSite) {
+      rows.forEach((r) => {
+        let cur = r, guard = 0;
+        while (cur && cur.parent_id && guard++ < 6) {
+          const p = allById.get(String(cur.parent_id));
+          if (!p || scopeMap.has(String(p.id))) break;
+          scopeMap.set(String(p.id), p);
+          cur = p;
+        }
+      });
+    }
+    const topoRows = [...scopeMap.values()];
+    const byId = new Map(topoRows.map((r) => [String(r.id), r]));
     const edges = [];
-    rows.forEach((r) => {
+    topoRows.forEach((r) => {
       const pid = String(r.parent_id || '');
       if (pid && pid !== String(r.id) && byId.has(pid)) edges.push([pid, String(r.id)]);
     });
-    const show = rows.length > 0 && (monTopoPref === 'on' || (monTopoPref === 'auto' && edges.length > 0));
+    const show = topoRows.length > 0 && (monTopoPref === 'on' || (monTopoPref === 'auto' && edges.length > 0));
     btn.hidden = !rows.length;
     btn.classList.toggle('on', show);
     card.hidden = !show;
     if (!show) { host.innerHTML = ''; return; }
+    syncTopoModeUi();
 
     const nodeW = 204, nodeH = 54, gapX = 20, gapY = 42, padX = 16, padY = 12;
     const cut = (s, n) => { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
     const pillTxt = (m) => (m.st === 'up' && m.ms != null && m.type !== 'unifi' ? fmtMs(m.ms) + ' ms' : (MON_NO[m.st] || m.st));
     const subTxt = (m) => (m.st === 'unreach' ? 'Alerts suppressed' : m.st === 'down' ? (m.err || 'No response') : (m.target || m.host || ''));
+    const isBad = (m) => m && (m.st === 'down' || m.st === 'unreach' || m.st === 'warn');
 
     if (edges.length > 0) {
       const used = new Set();
       edges.forEach(([p, c]) => { used.add(p); used.add(c); });
-      const active = rows.filter((r) => used.has(String(r.id))).slice(0, 24);
+      let active = topoRows.filter((r) => used.has(String(r.id)));
+      const totalChainCount = active.length;
+      if (monTopoMode === 'issues') {
+        const pMap = new Map(), cMap = new Map();
+        edges.forEach(([p, c]) => {
+          if (!pMap.has(c)) pMap.set(c, p);
+          if (!cMap.has(p)) cMap.set(p, []);
+          cMap.get(p).push(c);
+        });
+        const keep = new Set();
+        const addUp = (id) => { let cur = id, g = 0; while (cur && g++ < 8) { keep.add(cur); cur = pMap.get(cur); } };
+        const addDown = (id, g = 0) => { if (g > 8) return; keep.add(id); (cMap.get(id) || []).forEach((ch) => addDown(ch, g + 1)); };
+        active.filter(isBad).forEach((r) => { const id = String(r.id); addUp(id); addDown(id); });
+        if (!keep.size) {
+          if (meta) meta.textContent = `0 issues · ${totalChainCount} monitored`;
+          host.innerHTML = `<div class="topo-ok"><span class="dot up"></span><span>All ${totalChainCount} monitored nodes are healthy</span><button type="button" class="btn small ghost" data-topo-all="1">Show all</button></div>`;
+          return;
+        }
+        active = active.filter((r) => keep.has(String(r.id)));
+      }
+      active = active.slice(0, 24);
       const activeIds = new Set(active.map((r) => String(r.id)));
       const aEdges = edges.filter(([p, c]) => activeIds.has(p) && activeIds.has(c));
       const parentOf = new Map();
@@ -1446,8 +1571,10 @@ function portal(CFG) {
           <text class="tn-pill" x="${nodeW - 10}" y="23" text-anchor="end">${esc(cut(pillTxt(m), 9))}</text>
           <text class="tn-sub" x="14" y="42">${esc(cut(subTxt(m), 26))}</text>
         </g>`).join('');
-      const impacted = active.filter((r) => r.st === 'down' || r.st === 'unreach' || r.st === 'warn').length;
-      if (meta) meta.textContent = impacted ? `${impacted} node${impacted === 1 ? '' : 's'} impacted · ${active.length} total` : `${active.length} nodes · ${aEdges.length} dependency link${aEdges.length === 1 ? '' : 's'}`;
+      const impacted = active.filter(isBad).length;
+      if (meta) meta.textContent = impacted
+        ? `${impacted} node${impacted === 1 ? '' : 's'} impacted · ${active.length}${monTopoMode === 'issues' && totalChainCount > active.length ? ' of ' + totalChainCount : ' total'}`
+        : `${active.length} nodes · ${aEdges.length} dependency link${aEdges.length === 1 ? '' : 's'}`;
       host.innerHTML = `<svg class="topo-svg" width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" role="img" aria-label="Live Dependency Topology">${paths}${nodes}</svg>`;
       return;
     }
@@ -1455,7 +1582,16 @@ function portal(CFG) {
     // Gruppebasert oversikt når ingen eksplisitte parent-avhengigheter er satt
     const groups = new Map();
     rows.forEach((m) => { const g = m.group || m.host || 'Checks'; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(m); });
-    const gList = [...groups.entries()].slice(0, 6);
+    let gList = [...groups.entries()];
+    if (monTopoMode === 'issues') {
+      gList = gList.filter(([, list]) => list.some(isBad));
+      if (!gList.length) {
+        if (meta) meta.textContent = `0 issues · ${rows.length} checks`;
+        host.innerHTML = `<div class="topo-ok"><span class="dot up"></span><span>All ${rows.length} monitored checks are healthy</span><button type="button" class="btn small ghost" data-topo-all="1">Show all</button></div>`;
+        return;
+      }
+    }
+    gList = gList.slice(0, 6);
     const svgW = padX * 2 + Math.max(1, gList.length) * nodeW + Math.max(0, gList.length - 1) * gapX;
     const svgH = padY * 2 + nodeH * 2 + gapY;
     const rx = (svgW - nodeW) / 2, ry = padY;
@@ -1494,6 +1630,13 @@ function portal(CFG) {
     paintMonitor();
   });
   $('mon-topo')?.addEventListener('click', (e) => {
+    if (e.target.closest('[data-topo-all]')) {
+      monTopoMode = 'all';
+      try { localStorage.setItem('lp.topoMode', 'all'); } catch (err) {}
+      syncTopoModeUi();
+      paintMonitor();
+      return;
+    }
     const grp = e.target.closest('[data-tgrp]');
     if (grp) {
       monQ = grp.dataset.tgrp;
@@ -1596,8 +1739,13 @@ function portal(CFG) {
   // Vis Starlink-fanen bare når minst én FortiGate har Starlink
   async function slProbe() {
     if (slDevs !== null) return;
-    try { const d = await api({ a: 'fgt' }); slDevs = (d.devices || []).filter((x) => x && x.starlink); }
-    catch (e) { slDevs = []; }
+    const cfgSl = (CFG.fgt?.devices || []).filter((x) => x && x.sl);
+    if (cfgSl.length) {
+      slDevs = cfgSl;
+    } else {
+      try { const d = await api({ a: 'fgt' }); slDevs = (d.devices || []).filter((x) => x && x.starlink); }
+      catch (e) { slDevs = null; return; }
+    }
     const t = $('mon-tab-sl'); if (t) t.hidden = !slDevs.length;
     const rt = $('rail-starlink'); if (rt) rt.hidden = !slDevs.length;
     if (!slDevs.length && subState.monitor === 'starlink') setSub('monitor', 'checks');
@@ -1626,11 +1774,36 @@ function portal(CFG) {
         const bw = box.clientWidth - 36, narrow = bw < 860;
         const slw = { w: narrow ? bw - 26 : bw - 12 - Math.min(460, Math.max(360, bw * 0.38)) - 26, h: 150 };
         const key = 'sl-' + id.replace(/[^a-z0-9]/gi, '');
+        const slEvs = (d.events || []).filter((e) => /starlink/i.test(String(e.m || ''))).slice(0, 20);
+        const evRows = [];
+        if (sl.outage) {
+          evRows.push({ t: Math.floor(Date.now() / 1000), l: 'dn', m: `Active outage: ${sl.outage.cause || 'unknown'}${sl.outage.dur ? ' (' + Math.round(sl.outage.dur) + ' s)' : ''}` });
+        }
+        slEvs.forEach((e) => evRows.push({ t: e.t, l: e.l || 'info', m: String(e.m || '').replace(/^Starlink:\s*/i, '') }));
+        if (!evRows.length && d.hist?.starlink?.out && d.hist?.series?.t) {
+          const ts = d.hist.series.t, outs = d.hist.starlink.out, step = d.hist.step || 60;
+          let runStart = null, runLen = 0;
+          for (let k = 0; k < outs.length; k++) {
+            if (outs[k] === 1) { if (runStart === null) runStart = ts[k]; runLen += step; }
+            else if (runStart !== null) { evRows.push({ t: runStart, l: 'dn', m: `Outage window (~${runLen >= 60 ? Math.round(runLen / 60) + ' min' : runLen + ' s'})` }); runStart = null; runLen = 0; }
+          }
+          if (runStart !== null) evRows.push({ t: runStart, l: 'dn', m: `Outage window (~${runLen >= 60 ? Math.round(runLen / 60) + ' min' : runLen + ' s'})` });
+          evRows.reverse();
+        }
+        const evLvl = { ok: ['up', 'Recovered'], dn: ['down', 'Outage'], wn: ['warn', 'Alert'], info: ['', 'Info'] };
+        const slEventsHtml = `<div class="sl-events">
+          <div class="sl-ev-head"><h3>Recent Outages &amp; Events</h3><span class="muted small">${evRows.length ? `${evRows.length} in window` : 'No outages or alerts'}</span></div>
+          ${evRows.length ? `<ul class="md-events">${evRows.slice(0, 12).map((e) => {
+            const [cls, lbl] = evLvl[e.l] || ['', 'Event'];
+            return `<li><span class="muted small nowrap mono">${esc(new Date(e.t * 1000).toLocaleString('en-GB', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))}</span> <span class="badge ${cls}">${lbl}</span> <span class="small">${esc(e.m)}</span></li>`;
+          }).join('')}</ul>` : '<p class="muted small">Connection has been clean with no recorded Starlink outages or alerts in this time range.</p>'}
+        </div>`;
         box.innerHTML = `<div class="sl-dev-head"><span class="dot ${sl.level === 'ok' ? 'up' : sl.level === 'wn' ? 'warn' : 'down'}"></span>
             <h2>✦ Starlink <span class="muted">· ${esc(v.name)}${sl.if ? ' · ' + esc(sl.if) : ''}</span></h2>
             <span class="fd-pill ${sl.level === 'dn' ? 'dn' : 'ok'}">${esc(sl.ok ? sl.state : 'No contact')}</span>
             <button type="button" class="btn small ghost sl-open" data-fw="${esc(id)}">FortiGate details</button></div>`
-          + slPanelHtml(sl, d.hist, slw, key, !!slMaps[id]?.map);
+          + slPanelHtml(sl, d.hist, slw, key, !!slMaps[id]?.map)
+          + slEventsHtml;
         drawSkyFor($(key + '-sky'), $(key + '-sky-note'), slMaps[id]?.map || null, sl);
       });
       $('sl-sum').innerHTML = `<span class="ms-k up"><b>${up}</b> online</span>${wn ? `<span class="ms-k warn"><b>${wn}</b> with warnings</span>` : ''}${dn ? `<span class="ms-k down"><b>${dn}</b> offline</span>` : ''}<span class="ms-k muted">Updated ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</span>`;
@@ -2471,7 +2644,8 @@ function portal(CFG) {
     ufBusy = true;
     try {
       const d = await api({ a: 'unifi' });
-      for (const c of d.ctrls || []) {
+      lastUnifiCtrls = d.ctrls || [];
+      for (const c of lastUnifiCtrls) {
         const el = document.querySelector(`.w-unifi[data-uc="${CSS.escape(c.id)}"]`);
         if (!el) continue;
         const down = c.sites.reduce((a, s) => a + s.down_n, 0);
@@ -2481,6 +2655,7 @@ function portal(CFG) {
         el.querySelector('.uf-body').innerHTML = ufCard(c);
         el.querySelectorAll('.uf-bar i').forEach((i) => { i.style.width = i.dataset.pct + '%'; });
       }
+      if (lastFgtDevs.length) renderVpnMap(lastFgtDevs);
     } catch (e) { /* prøver igjen ved neste runde */ } finally { ufBusy = false; }
   }
   if (CFG.unifi) {
@@ -2567,18 +2742,38 @@ function portal(CFG) {
     });
   }
 
+  function findUnifiSite(siteName, fwName) {
+    const sites = [];
+    (lastUnifiCtrls || []).forEach((c) => (c.sites || []).forEach((s) => sites.push(s)));
+    if (!sites.length) return null;
+    const sKey = (siteName || '').trim().toLowerCase();
+    if (sKey) {
+      const exact = sites.find((s) => (s.name || '').trim().toLowerCase() === sKey);
+      if (exact) return exact;
+    }
+    const fKey = (fwName || '').trim().toLowerCase();
+    if (fKey) {
+      const match = sites.find((s) => {
+        const sn = (s.name || '').trim().toLowerCase();
+        return sn && (fKey === sn || fKey.includes(sn) || sn.includes(fKey));
+      });
+      if (match) return match;
+    }
+    return null;
+  }
+
   function renderVpnMap(devs) {
     const card = $('w-vpn'), bodyEl = $('vpn-body'), sum = $('vpn-sum');
     const topPill = $('top-vpn-pill'), railPill = $('rail-vpn-pill'), railDot = $('rail-vpn-dot'), railTxt = $('rail-vpn-txt');
-    const hubs = (devs || []).filter((d) => d && d.ok && d.vpn && Object.keys(d.vpn).length > 0);
-    if (!hubs.length) {
+    const allHubs = (devs || []).filter((d) => d && d.ok && d.vpn && Object.keys(d.vpn).length > 0);
+    if (!allHubs.length) {
       if (card) { const was = card.hidden; card.hidden = true; if (bodyEl) bodyEl.innerHTML = ''; if (!was) Dash.apply(); }
       if (topPill) topPill.hidden = true;
       if (railPill) railPill.hidden = true;
       return;
     }
     let total = 0, up = 0;
-    hubs.forEach((h) => Object.values(h.vpn).forEach((v) => { total++; if (v) up++; }));
+    allHubs.forEach((h) => Object.values(h.vpn).forEach((v) => { total++; if (v) up++; }));
     const down = total - up;
     if (topPill) {
       topPill.hidden = false;
@@ -2594,7 +2789,16 @@ function portal(CFG) {
     if (!card || !bodyEl) return;
     const wasHidden = card.hidden;
     card.hidden = false;
-    if (sum) sum.textContent = `${up} / ${total} tunnel${total === 1 ? '' : 's'} up`;
+
+    // Filtrer på valgt site hvis aktivt (match på hub.site / hub.name, ellers peer-navn)
+    let hubs = allHubs;
+    let sitePeerFilter = '';
+    if (activeSite) {
+      const sq = activeSite.toLowerCase();
+      const matchedHubs = allHubs.filter((h) => ((h.site || '').toLowerCase() === sq) || (h.name || '').toLowerCase().includes(sq));
+      if (matchedHubs.length) hubs = matchedHubs;
+      else sitePeerFilter = sq;
+    }
 
     const peerMap = new Map();
     hubs.forEach((h) => {
@@ -2608,7 +2812,16 @@ function portal(CFG) {
         }
       });
     });
-    const peers = [...peerMap.values()].sort((a, b) => (a.up === b.up ? a.name.localeCompare(b.name) : (a.up ? 1 : -1)));
+    let peers = [...peerMap.values()].sort((a, b) => (a.up === b.up ? a.name.localeCompare(b.name) : (a.up ? 1 : -1)));
+    if (sitePeerFilter) {
+      const fp = peers.filter((p) => p.name.toLowerCase().includes(sitePeerFilter));
+      if (fp.length) peers = fp;
+    }
+
+    let visTot = 0, visUp = 0;
+    hubs.forEach((h) => Object.values(h.vpn).forEach((v) => { visTot++; if (v) visUp++; }));
+    const visDown = visTot - visUp;
+    if (sum) sum.textContent = `${visUp} / ${visTot} tunnel${visTot === 1 ? '' : 's'} up${activeSite && hubs.length < allHubs.length ? ' · ' + activeSite : ''}`;
 
     const hubCards = hubs.map((h) => {
       const hDown = h.vpn_down?.length > 0;
@@ -2619,9 +2832,15 @@ function portal(CFG) {
         : primaryWan ? `${primaryWan.alias || primaryWan.name}${primaryWan.in != null ? ' · ↓ ' + fmtBps(primaryWan.in) : ''}` : fmtModel(h.serial) || 'FortiGate';
       const slaBest = (h.sla || []).filter((q) => q.up && q.lat != null);
       const latTxt = slaBest.length ? Math.round(Math.min(...slaBest.map((q) => q.lat))) + ' ms SD-WAN' : '';
+      const ufSite = findUnifiSite(h.site, h.name);
+      const ufLine = ufSite
+        ? `<div class="vc-unifi small">${icon('wifi')} ${ufSite.clients != null ? `${nf.format(ufSite.clients)} clients · ` : ''}${ufSite.online}/${ufSite.devices} UniFi${ufSite.down_n ? ` (${ufSite.down_n} off)` : ''}</div>`
+        : '';
+      const hubTag = h.site ? `${esc(h.site)} · HUB` : 'HUB';
       return `<button type="button" class="vpn-card is-hub ${hDown ? 'down' : 'up'}" data-fw="${esc(h.id)}">
-        <div class="vc-top"><span class="vc-name">${icon(sl ? 'dish' : 'site')} ${esc(h.name)}</span><span class="vc-tag">HUB</span><span class="dot ${hDown ? 'warn' : 'up'}"></span></div>
+        <div class="vc-top"><span class="vc-name">${icon(sl ? 'dish' : 'site')} ${esc(h.name)}</span><span class="vc-tag">${hubTag}</span><span class="dot ${hDown ? 'warn' : 'up'}"></span></div>
         <div class="vc-meta muted small">${esc(wanLine)}</div>
+        ${ufLine}
         <div class="vc-foot mono small"><span>${h.vpn_up}/${h.vpn_total} tunnels</span>${latTxt ? `<span>${esc(latTxt)}</span>` : `<span>${nf.format(h.sessions || 0)} ses</span>`}</div>
       </button>`;
     }).join('');
@@ -2632,8 +2851,8 @@ function portal(CFG) {
           <div class="vc-foot mono small"><span>via ${esc(p.hubs.slice(0, 2).join(', '))}</span></div>
         </button>`).join('');
 
-    const trunkCls = down ? 'down' : 'up';
-    const trunkLbl = down ? `IPsec · ${down} down` : `IPsec · ${up}/${total} up`;
+    const trunkCls = visDown ? 'down' : 'up';
+    const trunkLbl = visDown ? `IPsec · ${visDown} down` : `IPsec · ${visUp}/${visTot} up`;
     bodyEl.innerHTML = `<div class="vpn-hero">
       <div class="vpn-hubs">${hubCards}</div>
       <div class="vpn-trunk ${trunkCls}"><span class="vpn-pill ${trunkCls}">${esc(trunkLbl)}</span></div>
@@ -2659,9 +2878,11 @@ function portal(CFG) {
     try {
       const d = await api({ a: 'fgt' });
       if (d.error) throw new Error(d.error);
-      for (const dev of d.devices) {
+      lastFgtDevs = d.devices || [];
+      for (const dev of lastFgtDevs) {
         const el = document.querySelector(`.fw-card[data-fw="${CSS.escape(dev.id)}"]`);
         if (!el) continue;
+        if (dev.site) el.dataset.site = dev.site;
         el.classList.remove('loading', 'st-ok', 'st-wn', 'st-dn', 'st-vpn', 'st-down');
         if (dev.ok) {
           el.classList.add('st-' + (lvl(Math.max(dev.cpu ?? 0, dev.mem ?? 0)) || 'ok'));
@@ -2671,10 +2892,17 @@ function portal(CFG) {
         placeY(el);
         el.querySelectorAll('canvas.sl-sky').forEach(drawMiniSky);
       }
-      renderVpnMap(d.devices);
+      renderVpnMap(lastFgtDevs);
       fwState = 'ok';
     } catch (e) {
       fwState = 'err';
+      document.querySelectorAll('.fw-card.loading').forEach((el) => {
+        el.classList.remove('loading');
+        el.classList.add('st-down');
+        const nm = el.querySelector('.fw-id b')?.textContent || el.dataset.fw || 'FortiGate';
+        const b = el.querySelector('.fw-body');
+        if (b) b.innerHTML = `<header class="fw-top"><span class="dot down"></span><div class="fw-id"><b>${esc(nm)}</b></div><span class="tag gone">Error</span></header><p class="fw-err small">${esc(e.message || 'Could not fetch FortiGate status')}</p>`;
+      });
     } finally { fwBusy = false; updateLivePill(); }
   }
   if (CFG.fgt) {
@@ -3170,15 +3398,28 @@ function portal(CFG) {
   //  Monitor: detaljvindu med svartid og oppetid over tid
   // -------------------------------------------------------------
   const monDlg = $('mon-dlg');
-  let mdId = null, mdRange = '24h';
+  let mdId = null, mdRange = '24h', mdCur = null;
+  function updateMuteBtn(m) {
+    const b = $('md-mute');
+    if (!b) return;
+    if (!CFG.isAdmin || !m || !m.id) { b.hidden = true; return; }
+    b.hidden = false;
+    b.disabled = false;
+    const muted = !!m.maint;
+    b.classList.toggle('is-muted', muted);
+    b.textContent = muted ? 'Muted · unmute' : 'Mute 1h';
+    b.title = muted ? `Active maintenance: ${m.maint} – click to end early` : 'Create a 1-hour maintenance window for this check';
+  }
   async function loadMonDetail() {
     if (!mdId) return;
     try {
       const d = await api({ a: 'mon_hist', id: mdId, range: mdRange });
       const m = d.check || {}, h = d.hist || { t: [], ms: [], ok: [] };
+      mdCur = m;
       $('md-name').textContent = m.name || '';
       $('md-sub').textContent = `${m.target || ''} · ${m.type ? m.type.toUpperCase() : ''} · every ${m.interval >= 60 ? m.interval / 60 + ' min' : m.interval + ' s'}`;
       $('md-dot').className = 'dot ' + (MON_CLS[m.st] || '');
+      updateMuteBtn(m);
       const w = Math.max(320, ($('md-body').clientWidth || 760) - 40);
       const okBin = h.ok.map((v) => (v == null ? null : v < 0.5 ? 0 : 1));
       const avail = h.ok.map((v) => (v == null ? null : Math.round(v * 1000) / 10));
@@ -3191,8 +3432,13 @@ function portal(CFG) {
       const statsBar = msVals.length > 1
         ? `<div class="md-stats"><div><span>Min</span><b>${fmtMs(msMin)} ms</b></div><div><span>Avg</span><b>${fmtMs(msAvg)} ms</b></div><div><span>Max</span><b>${fmtMs(msMax)} ms</b></div></div>`
         : '';
+      const pSt = m.parent_st || 'unknown';
+      const pCls = MON_CLS[pSt] || 'idle';
+      const pLbl = MON_NO[pSt] || pSt;
       const parentPill = m.parent
-        ? `<div class="md-parent">${icon('topo')} Parent: <b>${esc(m.parent)}</b></div>`
+        ? (m.parent_id
+          ? `<button type="button" class="md-parent st-${esc(pCls)}" data-mon-jump="${esc(m.parent_id)}" title="Open parent check: ${esc(m.parent)}">${icon('topo')} <span>Parent: <b>${esc(m.parent)}</b></span><span class="md-p-st">${esc(pLbl)}</span></button>`
+          : `<div class="md-parent st-${esc(pCls)}">${icon('topo')} <span>Parent: <b>${esc(m.parent)}</b></span></div>`)
         : '';
       $('md-body').innerHTML = `<div class="md-kpis">
           <div><span>Status</span><b class="${MON_CLS[m.st] || ''}">${MON_NO[m.st] || '–'}</b><small>${m.since ? 'since ' + esc(new Date(m.since * 1000).toLocaleString('en-GB', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })) : ''}</small></div>
@@ -3217,10 +3463,32 @@ function portal(CFG) {
       if (!monDlg.open) monDlg.showModal();
       loadMonDetail();
     });
+    $('md-body').addEventListener('click', (e) => {
+      const jump = e.target.closest('[data-mon-jump]');
+      if (!jump) return;
+      mdId = jump.dataset.monJump;
+      $('md-body').innerHTML = '<div class="fw-skel"></div>';
+      loadMonDetail();
+    });
+    $('md-mute')?.addEventListener('click', async () => {
+      if (!mdId || !CFG.isAdmin) return;
+      const b = $('md-mute');
+      b.disabled = true;
+      try {
+        const unmute = !!(mdCur && mdCur.maint);
+        const r = await api({ a: 'mon_mute' }, { method: 'POST', body: JSON.stringify({ id: mdId, unmute, minutes: 60, csrf: CFG.csrf }) });
+        if (r.error) throw new Error(r.error);
+        toast(r.muted ? 'Muted for 1 hour (maintenance window created)' : 'Maintenance window removed', 'ok');
+        await Promise.all([loadMonDetail(), loadMonitor()]);
+      } catch (e) {
+        toast('Could not update maintenance: ' + e.message, 'err');
+        b.disabled = false;
+      }
+    });
     $('mon').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('tr[data-mon]')) e.target.click(); });
     $('md-close').addEventListener('click', () => monDlg.close());
     monDlg.addEventListener('click', (e) => { if (e.target === monDlg) monDlg.close(); });
-    monDlg.addEventListener('close', () => { mdId = null; });
+    monDlg.addEventListener('close', () => { mdId = null; mdCur = null; });
     $('md-range').addEventListener('click', (e) => {
       const b = e.target.closest('button[data-r]'); if (!b) return;
       mdRange = b.dataset.r;
