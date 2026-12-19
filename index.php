@@ -12,14 +12,17 @@ $right = '<button type="button" id="cmd-open" class="cmd-btn" title="Quick searc
        . '<button type="button" id="live" class="icon" title="' . h(t('top.status')) . '">' . icon('pulse') . '</button>';
 
 // Til JavaScript: tekster og innstillinger (data, ikke kjørbart skript – tillatt av CSP)
+$isAdmin = admin_session_active();
 $jsCfg = [
     'labels'        => labels(),
     'lockDefault'   => (bool)setting('lock_default', true),
     'liveDefault'   => (bool)setting('live_default', true),
     'gridInterval'  => max(10, (int)setting('grid_interval', 30)),
     'monInterval'   => max(3, (int)setting('monitor_interval', 5)),
+    'isAdmin'       => $isAdmin,
+    'csrf'          => $isAdmin ? csrf_token() : '',
     'fgt'           => setting('fgt_front', true) && fgt_devices()
-                       ? ['interval' => max(5, (int)setting('fgt_interval', 10)), 'devices' => array_map(fn($d) => ['id' => $d['id'], 'name' => $d['name']], fgt_devices())]
+                       ? ['interval' => max(5, (int)setting('fgt_interval', 10)), 'devices' => array_map(fn($d) => ['id' => $d['id'], 'name' => $d['name'], 'site' => (string)($d['site'] ?? '')], fgt_devices())]
                        : null,
 ];
 require_once __DIR__ . '/unifi.php';
@@ -88,7 +91,7 @@ page_head('Overview', '', $right, [
     </div>
     <?php endif; ?>
     <?php foreach ($jsCfg['fgt']['devices'] ?? [] as $d): ?>
-    <article class="w fw-card loading" data-w="fgt:<?= h($d['id']) ?>" data-fw="<?= h($d['id']) ?>">
+    <article class="w fw-card loading" data-w="fgt:<?= h($d['id']) ?>" data-fw="<?= h($d['id']) ?>" data-site="<?= h($d['site'] ?? '') ?>">
       <div class="fw-body"><header class="fw-top"><span class="dot"></span><div class="fw-id"><b><?= h($d['name']) ?></b><span class="muted small">…</span></div></header><div class="fw-skel"></div></div>
     </article>
     <?php endforeach; ?>
@@ -182,7 +185,10 @@ page_head('Overview', '', $right, [
         <span class="w-title"><?= icon('topo') ?> Live Dependency Topology</span>
         <span id="mon-topo-meta" class="muted small"></span>
       </div>
-      <span class="muted small">Auto-refresh: 20s</span>
+      <div class="topo-head-r">
+        <div class="seg mini" id="topo-mode"><button type="button" data-tm="all" class="on">All</button><button type="button" data-tm="issues">Only issues</button></div>
+        <span class="muted small">Auto-refresh: 20s</span>
+      </div>
     </div>
     <div id="mon-topo" class="mon-topo"></div>
   </div>
@@ -219,6 +225,7 @@ page_head('Overview', '', $right, [
 <dialog id="mon-dlg" class="fw-dlg" aria-label="Monitoring">
   <div class="fd-head">
     <div class="fd-title"><span class="dot" id="md-dot"></span><div><h2 id="md-name">…</h2><span class="muted small" id="md-sub"></span></div></div>
+    <button type="button" class="btn small ghost" id="md-mute" hidden title="Create a 1-hour maintenance window for this check">Mute 1h</button>
     <div class="seg fd-range" id="md-range">
       <button type="button" data-r="1h">1 h</button><button type="button" data-r="6h">6 h</button><button type="button" data-r="24h" class="on">24 h</button><button type="button" data-r="7d">7 d</button>
     </div>

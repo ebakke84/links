@@ -155,6 +155,35 @@ if ($api === 'mon' || $api === 'mon_hist') {
     out(['check' => $pub, 'hist' => mon_history($id, $range), 'events' => mon_events($id, 30), 'range' => $range]);
 }
 
+if ($api === 'mon_mute') {
+    if ($method !== 'POST') fail(405, 'Only POST');
+    admin_session_start();
+    if (empty($_SESSION['admin'])) fail(401, 'Admin login required');
+    $in = json_decode((string)file_get_contents('php://input'), true) ?: [];
+    if (!hash_equals($_SESSION['csrf'] ?? '', (string)($in['csrf'] ?? ''))) fail(403, 'Invalid CSRF token');
+    require_once __DIR__ . '/vuln.php';
+    require_once __DIR__ . '/monitor.php';
+    $id = (string)($in['id'] ?? '');
+    $mons = mon_all();
+    if (!isset($mons[$id])) fail(404, 'Unknown check');
+    $m = $mons[$id];
+    $conf = mon_conf();
+    $cur = mon_in_maint($m, $conf, time());
+    if (!empty($in['unmute']) && $cur && !empty($cur['id'])) {
+        mon_maint_delete((string)$cur['id']);
+        lplog('monitor', 'info', 'Maintenance ended early: ' . ($cur['name'] ?? $m['name']));
+        out(['status' => 'ok', 'muted' => false]);
+    }
+    $mins = max(15, min(1440, (int)($in['minutes'] ?? 60)));
+    $scope = $m['src'] === 'unifi' && $m['name'] !== '' ? $m['name'] : ($m['host'] !== '' ? $m['host'] : $m['name']);
+    $label = $m['name'] !== '' ? $m['name'] : mon_target($m);
+    $from = date('Y-m-d H:i', time() - 30);
+    $to = date('Y-m-d H:i', time() + $mins * 60);
+    mon_maint_save(['kind' => 'once', 'name' => "Quick mute: $label ({$mins}m)", 'scope' => $scope, 'from' => $from, 'to' => $to]);
+    lplog('monitor', 'info', "Quick mute ({$mins} min) for $label ($scope)");
+    out(['status' => 'ok', 'muted' => true, 'minutes' => $mins]);
+}
+
 if ($api === 'fgt_detail') {
     require __DIR__ . '/fortigate.php';
     $id = (string)($_GET['id'] ?? '');

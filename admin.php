@@ -838,7 +838,7 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     <thead><tr><th>Name</th><th>Address</th><th>User</th><th>Security</th><th>Interfaces</th><th></th></tr></thead>
     <tbody>
     <?php foreach ($devs as $d): ?>
-      <tr><td><strong><?= h($d['name']) ?></strong></td>
+      <tr><td><strong><?= h($d['name']) ?></strong><?= !empty($d['site']) ? ' <span class="tag">' . h($d['site']) . '</span>' : '' ?></td>
         <td class="mono small"><?= h($d['host']) ?><?= $d['port'] !== 161 ? ':' . (int)$d['port'] : '' ?></td>
         <td class="mono small"><?= h($d['user']) ?></td>
         <td class="small"><?= h($d['auth_proto']) ?> / <?= h($d['priv_proto']) ?></td>
@@ -857,9 +857,18 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
 
 <div class="card">
   <h2><?= $edit ? 'Edit ' . h($edit['name']) : 'Add FortiGate' ?></h2>
+  <?php
+  // Foreslå eksisterende site-navn fra lenkegrupper og UniFi-sites
+  $fgtSites = [];
+  foreach (load_links() as $lk) if (!empty($lk['client'])) $fgtSites[$lk['client']] = true;
+  foreach (unifi_public() as $uc) foreach ($uc['sites'] as $us) if (!empty($us['name'])) $fgtSites[$us['name']] = true;
+  ksort($fgtSites);
+  ?>
   <form method="post" class="grid c4" autocomplete="off">
     <?= csrf_field() ?><input type="hidden" name="a" value="fgt_save"><input type="hidden" name="p" value="fgt"><input type="hidden" name="id" value="<?= h($edit['id'] ?? '') ?>">
     <label>Name<input name="name" value="<?= h($edit['name'] ?? '') ?>" placeholder="FGT-HQ"></label>
+    <label>Site <span class="muted">(optional – links to UniFi &amp; VPN map)</span><input name="site" list="fgt-sites" value="<?= h($edit['site'] ?? '') ?>" placeholder="Home, Cabin …"></label>
+    <datalist id="fgt-sites"><?php foreach (array_keys($fgtSites) as $sn): ?><option value="<?= h($sn) ?>"><?php endforeach; ?></datalist>
     <label>Address (IP or FQDN)<input name="host" required class="mono" value="<?= h($edit['host'] ?? '') ?>" placeholder="192.168.10.1"></label>
     <label>UDP port<input type="number" name="port" min="1" max="65535" value="<?= (int)($edit['port'] ?? 161) ?>"></label>
     <label>SNMPv3 user<input name="user" required class="mono" value="<?= h($edit['user'] ?? '') ?>" placeholder="linkportal"></label>
