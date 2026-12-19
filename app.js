@@ -1739,8 +1739,13 @@ function portal(CFG) {
   // Vis Starlink-fanen bare når minst én FortiGate har Starlink
   async function slProbe() {
     if (slDevs !== null) return;
-    try { const d = await api({ a: 'fgt' }); slDevs = (d.devices || []).filter((x) => x && x.starlink); }
-    catch (e) { slDevs = []; }
+    const cfgSl = (CFG.fgt?.devices || []).filter((x) => x && x.sl);
+    if (cfgSl.length) {
+      slDevs = cfgSl;
+    } else {
+      try { const d = await api({ a: 'fgt' }); slDevs = (d.devices || []).filter((x) => x && x.starlink); }
+      catch (e) { slDevs = null; return; }
+    }
     const t = $('mon-tab-sl'); if (t) t.hidden = !slDevs.length;
     const rt = $('rail-starlink'); if (rt) rt.hidden = !slDevs.length;
     if (!slDevs.length && subState.monitor === 'starlink') setSub('monitor', 'checks');
@@ -2891,6 +2896,13 @@ function portal(CFG) {
       fwState = 'ok';
     } catch (e) {
       fwState = 'err';
+      document.querySelectorAll('.fw-card.loading').forEach((el) => {
+        el.classList.remove('loading');
+        el.classList.add('st-down');
+        const nm = el.querySelector('.fw-id b')?.textContent || el.dataset.fw || 'FortiGate';
+        const b = el.querySelector('.fw-body');
+        if (b) b.innerHTML = `<header class="fw-top"><span class="dot down"></span><div class="fw-id"><b>${esc(nm)}</b></div><span class="tag gone">Error</span></header><p class="fw-err small">${esc(e.message || 'Could not fetch FortiGate status')}</p>`;
+      });
     } finally { fwBusy = false; updateLivePill(); }
   }
   if (CFG.fgt) {

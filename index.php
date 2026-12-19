@@ -22,7 +22,7 @@ $jsCfg = [
     'isAdmin'       => $isAdmin,
     'csrf'          => $isAdmin ? csrf_token() : '',
     'fgt'           => setting('fgt_front', true) && fgt_devices()
-                       ? ['interval' => max(5, (int)setting('fgt_interval', 10)), 'devices' => array_map(fn($d) => ['id' => $d['id'], 'name' => $d['name'], 'site' => (string)($d['site'] ?? '')], fgt_devices())]
+                       ? ['interval' => max(5, (int)setting('fgt_interval', 10)), 'devices' => array_map(fn($d) => ['id' => $d['id'], 'name' => $d['name'], 'site' => (string)($d['site'] ?? ''), 'sl' => (bool)fgt_starlink($d)], fgt_devices())]
                        : null,
 ];
 require_once __DIR__ . '/unifi.php';

@@ -65,10 +65,11 @@ function pb_decode(string $b): array {
     }
     return $out;
 }
-function pb_num(?array $m, int $f): ?float {   // float, double eller heltall – det som står der
+function pb_num(?array $m, int $f): ?float {   // float, double eller heltall – filtrer bort NaN/Inf (ellers feiler json_encode)
     $x = $m[$f][0] ?? null;
     if (!$x) return null;
-    return match ($x[0]) { 5 => (float)unpack('g', $x[1])[1], 1 => (float)unpack('e', $x[1])[1], 0 => (float)$x[1], default => null };
+    $v = match ($x[0]) { 5 => (float)unpack('g', $x[1])[1], 1 => (float)unpack('e', $x[1])[1], 0 => (float)$x[1], default => null };
+    return ($v !== null && is_finite($v)) ? $v : null;
 }
 function pb_int(?array $m, int $f): ?int { $x = $m[$f][0] ?? null; return $x && $x[0] === 0 ? $x[1] : null; }
 function pb_bool(?array $m, int $f): bool { return (bool)(pb_int($m, $f) ?? 0); }
@@ -218,8 +219,8 @@ function sl_obstruction_map(array $cfg): ?array {
         $rows = pb_int($m, 1) ?? 0; $cols = pb_int($m, 2) ?? 0;
         $vals = [];
         foreach ($m[3] ?? [] as [$wt, $v]) {
-            if ($wt === 2) foreach (unpack('g*', $v) ?: [] as $x) $vals[] = round($x, 2);   // pakket liste
-            elseif ($wt === 5) $vals[] = round(unpack('g', $v)[1], 2);
+            if ($wt === 2) foreach (unpack('g*', $v) ?: [] as $x) $vals[] = is_finite($x) ? round($x, 2) : -1.0;   // pakket liste
+            elseif ($wt === 5) { $x = (float)unpack('g', $v)[1]; $vals[] = is_finite($x) ? round($x, 2) : -1.0; }
         }
         if ($rows < 2 || $cols < 2 || count($vals) !== $rows * $cols) return null;
         // 5 max_theta_deg: hvor langt fra senit kartet går (Starlink-appen bruker 80 når feltet mangler),
