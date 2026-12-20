@@ -728,12 +728,12 @@ UniFi er en egen integrasjon på linje med FortiGate, satt opp under **Admin →
   - Svarer ikke kontrolleren, eller dataene er for gamle, står enhetene på sist kjente status – de blir ikke «nede» fordi portalen ikke når kontrolleren. Kortet på forsiden sier fra.
 - **Sikkerhet:** enhetene vises under Devices, og en tilgjengelig fastvareoppdatering blir et funn (middels). Kan slås av under Security → Settings → Vendor vulnerabilities.
 
-Oppsett:
-- Lag en API-nøkkel i UniFi Network under **Settings → Control Plane → Integrations** (på HostiFi/frittstående kontroller: **Settings → Integrations**). Krever UniFi Network 9.0 eller nyere.
-- Lim inn navn, adressen du åpner UniFi med (uten sti) og nøkkelen. Både UniFi OS-konsoller (`/proxy/network/integration/v1`) og frittstående kontrollere (`/integration/v1`) støttes – riktig sti finnes automatisk.
-- Portalen bruker den offisielle **Integration API** og bare leser: sites, enheter (navn, modell, MAC, IP, status, fastvare) og antall klienter.
+Oppsett (støtter både **UniFi Site Manager** i skyen og **lokal kontroller** – kan kombineres):
+- **UniFi Site Manager (`unifi.ui.com`):** logg inn med eierkontoen på `unifi.ui.com`, gå til **API** (eller **Settings → API Keys**) → **Create API Key**, velg *UniFi Site Manager (unifi.ui.com)* under **Admin → UniFi** og lim inn nøkkelen. Én lesetilgang-nøkkel henter alle konsoller, sites og enheter på kontoen via `https://api.ui.com/v1/` (også fjerne lokasjoner bak Starlink/CGNAT uten VPN eller portåpning). Standard-sites som heter «Default» vises automatisk med konsollnavnet.
+- **Lokal kontroller (Integration API):** lag en API-nøkkel i UniFi Network under **Settings → Control Plane → Integrations** (på HostiFi/frittstående kontroller: **Settings → Integrations**). Krever UniFi Network 9.0 eller nyere. Lim inn navn, adressen du åpner UniFi med (uten sti) og nøkkelen. Både UniFi OS-konsoller (`/proxy/network/integration/v1`) og frittstående kontrollere (`/integration/v1`) støttes – riktig sti finnes automatisk.
+- Portalen bare leser: sites, enheter (navn, modell, MAC, IP, status, fastvare) og antall klienter.
 - `linkportal-unifi.timer` leser kontrollerne hvert 2. minutt (1, 2, 5 eller 10 min kan velges), som brukeren `linkportal`. Flere kontrollere hentes parallelt, så en som ikke svarer, ikke holder igjen de andre.
-- Nøklene ligger bare i `unifi.json` (0600) og vises aldri igjen. Bruk `https://`; «Verify the certificate» kan slås av for en konsoll med selvsignert sertifikat på lokalnettet.
+- Nøklene ligger bare i `unifi.json` (0600) og vises aldri igjen. For lokale kontrollere må `https://` brukes; «Verify the certificate» kan slås av for en konsoll med selvsignert sertifikat på lokalnettet (`api.ui.com` verifiserer alltid TLS).
 - UniFi-enheter kobles til andre enheter i Sikkerhet bare på **MAC**, ikke IP, fordi samme private IP ofte finnes hos flere kunder.
 
 ### Varsling

@@ -4,46 +4,55 @@
 // Oppsett i Admin → UniFi. bin/unifi-collect.php (linkportal-unifi.timer) leser kontrollerne hvert 2. minutt
 // og legger resultatet i unifi-cache.json. Alt annet leser bare bufferen.
 //
-// Bruker den offisielle UniFi Network Integration API (v1) med en API-nøkkel (X-API-KEY):
-//   UniFi OS-konsoller (UDM, UCG, Cloud Key Gen2+, UniFi OS Server):  https://konsoll/proxy/network/integration/v1/…
-//   Frittstående Network Application (f.eks. HostiFi):                https://kontroller:8443/integration/v1/…
-// Begge prøves; den som svarer huskes. Vi leser bare: sites og enheter (navn, modell, MAC, IP, fastvare,
-// om oppdatering finnes). Nøklene ligger bare i unifi.json (0600) og sendes aldri til nettleseren.
+// Bruker enten:
+//   1) Lokal UniFi Network Integration API (v1) med API-nøkkel (X-API-KEY):
+//      UniFi OS-konsoller (UDM, UCG, Cloud Key Gen2+, UniFi OS Server):  https://konsoll/proxy/network/integration/v1/…
+//      Frittstående Network Application (f.eks. HostiFi):                https://kontroller:8443/integration/v1/…
+//   2) UniFi Site Manager Cloud API (v1) via https://api.ui.com/v1/… med API-nøkkel fra unifi.ui.com:
+//      Leser alle konsoller, sites og enheter på UI-kontoen uten VPN eller portåpning.
+// Vi leser bare: sites, enheter (navn, modell, MAC, IP, fastvare, om oppdatering finnes) og antall klienter.
+// Nøklene ligger bare i unifi.json (0600) og sendes aldri til nettleseren.
 declare(strict_types=1);
 
 const UNIFI_CACHE = 'unifi-cache.json';
+const UNIFI_CLOUD_URL = 'https://api.ui.com';
 
 function unifi_conf(): array {
     $c = (array)read_json('unifi.json', []);
     return ['controllers' => array_values(array_filter((array)($c['controllers'] ?? []), 'is_array'))];
 }
 function unifi_controllers(): array { return array_column(unifi_conf()['controllers'], null, 'id'); }
+function unifi_is_cloud(array $c): bool { return ($c['type'] ?? 'local') === 'cloud'; }
 
 /** Lagre (ny eller endret) kontroller. Tom nøkkel ved endring = behold den gamle. */
 function unifi_save(array $in): string {
+    $type = ($in['type'] ?? 'local') === 'cloud' ? 'cloud' : 'local';
     $name = trim(str_cut((string)($in['name'] ?? ''), 60));
-    $url = rtrim(trim((string)($in['url'] ?? '')), '/');
+    $url = $type === 'cloud' ? UNIFI_CLOUD_URL : rtrim(trim((string)($in['url'] ?? '')), '/');
     $key = trim((string)($in['key'] ?? ''));
     $id = preg_replace('/[^a-z0-9]/', '', (string)($in['id'] ?? ''));
     if ($name === '') throw new InvalidArgumentException('Give the controller a name.');
-    if (!preg_match('#^https?://[A-Za-z0-9.\-\[\]:]+(:\d{1,5})?$#', $url)) throw new InvalidArgumentException('The address must look like https://unifi.example.com or https://10.0.0.1 – no path.');
-    $host = (string)parse_url($url, PHP_URL_HOST);
-    if (str_starts_with($url, 'http://') && !in_array($host, ['127.0.0.1', 'localhost', '[::1]'], true))
-        throw new InvalidArgumentException('Use https:// – the API key would otherwise be sent unencrypted.');
-    if ($key !== '' && !preg_match('/^[A-Za-z0-9_\-]{16,128}$/', $key)) throw new InvalidArgumentException('That does not look like a UniFi API key.');
-    $verify = !empty($in['verify']);
+    if ($type === 'local') {
+        if (!preg_match('#^https?://[A-Za-z0-9.\-\[\]:]+(:\d{1,5})?$#', $url)) throw new InvalidArgumentException('The address must look like https://unifi.example.com or https://10.0.0.1 – no path.');
+        $host = (string)parse_url($url, PHP_URL_HOST);
+        if (str_starts_with($url, 'http://') && !in_array($host, ['127.0.0.1', 'localhost', '[::1]'], true))
+            throw new InvalidArgumentException('Use https:// – the API key would otherwise be sent unencrypted.');
+    }
+    if ($key !== '' && !preg_match('/^[A-Za-z0-9_\-\.]{16,256}$/', $key)) throw new InvalidArgumentException('That does not look like a UniFi API key.');
+    $verify = $type === 'cloud' ? true : !empty($in['verify']);
     $out = '';
-    update_json('unifi.json', function ($d) use ($id, $name, $url, $key, $verify, &$out) {
+    update_json('unifi.json', function ($d) use ($id, $type, $name, $url, $key, $verify, &$out) {
         $list = array_values(array_filter((array)($d['controllers'] ?? []), 'is_array'));
         $i = $id !== '' ? array_search($id, array_column($list, 'id'), true) : false;
         if ($i === false) {
             if ($key === '') throw new InvalidArgumentException('Paste the API key.');
             if (count($list) >= 50) throw new InvalidArgumentException('Too many controllers.');
-            $list[] = ['id' => $out = bin2hex(random_bytes(5)), 'name' => $name, 'url' => $url, 'key' => $key, 'verify' => $verify, 'base' => ''];
+            $list[] = ['id' => $out = bin2hex(random_bytes(5)), 'type' => $type, 'name' => $name, 'url' => $url, 'key' => $key, 'verify' => $verify, 'base' => ''];
         } else {
             $old = $list[$i];
-            $list[$i] = ['id' => $out = $old['id'], 'name' => $name, 'url' => $url, 'key' => $key !== '' ? $key : (string)$old['key'], 'verify' => $verify,
-                         'base' => $old['url'] === $url ? (string)($old['base'] ?? '') : ''];
+            $sameTarget = (($old['type'] ?? 'local') === $type) && (($old['url'] ?? '') === $url);
+            $list[$i] = ['id' => $out = $old['id'], 'type' => $type, 'name' => $name, 'url' => $url, 'key' => $key !== '' ? $key : (string)$old['key'], 'verify' => $verify,
+                         'base' => $sameTarget ? (string)($old['base'] ?? '') : ''];
         }
         $d['controllers'] = $list;
         return $d;
@@ -117,12 +126,73 @@ function unifi_list(array $c, string $path): array {
     return $out;
 }
 
+/** GET mot UniFi Site Manager Cloud API (https://api.ui.com). $path starter med /v1/… */
+function unifi_cloud_get(array $c, string $path): array {
+    if ($mock = getenv('LINKPORTAL_UNIFI_MOCK')) {
+        $f = $mock . '/' . trim(preg_replace('/[^a-z0-9]+/i', '_', $path), '_') . '.json';
+        if (!is_file($f)) $f = $mock . '/' . trim(preg_replace('/[^a-z0-9]+/i', '_', strtok($path, '?')), '_') . '.json';
+        $j = is_file($f) ? json_decode((string)file_get_contents($f), true) : null;
+        if (!is_array($j)) throw new RuntimeException("mock missing: $f");
+        return $j;
+    }
+    $base = rtrim((string)($c['url'] ?? UNIFI_CLOUD_URL), '/') ?: UNIFI_CLOUD_URL;
+    $ch = curl_init($base . $path);
+    curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 30, CURLOPT_CONNECTTIMEOUT => 10, CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_SSL_VERIFYPEER => true, CURLOPT_SSL_VERIFYHOST => 2, CURLOPT_USERAGENT => 'Link Portal',
+        CURLOPT_HTTPHEADER => ['X-API-KEY: ' . $c['key'], 'Accept: application/json']]);
+    $body = curl_exec($ch);
+    if ($body === false) throw new RuntimeException('UniFi Site Manager unreachable: ' . curl_error($ch));
+    $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+    $j = json_decode((string)$body, true);
+    $apiMsg = is_array($j) && !empty($j['message']) ? ' – ' . str_cut((string)$j['message'], 120) : '';
+    if ($code === 401 || $code === 403) throw new RuntimeException("UniFi Site Manager refused the API key (HTTP $code)$apiMsg");
+    if ($code === 429) throw new RuntimeException('UniFi Site Manager rate limit exceeded (HTTP 429) – try a longer polling interval.');
+    if ($code !== 200) throw new RuntimeException("UniFi Site Manager returned HTTP $code$apiMsg");
+    if (!is_array($j)) throw new RuntimeException('UniFi Site Manager did not answer with JSON.');
+    return $j;
+}
+
+/** Hent alle sider fra Site Manager Cloud API via nextToken-markør (maks 50 sider) */
+function unifi_cloud_list(array $c, string $path): array {
+    $out = []; $tok = ''; $seen = [];
+    for ($page = 0; $page < 50; $page++) {
+        $q = 'pageSize=200' . ($tok !== '' ? '&nextToken=' . rawurlencode($tok) : '');
+        $j = unifi_cloud_get($c, $path . (str_contains($path, '?') ? '&' : '?') . $q);
+        $data = array_values(array_filter((array)($j['data'] ?? []), 'is_array'));
+        $out = array_merge($out, $data);
+        $next = trim((string)($j['nextToken'] ?? ''));
+        if ($next === '' || isset($seen[$next])) break;
+        $seen[$next] = true;
+        $tok = $next;
+    }
+    return $out;
+}
+
+/** Normaliser MAC-adresse (Site Manager gir ofte 12 heksadesimale tegn uten kolon) */
+function unifi_norm_mac(string $mac): string {
+    $m = trim($mac);
+    if (preg_match('/^[0-9a-f]{12}$/i', $m)) return implode(':', str_split(strtolower($m), 2));
+    return strtolower(str_cut($m, 17));
+}
+
 /** Hva slags enhet: gateway, switch, ap eller other (til sortering, ikoner og avhengigheter) */
 function unifi_kind(string $model, array $features): string {
     if (in_array('gateway', $features, true) || preg_match('/^(UXG|UDM|UCG|USG|UDR|UDW|UX7?|EFG|UCK-?G2|UGW)/i', $model)) return preg_match('/^UCK/i', $model) ? 'other' : 'gateway';
     if (in_array('switching', $features, true) || preg_match('/^(USW|US-|USL|ECS|USF|USPM|USM)/i', $model)) return 'switch';
     if (in_array('accesspoint', $features, true) || preg_match('/^(U6|U7|UAP|UAL|UK-|U-LTE|UBB|E7|UWB|U5|NHD)/i', $model)) return 'ap';
     return 'other';
+}
+
+/** Klassifiser enhet fra Site Manager Cloud API (bruker productLine, shortname, model og isConsole) */
+function unifi_cloud_kind(array $d): string {
+    $line = strtolower(trim((string)($d['productLine'] ?? '')));
+    if ($line !== '' && $line !== 'network') return 'other';
+    $short = trim((string)($d['shortname'] ?? ''));
+    $model = trim((string)($d['model'] ?? ''));
+    $k = $short !== '' ? unifi_kind($short, []) : 'other';
+    if ($k === 'other' && $model !== '') $k = unifi_kind($model, []);
+    if ($k === 'other' && !empty($d['isConsole']) && !preg_match('/^(UCK|UNVR|UNAS)/i', $short !== '' ? $short : $model)) return 'gateway';
+    return $k;
 }
 
 /** Er enheten oppe? null = verken eller (venter på adopsjon, oppdateres …) */
@@ -134,7 +204,7 @@ function unifi_up(string $state): ?bool {
     };
 }
 const UNIFI_STATE_EN = ['ONLINE' => 'Online', 'OFFLINE' => 'Offline', 'UPDATING' => 'Updating', 'GETTING_READY' => 'Getting ready', 'PROVISIONING' => 'Provisioning',
-    'CONNECTION_INTERRUPTED' => 'Connection interrupted', 'ISOLATED' => 'Isolated', 'PENDING_ADOPTION' => 'Pending adoption', 'ADOPTING' => 'Adopting', 'DELETING' => 'Deleting'];
+    'CONNECTION_INTERRUPTED' => 'Connection interrupted', 'ISOLATED' => 'Isolated', 'PENDING_ADOPTION' => 'Pending adoption', 'PENDING' => 'Pending', 'ADOPTING' => 'Adopting', 'DELETING' => 'Deleting'];
 
 /** Innstillinger for visning og overvåking */
 function unifi_settings(): array {
@@ -164,7 +234,7 @@ function unifi_public(): array {
                         'down_n' => count($down), 'clients' => $s['clients'] ?? null, 'updates' => count(array_filter($devs, fn($d) => !empty($d['upd']))), 'kinds' => $cnt];
         }
         usort($sites, fn($a, $b) => [$b['down_n'] > 0, strtolower($a['name'])] <=> [$a['down_n'] > 0, strtolower($b['name'])]);
-        $out[] = ['id' => $id, 'name' => $c['name'], 'fetched' => (int)($x['fetched'] ?? 0), 'error' => (string)($x['error'] ?? ''), 'stale' => !unifi_fresh($x), 'sites' => $sites];
+        $out[] = ['id' => $id, 'type' => $c['type'] ?? 'local', 'name' => $c['name'], 'fetched' => (int)($x['fetched'] ?? 0), 'error' => (string)($x['error'] ?? ''), 'stale' => !unifi_fresh($x), 'sites' => $sites];
     }
     return $out;
 }
@@ -189,8 +259,84 @@ function unifi_site_detail(string $ctrl, string $siteName, string $range): ?arra
             'error' => (string)($x['error'] ?? ''), 'devices' => $devs, 'range' => $range, 'hist' => uh_range($ctrl, (string)$site['id'], $span, $step)];
 }
 
-/** Les sites og enheter fra én kontroller */
+/** Les sites og enheter fra UniFi Site Manager Cloud API (/v1/sites + /v1/devices) */
+function unifi_fetch_cloud(array $c): array {
+    $rawSites = unifi_cloud_list($c, '/v1/sites');
+    $rawDevs = unifi_cloud_list($c, '/v1/devices');
+    $hostNames = [];
+    foreach ($rawDevs as $grp) {
+        $hid = (string)($grp['hostId'] ?? '');
+        $hn = trim((string)($grp['hostName'] ?? ''));
+        if ($hid !== '' && $hn !== '') $hostNames[$hid] = $hn;
+    }
+    $hostSiteCount = [];
+    foreach ($rawSites as $s) {
+        $hid = (string)($s['hostId'] ?? '');
+        if ($hid !== '') $hostSiteCount[$hid] = ($hostSiteCount[$hid] ?? 0) + 1;
+    }
+    $sitesById = [];
+    $hostPrimary = [];
+    foreach ($rawSites as $s) {
+        $sid = (string)($s['siteId'] ?? $s['id'] ?? '');
+        if ($sid === '') continue;
+        $hid = (string)($s['hostId'] ?? '');
+        $meta = is_array($s['meta'] ?? null) ? $s['meta'] : [];
+        $desc = trim((string)($meta['desc'] ?? ''));
+        $sname = trim((string)($meta['name'] ?? ''));
+        $label = $desc !== '' ? $desc : ($sname !== '' ? $sname : $sid);
+        $hname = $hostNames[$hid] ?? '';
+        // På UDM/UCG heter standard-siten ofte bare «Default» – bruk konsollnavnet så flere lokasjoner skilles tydelig
+        if ($hname !== '' && strcasecmp($label, 'default') === 0) {
+            $label = ($hostSiteCount[$hid] ?? 1) === 1 ? $hname : "$hname · $label";
+        }
+        $stats = is_array($s['statistics'] ?? null) ? $s['statistics'] : [];
+        $counts = is_array($stats['counts'] ?? null) ? $stats['counts'] : [];
+        $clients = (isset($counts['wifiClient']) || isset($counts['wiredClient']))
+            ? ((int)($counts['wifiClient'] ?? 0) + (int)($counts['wiredClient'] ?? 0))
+            : null;
+        $sitesById[$sid] = ['id' => $sid, 'name' => str_cut($label, 80), 'devices' => [], 'clients' => $clients];
+        if ($hid !== '' && !isset($hostPrimary[$hid])) $hostPrimary[$hid] = $sid;
+    }
+    foreach ($rawDevs as $grp) {
+        $hid = (string)($grp['hostId'] ?? '');
+        $hname = trim((string)($grp['hostName'] ?? ''));
+        $dlist = is_array($grp['devices'] ?? null) ? $grp['devices'] : [];
+        foreach ($dlist as $d) {
+            if (!is_array($d)) continue;
+            $devSite = (string)($d['siteId'] ?? '');
+            $target = ($devSite !== '' && isset($sitesById[$devSite])) ? $devSite : ($hostPrimary[$hid] ?? '');
+            if ($target === '') {
+                $target = $hid !== '' ? $hid : 'default';
+                if (!isset($sitesById[$target])) {
+                    $sitesById[$target] = ['id' => $target, 'name' => str_cut($hname !== '' ? $hname : $target, 80), 'devices' => [], 'clients' => null];
+                }
+            }
+            $fwSt = (string)($d['firmwareStatus'] ?? '');
+            $updAvail = $d['updateAvailable'] ?? null;
+            $upd = strcasecmp($fwSt, 'updateAvailable') === 0
+                || (is_string($updAvail) && trim($updAvail) !== '')
+                || $updAvail === true;
+            $model = trim((string)($d['model'] ?? ''));
+            $short = trim((string)($d['shortname'] ?? ''));
+            $sitesById[$target]['devices'][] = [
+                'id' => str_cut((string)($d['id'] ?? $d['mac'] ?? ''), 64),
+                'name' => str_cut((string)($d['name'] ?? ''), 80),
+                'model' => str_cut($model !== '' ? $model : $short, 40),
+                'mac' => unifi_norm_mac((string)($d['mac'] ?? '')),
+                'ip' => filter_var($d['ip'] ?? '', FILTER_VALIDATE_IP) ?: '',
+                'state' => strtoupper(str_cut((string)($d['status'] ?? ''), 30)),
+                'fw' => str_cut((string)($d['version'] ?? ''), 40),
+                'upd' => $upd,
+                'kind' => unifi_cloud_kind($d),
+            ];
+        }
+    }
+    return array_values($sitesById);
+}
+
+/** Les sites og enheter fra én kontroller (lokal Integration API eller Site Manager Cloud API) */
 function unifi_fetch(array $c): array {
+    if (unifi_is_cloud($c)) return unifi_fetch_cloud($c);
     $sites = [];
     foreach (unifi_list($c, '/sites') as $s) {
         $sid = (string)($s['id'] ?? '');
