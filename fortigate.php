@@ -431,6 +431,7 @@ function fgt_collect(array $d): array {
         }
     }
     file_put_contents($dir . '/' . date('Ymd', $now) . '.jsonl', json_encode($row) . "\n", FILE_APPEND | LOCK_EX);
+    if (isset($row['sl'])) { try { sl_hourly_add($d['id'], [$row]); } catch (Throwable $e) { error_log('linkportal sl-hourly: ' . $e->getMessage()); } }
 
     // --- Hendelser ---
     $sf = $dir . '/state.json';
@@ -490,6 +491,82 @@ function fgt_collect(array $d): array {
     foreach ($ev as $e) lplog('fortigate', ['ok' => 'ok', 'dn' => 'err', 'wn' => 'warn'][$e['l']] ?? 'info', $d['name'] . ': ' . $e['m'], ['device' => $d['id']]);
     file_put_contents($sf, json_encode($new));
     return $ev;
+}
+
+// ---------------------------------------------------------------------
+//  Starlink per time (til kalenderen): minutthistorikken lagres bare i 7 dager, så et kompakt
+//  sammendrag per time tas vare på i 90 dager. Per time: [målinger, minutter ute, ping-sum, ping-antall,
+//  hindring-sum, hindring-antall, minutter blokkert nå, tap-sum, tap-antall]. «Ute» = ingen kontakt med
+//  parabolen eller utfall (outage).
+// ---------------------------------------------------------------------
+const SL_HOURLY_DAYS = 90;
+function sl_hourly_file(string $id): string { return 'fgt-hist/' . preg_replace('/[^a-z0-9]/', '', $id) . '/sl-hourly.json'; }
+
+/** Legg minuttrader (med 'sl') inn i timessammendraget */
+function sl_hourly_add(string $id, array $rows): void {
+    update_json(sl_hourly_file($id), function ($c) use ($rows) {
+        $h = (array)($c['h'] ?? []);
+        foreach ($rows as $r) {
+            if (!isset($r['sl'], $r['t'])) continue;
+            $k = (string)(intdiv((int)$r['t'], 3600) * 3600);
+            $x = $h[$k] ?? [0, 0, 0, 0, 0, 0, 0, 0, 0];
+            $s = $r['sl'];
+            $x[0]++;
+            if (empty($s['ok']) || !empty($s['out'])) $x[1]++;
+            if (isset($s['lat'])) { $x[2] += (float)$s['lat']; $x[3]++; }
+            if (isset($s['obs'])) { $x[4] += (float)$s['obs']; $x[5]++; }
+            if (!empty($s['cob'])) $x[6]++;
+            if (isset($s['drop'])) { $x[7] += (float)$s['drop']; $x[8]++; }
+            $h[$k] = array_map(fn($v) => is_float($v) ? round($v, 2) : $v, $x);
+        }
+        $cut = time() - SL_HOURLY_DAYS * 86400;
+        foreach (array_keys($h) as $k) if ((int)$k < $cut) unset($h[$k]);
+        ksort($h);
+        return ['bf' => (int)($c['bf'] ?? 0), 'h' => $h];
+    });
+}
+
+/** Første gang: fyll inn fra minutthistorikken (de 7 dagene som finnes) for timene før sammendraget startet */
+function sl_hourly_backfill(string $id): void {
+    $c = (array)read_json(sl_hourly_file($id), []);
+    if (!empty($c['bf'])) return;
+    $first = !empty($c["h"]) ? min(array_map("intval", array_keys((array)$c["h"]))) : PHP_INT_MAX;
+    $rows = [];
+    foreach (glob(fgt_hist_dir($id) . '/2*.jsonl') ?: [] as $f) {
+        foreach (file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {
+            $r = json_decode($line, true);
+            if (is_array($r) && isset($r['sl']) && intdiv((int)($r['t'] ?? 0), 3600) * 3600 < $first) $rows[] = $r;
+        }
+    }
+    sl_hourly_add($id, $rows);
+    update_json(sl_hourly_file($id), fn($c) => ['bf' => 1] + $c);
+}
+
+/**
+ * Kalender: én rad per dag (nyeste først), 24 timer. Hver time: [minutter målt, minutter ute, snitt-ping,
+ * snitt-hindring %, minutter blokkert, snitt-tap %] eller null. Pluss døgnprofil (sum per time) og totaler.
+ */
+function sl_calendar(string $id, int $days): array {
+    sl_hourly_backfill($id);
+    $h = (array)(read_json(sl_hourly_file($id), [])['h'] ?? []);
+    $today = strtotime('today');
+    $out = []; $prof = array_fill(0, 24, [0, 0, 0.0, 0]); $tot = ['n' => 0, 'bad' => 0, 'cob' => 0];
+    for ($i = 0; $i < $days; $i++) {
+        $day = strtotime("-$i days", $today);
+        $row = ['d' => date('Y-m-d', $day), 'h' => array_fill(0, 24, null), 'n' => 0, 'bad' => 0];
+        foreach ($h as $k => $x) {
+            $k = (int)$k;
+            if ($k < $day || $k >= strtotime('+1 day', $day)) continue;
+            $hr = (int)date('G', $k);
+            $row['h'][$hr] = [$x[0], $x[1], $x[3] ? round($x[2] / $x[3], 1) : null, $x[5] ? round($x[4] / $x[5], 2) : null, $x[6], $x[8] ? round($x[7] / $x[8], 2) : null];
+            $row['n'] += $x[0]; $row['bad'] += $x[1];
+            $prof[$hr][0] += $x[0]; $prof[$hr][1] += $x[1]; $prof[$hr][2] += $x[5] ? $x[4] / $x[5] : 0; $prof[$hr][3] += $x[5] ? 1 : 0;
+            $tot['n'] += $x[0]; $tot['bad'] += $x[1]; $tot['cob'] += $x[6];
+        }
+        $out[] = $row;
+    }
+    return ['days' => $out, 'profile' => array_map(fn($p) => ['n' => $p[0], 'bad' => $p[1], 'obs' => $p[3] ? round($p[2] / $p[3], 2) : null], $prof), 'total' => $tot,
+            'since' => $h ? (int)min(array_map('intval', array_keys($h))) : null];
 }
 
 /** Slett historikk eldre enn 7 dager */

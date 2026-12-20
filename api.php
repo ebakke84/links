@@ -140,6 +140,15 @@ if ($api === 'layout') {
 // ---------------------------------------------------------------------
 //  Overvåking (Monitor-fanen): status fra serveren (bin/mon-check.php) og historikk
 // ---------------------------------------------------------------------
+if ($api === 'mon_incidents') {   // hendelser med rotårsak (samme innsyn som Monitor: navn og mål på sjekkene)
+    require_once __DIR__ . '/vuln.php';
+    require_once __DIR__ . '/incidents.php';
+    if (is_file(__DIR__ . '/sec_core.php')) require_once __DIR__ . '/sec_core.php';
+    $range = (string)($_GET['range'] ?? '30d');
+    if (!isset(INC_RANGES[$range])) $range = '30d';
+    out(inc_cached($range));
+}
+
 if ($api === 'mon' || $api === 'mon_hist') {
     require_once __DIR__ . '/vuln.php';
     require_once __DIR__ . '/monitor.php';
@@ -185,6 +194,16 @@ if ($api === 'mon_mute') {
     mon_maint_save(['kind' => 'once', 'name' => "Quick mute: $label ({$mins}m)", 'scope' => $scope, 'from' => $from, 'to' => $to]);
     lplog('monitor', 'info', "Quick mute ({$mins} min) for $label ($scope)");
     out(['status' => 'ok', 'muted' => true, 'minutes' => $mins]);
+}
+
+if ($api === 'sl_calendar') {   // Starlink-kalender: utfall og hindringer per time, siste 30/90 dager
+    require __DIR__ . '/fortigate.php';
+    $id = (string)($_GET['id'] ?? '');
+    $d = null;
+    foreach (fgt_devices() as $x) if ($x['id'] === $id) $d = $x;
+    if (!$d || !fgt_starlink($d)) fail(404, 'Unknown device or no Starlink');
+    $days = (int)($_GET['days'] ?? 30) === 90 ? 90 : 30;
+    out(['id' => $d['id'], 'range' => $days] + sl_calendar($d['id'], $days));
 }
 
 if ($api === 'fgt_detail') {

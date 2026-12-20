@@ -503,7 +503,7 @@ function portal(CFG) {
     const h = $('page-heading');
     if (h) {
       h.textContent = view === 'monitor'
-        ? (subState.monitor === 'starlink' ? 'Starlink' : 'Monitor & Map')
+        ? (subState.monitor === 'starlink' ? 'Starlink' : subState.monitor === 'incidents' ? 'Incidents' : 'Monitor & Map')
         : view === 'tools' ? 'NetOps & Tools' : 'Overview';
     }
     const sb = $('site-bar');
@@ -1716,6 +1716,12 @@ function portal(CFG) {
     monQueue = [];
     clearInterval(monTimer);
     slProbe();
+    if (subState.monitor === 'incidents') {
+      renderIncidents();
+      monTimer = setInterval(() => { if (view === 'monitor' && subState.monitor === 'incidents' && !document.hidden) renderIncidents(); else if (view !== 'monitor') clearInterval(monTimer); }, 30000);
+      return;
+    }
+    incPoll();
     if (subState.monitor === 'starlink') {
       renderStarlink();
       monTimer = setInterval(() => { if (view === 'monitor' && subState.monitor === 'starlink' && !document.hidden) renderStarlink(); else if (view !== 'monitor') clearInterval(monTimer); }, 60000);
@@ -1724,6 +1730,128 @@ function portal(CFG) {
     loadMonitor();
     monTimer = setInterval(() => { if (view === 'monitor' && subState.monitor === 'checks' && !document.hidden) loadMonitor(); else if (view !== 'monitor') clearInterval(monTimer); }, 20000);
   }
+
+  // ---- Monitor → Incidents: statusendringer samlet til hendelser med rotårsak (incidents.php) ----
+  let incRange = '30d', incFilter = 'all', incBusy = false, incData = null;
+  const incOpen = new Set();   // hendelser som er foldet ut
+  try { const r = localStorage.getItem('lp.incRange'); if (['24h', '7d', '30d', '90d'].includes(r)) incRange = r; } catch (e) { /* ignore */ }
+  const durTxt = (s) => {
+    s = Math.max(0, Math.round(s));
+    if (s < 60) return s + ' s';
+    if (s < 3600) return Math.round(s / 60) + ' min';
+    if (s < 86400) { const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60); return h + ' h' + (m ? ' ' + m + ' min' : ''); }
+    const d = Math.floor(s / 86400), h = Math.round((s % 86400) / 3600); return d + ' d' + (h ? ' ' + h + ' h' : '');
+  };
+  const tFmt = (t, withDay = true) => new Date(t * 1000).toLocaleString('en-GB', withDay ? { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' } : { hour: '2-digit', minute: '2-digit' });
+  const segSet = (id, attr, val) => $(id)?.querySelectorAll(`[data-${attr}]`).forEach((x) => x.classList.toggle('on', x.dataset[attr] === val));
+  segSet('inc-range', 'r', incRange);
+  $('inc-range')?.addEventListener('click', (e) => {
+    const r = e.target.closest('[data-r]')?.dataset.r; if (!r || r === incRange) return;
+    incRange = r; try { localStorage.setItem('lp.incRange', r); } catch (err) { /* ignore */ }
+    segSet('inc-range', 'r', r); renderIncidents();
+  });
+  $('inc-filter')?.addEventListener('click', (e) => {
+    const f = e.target.closest('[data-f]')?.dataset.f; if (!f) return;
+    incFilter = f; segSet('inc-filter', 'f', f); if (incData) paintIncidents();
+  });
+  // Pågående hendelser: rød prikk i sidemenyen og et banner over Monitor-tabellen
+  async function incPoll() {
+    try {
+      const d = await api({ a: 'mon_incidents', range: '24h' });
+      const on = (d.incidents || []).filter((i) => i.ongoing && !i.maint);
+      const dot = $('rail-inc-dot'); if (dot) dot.hidden = !on.length;
+      const b = $('inc-banner');
+      if (b) {
+        b.hidden = !on.length;
+        if (on.length) {
+          const i = on[0];
+          b.innerHTML = `<span class="dot down pulse"></span><b>${on.length > 1 ? on.length + ' ongoing incidents' : 'Ongoing incident'}:</b> ${esc(i.root.name)} down for ${esc(durTxt(i.dur))}${i.count > 1 ? ` – ${i.count} checks affected` : ''}<span class="inc-banner-go">Open incidents →</span>`;
+        }
+      }
+    } catch (e) { /* banneret er bare et hint */ }
+  }
+  async function renderIncidents() {
+    if (incBusy) return;
+    incBusy = true;
+    if (!incData) $('inc-list').innerHTML = '<div class="card"><div class="fw-skel"></div></div>';
+    try {
+      const d = await api({ a: 'mon_incidents', range: incRange });
+      if (d.error) throw new Error(d.error);
+      incData = d; paintIncidents();
+      const on = (d.incidents || []).filter((i) => i.ongoing && !i.maint).length, dot = $('rail-inc-dot'); if (dot) dot.hidden = !on;
+    } catch (e) { $('inc-list').innerHTML = errBox('Could not load incidents: ' + e.message); }
+    finally { incBusy = false; }
+  }
+  function paintIncidents() {
+    const d = incData, s = d.stats || {}, now = Date.now() / 1000;
+    let list = (d.incidents || []).filter((i) => incFilter === 'maint' || !i.maint);
+    if (incFilter === 'major') list = list.filter((i) => i.severity === 'major');
+    const rl = { '24h': 'last 24 hours', '7d': 'last 7 days', '30d': 'last 30 days', '90d': 'last 90 days' }[incRange];
+    $('inc-sum').innerHTML = `${s.ongoing ? `<span class="ms-k down"><b>${s.ongoing}</b> ongoing</span>` : '<span class="ms-k up"><b>0</b> ongoing</span>'}<span class="ms-k"><b>${s.count}</b> incidents</span><span class="ms-k muted">${esc(rl)}</span>`;
+    const tile = (lbl, val, sub, cls = '') => `<div class="inc-tile ${cls}"><span>${lbl}</span><b>${val}</b><small>${sub}</small></div>`;
+    $('inc-kpis').innerHTML = `<div class="inc-tiles">
+      ${tile('Incidents', s.count, `${s.major || 0} major${s.maint ? ` · ${s.maint} in maintenance` : ''}`, s.count ? '' : 'zero')}
+      ${tile('Ongoing', s.ongoing || 0, s.ongoing ? 'right now' : 'all clear', s.ongoing ? 'dn' : 'ok')}
+      ${tile('Downtime', s.downtime ? durTxt(s.downtime) : '0', 'sum of all incidents', s.downtime > 3600 ? 'wn' : '')}
+      ${tile('MTTR', s.mttr != null ? durTxt(s.mttr) : '–', 'median time to recover')}
+      ${tile('Longest', s.longest != null ? durTxt(s.longest) : '–', 'resolved incidents')}</div>`;
+    const maxG = Math.max(1, ...(s.groups || []).map((g) => g.down));
+    $('inc-side').innerHTML = `<h3>Most unstable</h3>${(s.groups || []).length ? `<div class="inc-bars">${s.groups.map((g) => `<div class="inc-bar-row"><span class="ib-name" title="${esc(g.name)}">${esc(g.name)}</span><span class="ib-track"><i data-w="${(100 * g.down / maxG).toFixed(1)}"></i></span><span class="ib-val small">${g.n}× · ${esc(durTxt(g.down))}</span></div>`).join('')}</div>` : '<p class="muted small">Nothing has been down in this period.</p>'}
+      ${(s.roots || []).length ? `<h3>Most common root cause</h3><ul class="inc-roots">${s.roots.slice(0, 4).map((r) => `<li><a href="#" data-mon="${esc(r.id)}">${esc(r.name)}</a><span class="muted small">${r.n}× · ${esc(durTxt(r.down))}</span></li>`).join('')}</ul>` : ''}`;
+    // Stripe: hendelser per dag (per time for 24 h)
+    const span = { '24h': 86400, '7d': 604800, '30d': 2592000, '90d': 7776000 }[incRange], step = incRange === '24h' ? 3600 : 86400;
+    const start = incRange === '24h' ? Math.floor(now / 3600) * 3600 - 23 * 3600 : (() => { const x = new Date(); x.setHours(0, 0, 0, 0); return x.getTime() / 1000 - (span / 86400 - 1) * 86400; })();
+    const nb = Math.round(span / step), cnt = new Array(nb).fill(0), dn = new Array(nb).fill(0);
+    (d.incidents || []).filter((i) => !i.maint).forEach((i) => {
+      const k = Math.floor((i.start - start) / step); if (k >= 0 && k < nb) { cnt[k]++; dn[k] += i.dur; }
+    });
+    const mx = Math.max(1, ...cnt);
+    $('inc-strip').innerHTML = cnt.map((c, k) => `<span class="is-b${c ? (dn[k] > 3600 ? ' hi' : ' on') : ''}" data-h="${(c ? 18 + 82 * c / mx : 6).toFixed(0)}" title="${esc(new Date((start + k * step) * 1000).toLocaleString('en-GB', step === 3600 ? { weekday: 'short', hour: '2-digit', minute: '2-digit' } : { weekday: 'short', day: 'numeric', month: 'short' }))}: ${c} incident${c === 1 ? '' : 's'}${c ? ' · ' + durTxt(dn[k]) : ''}"></span>`).join('');
+    $('inc-strip-meta').textContent = step === 3600 ? 'per hour, last 24 h' : `per day, ${rl}`;
+    $('inc-list').innerHTML = list.length ? list.map(incCard).join('') : `<div class="card inc-empty"><span class="dot up"></span><div><b>No incidents</b><p class="muted small">Nothing went down ${esc(rl)}${incFilter === 'major' ? ' that took other checks with it' : ''}.</p></div></div>`;
+    document.querySelectorAll('#v-monitor [data-w]').forEach((el) => { el.style.width = el.dataset.w + '%'; });
+    document.querySelectorAll('#inc-strip [data-h]').forEach((el) => { el.style.height = el.dataset.h + '%'; });
+  }
+  function incCard(i) {
+    const now = Date.now() / 1000, end = i.end || now, span = Math.max(60, end - i.start), open = incOpen.has(i.id) || i.ongoing;
+    const sev = i.maint ? ['mt', 'Maintenance'] : i.severity === 'major' ? ['dn', 'Major'] : ['wn', 'Minor'];
+    const others = i.count - 1;
+    const W = 640, rowH = 18, L = 0;
+    const gantt = `<svg class="inc-gantt" viewBox="0 0 ${W} ${i.members.length * rowH + 4}" height="${i.members.length * rowH + 4}" preserveAspectRatio="none" aria-hidden="true">${i.members.map((m, k) => {
+      const x0 = L + (W - L) * (m.down - i.start) / span, x1 = L + (W - L) * (((m.up || now) - i.start) / span);
+      return `<rect class="ig-bg" x="0" y="${k * rowH + 3}" width="${W}" height="${rowH - 6}" rx="3"/><rect class="ig-${m.st === 'unreach' ? 'ur' : 'dn'}${m.up ? '' : ' live'}" x="${x0.toFixed(1)}" y="${k * rowH + 3}" width="${Math.max(3, x1 - x0).toFixed(1)}" height="${rowH - 6}" rx="3"/>`;
+    }).join('')}</svg>`;
+    return `<article class="card inc-card${i.ongoing ? ' ongoing' : ''} sev-${sev[0]}" data-inc="${esc(i.id)}">
+      <header class="inc-head" tabindex="0" role="button" aria-expanded="${open}">
+        <span class="inc-sev ${sev[0]}">${i.ongoing ? '<span class="dot down pulse"></span> Ongoing' : sev[1]}</span>
+        <div class="inc-title"><b>${esc(i.root.name)}</b> <span class="muted">${i.root.st === 'unreach' ? 'unreachable' : 'down'}</span>${others ? ` <span class="inc-took">took ${others} other check${others > 1 ? 's' : ''} with it</span>` : ''}
+          <div class="small muted">${esc(tFmt(i.start))} → ${i.end ? esc(tFmt(i.end, new Date(i.end * 1000).toDateString() !== new Date(i.start * 1000).toDateString())) : 'now'} · ${i.groups.map((g) => `<span class="inc-grp">${esc(g)}</span>`).join(' ')}${i.reopened ? ` · <span class="wn">flapped ${i.reopened}×</span>` : ''}</div></div>
+        <div class="inc-dur"><b>${esc(durTxt(i.dur))}</b><small>${i.ongoing ? 'so far' : 'downtime'}</small></div>
+        <span class="inc-chev" aria-hidden="true"></span>
+      </header>
+      <div class="inc-body"${open ? '' : ' hidden'}>
+        <div class="inc-root"><span class="muted small">Root cause</span><div><a href="#" data-mon="${esc(i.root.id)}"><b>${esc(i.root.name)}</b></a> ${i.root.target ? `<span class="mono small muted">${esc(i.root.target)}</span>` : ''}<div class="small">${esc(i.root.msg || '')}</div>${i.root.deps ? `<div class="small muted">${i.root.deps} check${i.root.deps > 1 ? 's' : ''} depend on it and went down with it.</div>` : ''}</div></div>
+        <div class="inc-tl">
+          <div class="inc-tl-names">${i.members.map((m) => `<a href="#" data-mon="${esc(m.id)}" class="small${m.id === i.root.id ? ' root' : ''}" title="${esc(m.msg || '')}">${esc(m.name)}</a>`).join('')}</div>
+          <div class="inc-tl-bars">${gantt}<div class="inc-axis small muted"><span>${esc(tFmt(i.start, false))}</span>${i.members.some((m) => m.st === 'unreach') ? '<span class="inc-key"><i class="k-dn"></i>down <i class="k-ur"></i>unreachable – depends on a check that was down</span>' : ''}<span>${i.end ? esc(tFmt(i.end, false)) : 'now'}</span></div></div>
+        </div>
+        ${i.ctx.length ? `<div class="inc-ctx"><h4>Network events at the same time</h4>${i.ctx.map((c) => `<div class="inc-ev small"><span class="mono muted">${esc(tFmt(c.t, false))}</span><span class="dot ${c.l === 'ok' ? 'up' : c.l === 'dn' ? 'down' : 'warn'}"></span><span><b>${esc(c.dev)}</b> ${esc(c.m)}</span></div>`).join('')}</div>` : ''}
+        <details class="inc-log"><summary class="small">Timeline · ${i.log.length} event${i.log.length === 1 ? '' : 's'}</summary>${i.log.map((e) => `<div class="inc-ev small"><span class="mono muted">${esc(tFmt(e.t, false))}</span><span class="badge ${MON_CLS[e.st] || ''}">${esc(MON_NO[e.st] || e.st)}</span><span>${esc(e.name)} – ${esc(e.msg || '')}</span></div>`).join('')}</details>
+      </div>
+    </article>`;
+  }
+  $('inc-list')?.addEventListener('click', (e) => {
+    const a = e.target.closest('[data-mon]');
+    if (a) { e.preventDefault(); if (monDlg) { mdId = a.dataset.mon; $('md-body').innerHTML = '<div class="fw-skel"></div>'; if (!monDlg.open) monDlg.showModal(); loadMonDetail(); } return; }
+    const h = e.target.closest('.inc-head');
+    if (h) {
+      const card = h.closest('[data-inc]'), id = card.dataset.inc, body = card.querySelector('.inc-body');
+      if (incOpen.has(id)) incOpen.delete(id); else incOpen.add(id);
+      body.hidden = !incOpen.has(id) && !card.classList.contains('ongoing'); h.setAttribute('aria-expanded', String(!body.hidden));
+    }
+  });
+  $('inc-list')?.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.inc-head')) { e.preventDefault(); e.target.click(); } });
+  $('inc-side')?.addEventListener('click', (e) => { const a = e.target.closest('[data-mon]'); if (a && monDlg) { e.preventDefault(); mdId = a.dataset.mon; $('md-body').innerHTML = '<div class="fw-skel"></div>'; if (!monDlg.open) monDlg.showModal(); loadMonDetail(); } });
 
   // ---- Monitor → Starlink: ett fullt panel per parabol (samme som i FortiGate-detaljen) ----
   let slDevs = null, slRange = '24h', slBusy = false;
@@ -1803,12 +1931,80 @@ function portal(CFG) {
             <span class="fd-pill ${sl.level === 'dn' ? 'dn' : 'ok'}">${esc(sl.ok ? sl.state : 'No contact')}</span>
             <button type="button" class="btn small ghost sl-open" data-fw="${esc(id)}">FortiGate details</button></div>`
           + slPanelHtml(sl, d.hist, slw, key, !!slMaps[id]?.map)
+          + `<div class="sl-cal" id="${esc(key)}-cal" data-dev="${esc(id)}">${slCals[id]?.data ? slCalHtml(slCals[id].data) : '<div class="fw-skel"></div>'}</div>`
           + slEventsHtml;
         drawSkyFor($(key + '-sky'), $(key + '-sky-note'), slMaps[id]?.map || null, sl);
+        slCalLoad(id, key);
       });
       $('sl-sum').innerHTML = `<span class="ms-k up"><b>${up}</b> online</span>${wn ? `<span class="ms-k warn"><b>${wn}</b> with warnings</span>` : ''}${dn ? `<span class="ms-k down"><b>${dn}</b> offline</span>` : ''}<span class="ms-k muted">Updated ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</span>`;
     } finally { slBusy = false; }
   }
+  // Starlink-kalender: én rad per dag, én rute per time – utfall, hindringer eller ping (fra timessammendraget, 30/90 dager)
+  const slCals = {};   // per enhet: { t, days, data } – hentes på nytt etter 10 min
+  let calMetric = 'out', calDays = 30;
+  try { const m = localStorage.getItem('lp.slCalM'); if (['out', 'obs', 'ping'].includes(m)) calMetric = m; if (localStorage.getItem('lp.slCalD') === '90') calDays = 90; } catch (e) { /* ignore */ }
+  async function slCalLoad(id, key, force = false) {
+    const c = slCals[id];
+    if (!force && c && c.days === calDays && Date.now() - c.t < 600000) { const el = $(key + '-cal'); if (el && c.data) el.innerHTML = slCalHtml(c.data); return; }
+    try {
+      const d = await api({ a: 'sl_calendar', id, days: calDays });
+      if (d.error) throw new Error(d.error);
+      slCals[id] = { t: Date.now(), days: calDays, data: d };
+      const el = $(key + '-cal'); if (el) el.innerHTML = slCalHtml(d);
+    } catch (e) { const el = $(key + '-cal'); if (el) el.innerHTML = errBox('Could not load the Starlink calendar: ' + e.message); }
+  }
+  const CAL = {
+    out:  { lbl: 'Outages', unit: 'min out', val: (c) => (c ? c[1] : null), lv: [0, 1, 3, 10, 30], fmt: (v) => v + ' min' },
+    obs:  { lbl: 'Obstruction', unit: '% obstructed', val: (c) => (c ? c[3] : null), lv: [0.5, 1, 2, 5, 10], fmt: (v) => v.toFixed(2) + ' %' },
+    ping: { lbl: 'Ping', unit: 'ms average', val: (c) => (c ? c[2] : null), lv: [30, 40, 50, 70, 100], fmt: (v) => Math.round(v) + ' ms' },
+  };
+  const calLevel = (v, lv, isOut) => (v == null ? -1 : isOut ? (v <= lv[0] ? 0 : v <= lv[1] ? 1 : v <= lv[2] ? 2 : v <= lv[3] ? 3 : v <= lv[4] ? 4 : 5) : (v < lv[0] ? 0 : v < lv[1] ? 1 : v < lv[2] ? 2 : v < lv[3] ? 3 : v < lv[4] ? 4 : 5));
+  function slCalHtml(d) {
+    const M = CAL[calMetric], all = d.days || [];
+    // Dager eldre enn første dag med data vises ikke (kalenderen vokser til 30/90 dager etter hvert)
+    let last = all.length - 1; while (last > 0 && !all[last].n) last--;
+    const days = all.slice(0, last + 1);
+    const hasData = days.some((r) => r.n);
+    const head = `<div class="cal-head"><div><b>Starlink calendar</b> <span class="muted small">· one square per hour, last ${days.length < (d.range || all.length) ? days.length + ' of ' + (d.range || all.length) : d.range || all.length} days${d.since ? ` (data from ${esc(new Date(d.since * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }))})` : ''}</span></div>
+      <div class="cal-tools"><div class="seg mini" data-cal="m">${Object.entries(CAL).map(([k, x]) => `<button type="button" data-v="${k}" class="${k === calMetric ? 'on' : ''}">${x.lbl}</button>`).join('')}</div>
+      <div class="seg mini" data-cal="d"><button type="button" data-v="30" class="${calDays === 30 ? 'on' : ''}">30 d</button><button type="button" data-v="90" class="${calDays === 90 ? 'on' : ''}">90 d</button></div></div></div>`;
+    if (!hasData) return head + '<p class="muted small">No Starlink data yet. The calendar fills up as the FortiGate collector runs (history is kept for 90 days).</p>';
+    const rows = days.map((r) => {
+      const dt = new Date(r.d + 'T12:00:00');
+      const cells = r.h.map((c, hr) => {
+        const v = M.val(c), lvl = calLevel(v, M.lv, calMetric === 'out');
+        const tip = c ? `${dt.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} ${String(hr).padStart(2, '0')}:00–${String(hr + 1).padStart(2, '0')}:00 · ${c[1]} min out of ${c[0]}${c[3] != null ? ` · ${c[3].toFixed(2)} % obstructed` : ''}${c[2] != null ? ` · ${Math.round(c[2])} ms` : ''}${c[4] ? ` · blocked ${c[4]} min` : ''}` : 'No data';
+        return `<span class="cal-c q${lvl}" title="${esc(tip)}"></span>`;
+      }).join('');
+      const tot = calMetric === 'out' ? (r.bad ? `${r.bad} min` : '') : '';
+      return `<div class="cal-r"><span class="cal-d${dt.getDay() === 0 || dt.getDay() === 6 ? ' we' : ''}">${esc(dt.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }))}</span>${cells}<span class="cal-t small">${tot}</span></div>`;
+    }).join('');
+    // Døgnprofil: utfall per time summert over perioden, eller snitt hindring
+    const prof = d.profile || [];
+    const pv = prof.map((p) => (calMetric === 'out' ? p.bad : calMetric === 'obs' ? p.obs : null));
+    let profHtml = '', insight = '';
+    if (calMetric !== 'ping') {
+      const mx = Math.max(0.0001, ...pv.map((x) => x || 0));
+      profHtml = `<div class="cal-r cal-prof"><span class="cal-d muted">${calMetric === 'out' ? 'Sum' : 'Average'}</span>${pv.map((v, hr) => `<span class="cal-pb" title="${String(hr).padStart(2, '0')}:00 · ${v == null ? 'no data' : M.fmt(calMetric === 'out' ? v : v)}"><i data-h="${v ? Math.max(6, (100 * v) / mx).toFixed(0) : 0}"></i></span>`).join('')}<span class="cal-t"></span></div>`;
+      const best = pv.reduce((b, v, hr) => ((v || 0) > (pv[b] || 0) ? hr : b), 0);
+      const total = calMetric === 'out' ? pv.reduce((a, b) => a + (b || 0), 0) : 0;
+      if (calMetric === 'out' && total && pv[best] / total >= 0.2) insight = `Most outages are between <b>${String(best).padStart(2, '0')}:00 and ${String((best + 1) % 24).padStart(2, '0')}:00</b> – ${pv[best]} of ${total} minutes (${Math.round((100 * pv[best]) / total)} %). A repeating pattern often means something blocks the view at that time, for example a tree or the sun's position.`;
+      else if (calMetric === 'out') insight = total ? `${total} minutes without Starlink in the period, spread over the day.` : 'No outages in the period.';
+      else if (calMetric === 'obs' && pv[best]) insight = `Highest obstruction around <b>${String(best).padStart(2, '0')}:00</b> (${pv[best].toFixed(2)} % on average).`;
+    }
+    const hours = `<div class="cal-r cal-hrs"><span class="cal-d"></span>${Array.from({ length: 24 }, (_, hr) => `<span>${hr % 3 === 0 ? String(hr).padStart(2, '0') : ''}</span>`).join('')}<span class="cal-t"></span></div>`;
+    const leg = `<div class="cal-leg small muted"><span>${esc(M.unit)}:</span>${[0, 1, 2, 3, 4, 5].map((q) => `<span class="cal-c q${q}"></span><span>${q === 0 ? (calMetric === 'out' ? '0' : '<' + M.lv[0]) : q === 5 ? (calMetric === 'out' ? '>' : '≥') + M.lv[4] : (calMetric === 'out' ? '≤' : '<') + M.lv[q]}</span>`).join('')}<span class="cal-c q-1"></span><span>no data</span></div>`;
+    return head + `<div class="cal-grid">${hours}${rows}${profHtml}</div>${leg}${insight ? `<p class="cal-ins small">${insight}</p>` : ''}`;
+  }
+  $('sl-list')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-cal] [data-v]');
+    if (!b) return;
+    const kind = b.closest('[data-cal]').dataset.cal, box = b.closest('.sl-cal');
+    if (kind === 'm') { calMetric = b.dataset.v; try { localStorage.setItem('lp.slCalM', calMetric); } catch (err) { /* ignore */ } document.querySelectorAll('.sl-cal').forEach((el) => { const c = slCals[el.dataset.dev]; if (c?.data) { el.innerHTML = slCalHtml(c.data); calBars(el); } }); }
+    else { calDays = +b.dataset.v; try { localStorage.setItem('lp.slCalD', String(calDays)); } catch (err) { /* ignore */ } document.querySelectorAll('.sl-cal').forEach((el) => slCalLoad(el.dataset.dev, el.id.replace(/-cal$/, ''), true)); }
+  });
+  const calBars = (root) => root.querySelectorAll('.cal-pb i[data-h]').forEach((el) => { el.style.height = el.dataset.h + '%'; });
+  new MutationObserver(() => document.querySelectorAll('.sl-cal').forEach(calBars)).observe($('sl-list') || document.createElement('div'), { childList: true, subtree: true });
   $('sl-list')?.addEventListener('click', (e) => { const b = e.target.closest('.sl-open'); if (b) openFw(b.dataset.fw); });
   $('mon-filter')?.addEventListener('click', (e) => {
     const b = e.target.closest('button[data-f]'); if (!b) return;
@@ -3045,7 +3241,82 @@ function portal(CFG) {
         </div>
         <div class="chart sky"><div class="ch-head"><b>Starlink sky map</b><span class="ch-legend"><span class="ch-k c-in">clear</span><span class="ch-k c-dn">obstructed</span><span class="ch-k c-up">dish</span></span></div>
           <canvas id="${esc(key)}-sky" class="sky-cv" width="560" height="560"></canvas><div id="${esc(key)}-sky-note" class="sky-note">${hasMap ? '' : 'Fetching sky map …'}</div></div>
-      </div>`;
+      </div>
+      ${wanTimelineHtml(h, sl)}`;
+  }
+
+  // WAN-failover: ett spor per SD-WAN-medlem (oppe / dårlig / nede, fra FortiGates helsesjekker) og hvilken
+  // lenke som faktisk bar trafikken (andel per tidspunkt, fra trafikken på grensesnittene). Bytte = når en
+  // annen lenke tar over mesteparten (≥ 60 %) av trafikken.
+  function wanTimelineHtml(h, sl) {
+    const t = h?.series?.t || [], sla = h?.sla || {}, ifs = h?.ifs || {}, step = h?.step || 60;
+    const mem = [...new Set(Object.keys(sla).map((k) => k.split('|')[0]))];
+    if (mem.length < 2 || t.length < 3) return '';
+    const n = t.length, W = 1000, laneH = 16, gap = 6, areaH = 70, top = areaH + 16;
+    const stOf = (m, i) => {
+      const ks = Object.keys(sla).filter((k) => k.split('|')[0] === m);
+      const dn = ks.map((k) => sla[k].dn[i]).filter((x) => x != null), loss = ks.map((k) => sla[k].loss[i]).filter((x) => x != null);
+      if (!dn.length) return null;
+      if (dn.every((x) => x === 1)) return 'dn';
+      return dn.some((x) => x === 1) || (loss.length && Math.max(...loss) >= 5) ? 'wn' : 'up';
+    };
+    const tr = mem.map((m) => (ifs[m] ? ifs[m].in.map((v, i) => (v == null ? null : v + (ifs[m].out[i] || 0))) : null));
+    const hasTr = tr.some((x) => x);
+    // Andel per tidspunkt (stablet 100 %) og hvem som dominerte
+    const share = [], dom = [];
+    for (let i = 0; i < n; i++) {
+      const v = mem.map((_, j) => (tr[j] ? tr[j][i] || 0 : 0)), sum = v.reduce((a, b) => a + b, 0);
+      share.push(sum > 0 ? v.map((x) => x / sum) : null);
+      const mi = sum > 0 ? v.indexOf(Math.max(...v)) : -1;
+      dom.push(mi >= 0 && v[mi] / sum >= 0.6 ? mi : null);
+    }
+    let switches = 0, last = null; const swAt = [];
+    dom.forEach((d, i) => { if (d == null) return; if (last != null && d !== last) { switches++; swAt.push(i); } last = d; });
+    const x = (i) => (W * i) / n, cw = W / n;
+    const fmt = (ts) => new Date(ts * 1000).toLocaleString('en-GB', { weekday: n * step > 172800 ? 'short' : undefined, hour: '2-digit', minute: '2-digit' });
+    // Stablet område for trafikkandel
+    let area = '';
+    if (hasTr) {
+      const base = new Array(n).fill(0);
+      mem.forEach((m, j) => {
+        const upper = [], lower = [];
+        for (let i = 0; i < n; i++) {
+          const s = share[i]; const b = base[i];
+          const v = s ? s[j] : 0;
+          lower.push([x(i) + cw / 2, areaH - b * areaH]); upper.push([x(i) + cw / 2, areaH - (b + v) * areaH]);
+          base[i] = b + v;
+        }
+        const d = 'M' + upper.map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join('L') + 'L' + lower.reverse().map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join('L') + 'Z';
+        area += `<path class="wt-area m${j % 4}" d="${d}"><title>${esc(m)}: share of WAN traffic</title></path>`;
+      });
+    }
+    // Spor per medlem: slå sammen like tidspunkt til ett rektangel med forklaring
+    let lanes = '';
+    mem.forEach((m, j) => {
+      const y = top + j * (laneH + gap);
+      lanes += `<rect class="wt-bg" x="0" y="${y}" width="${W}" height="${laneH}" rx="3"/>`;
+      let s0 = 0, cur = stOf(m, 0);
+      const flush = (i) => {
+        if (cur && cur !== 'up') {
+          const lbl = cur === 'dn' ? 'down' : 'degraded (failing checks or ≥ 5 % loss)';
+          lanes += `<rect class="wt-${cur}" x="${x(s0).toFixed(1)}" y="${y}" width="${Math.max(2, x(i) - x(s0)).toFixed(1)}" height="${laneH}" rx="2"><title>${esc(m)} ${lbl}: ${esc(fmt(t[s0]))}–${esc(fmt(t[Math.min(i, n - 1)] + step))} (${durTxt((i - s0) * step)})</title></rect>`;
+        } else if (cur === 'up') lanes += `<rect class="wt-up" x="${x(s0).toFixed(1)}" y="${y}" width="${(x(i) - x(s0)).toFixed(1)}" height="${laneH}" rx="2"/>`;
+      };
+      for (let i = 1; i <= n; i++) { const st = i < n ? stOf(m, i) : '__end'; if (st !== cur) { flush(i); s0 = i; cur = st; } }
+    });
+    const marks = swAt.map((i) => `<line class="wt-sw" x1="${x(i).toFixed(1)}" x2="${x(i).toFixed(1)}" y1="0" y2="${top + mem.length * (laneH + gap)}"><title>Failover ${esc(fmt(t[i]))}: ${esc(mem[dom[i]])} took over</title></line>`).join('');
+    const H = top + mem.length * (laneH + gap);
+    const slIf = sl?.if || '';
+    const tot = mem.map((_, j) => (tr[j] ? tr[j].reduce((a, b) => a + (b || 0), 0) : 0)), all = tot.reduce((a, b) => a + b, 0);
+    const downMin = mem.map((m) => { let c = 0; for (let i = 0; i < n; i++) if (stOf(m, i) === 'dn') c++; return c * step; });
+    const legend = mem.map((m, j) => `<span class="wt-k m${j % 4}"><i></i>${esc(m)}${m === slIf ? ' <span class="muted">(Starlink)</span>' : ''}${all ? ` <b>${Math.round((100 * tot[j]) / all)} %</b>` : ''}${downMin[j] ? ` <span class="bad">down ${durTxt(downMin[j])}</span>` : ''}</span>`).join('');
+    return `<div class="wan-tl">
+      <div class="wt-head"><b>WAN failover</b><span class="muted small">${switches ? `<b class="wn">${switches}</b> failover${switches > 1 ? 's' : ''}` : 'no failovers'} · ${hasTr ? 'share of traffic on top, link health below' : 'link health per SD-WAN member'}</span></div>
+      <div class="wt-wrap"><div class="wt-names">${hasTr ? '<span class="wt-nm-area">Traffic</span>' : ''}${mem.map((m) => `<span>${esc(m)}</span>`).join('')}</div>
+      <svg class="wt-svg${hasTr ? '' : ' no-tr'}" viewBox="0 ${hasTr ? 0 : top - 4} ${W} ${hasTr ? H : H - top + 4}" preserveAspectRatio="none" height="${hasTr ? H : H - top + 4}" role="img" aria-label="WAN failover timeline">${area}${lanes}${marks}</svg></div>
+      <div class="wt-axis small muted"><span>${esc(fmt(t[0]))}</span><span>${esc(fmt(t[n - 1]))}</span></div>
+      <div class="wt-legend small">${legend}<span class="wt-k st"><i class="up"></i>up <i class="wn"></i>degraded <i class="dn"></i>down</span></div>
+    </div>`;
   }
 
   async function loadFwDetail() {
