@@ -652,13 +652,15 @@ function portal(CFG) {
       const d = (CFG.fgt?.devices || []).find((x) => 'fgt:' + x.id === id);
       if (d) return d.name;
       const u = (CFG.unifi?.ctrls || []).find((x) => 'unifi:' + x.id === id);
-      return u ? 'UniFi Fleet · ' + u.name : id;
+      if (u) return 'UniFi Fleet · ' + u.name;
+      const mk = (CFG.meraki?.accts || []).find((x) => 'meraki:' + x.id === id);
+      return mk ? 'Meraki Fleet · ' + mk.name : id;
     }
     // Standardoppsett: brannmurer på halv bredde, status og sårbarheter fyller resten av raden, lenkegrupper i to kolonner
     function defaults(ids) {
       const m = {}, fgt = ids.filter((i) => i.startsWith('fgt:'));
       fgt.forEach((i) => { m[i] = 6; });
-      ids.filter((i) => i.startsWith('unifi:')).forEach((i) => { m[i] = 6; });
+      ids.filter((i) => i.startsWith('unifi:') || i.startsWith('meraki:')).forEach((i) => { m[i] = 6; });
       if (ids.includes('vpn')) m.vpn = 12;
       const rest = fgt.length % 2 ? 6 : 12;
       const st = ids.includes('status') && present(grid.querySelector('[data-w="status"]')), vu = ids.includes('vuln');
@@ -676,7 +678,8 @@ function portal(CFG) {
       // Rydd bort det som ikke finnes lenger (slettet brannmur, kunde uten lenker), legg nye bakerst
       const alive = (id) => (id.startsWith('grp:') ? (knownGroups ? knownGroups.has(id) : true)
         : id.startsWith('fgt:') ? (CFG.fgt?.devices || []).some((d) => 'fgt:' + d.id === id)
-        : id.startsWith('unifi:') ? (CFG.unifi?.ctrls || []).some((d) => 'unifi:' + d.id === id) : ids.includes(id));
+        : id.startsWith('unifi:') ? (CFG.unifi?.ctrls || []).some((d) => 'unifi:' + d.id === id)
+        : id.startsWith('meraki:') ? (CFG.meraki?.accts || []).some((d) => 'meraki:' + d.id === id) : ids.includes(id));
       state = state.filter((it) => alive(it.id));
       ids.forEach((id) => { if (!state.some((it) => it.id === id)) state.push({ id, w: def[id] || 6, c: false, h: false }); });
       return state;
@@ -1499,7 +1502,7 @@ function portal(CFG) {
 
     const nodeW = 204, nodeH = 54, gapX = 20, gapY = 42, padX = 16, padY = 12;
     const cut = (s, n) => { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
-    const pillTxt = (m) => (m.st === 'up' && m.ms != null && m.type !== 'unifi' ? fmtMs(m.ms) + ' ms' : (MON_NO[m.st] || m.st));
+    const pillTxt = (m) => (m.st === 'up' && m.ms != null && m.type !== 'unifi' && m.type !== 'meraki' ? fmtMs(m.ms) + ' ms' : (MON_NO[m.st] || m.st));
     const subTxt = (m) => (m.st === 'unreach' ? 'Alerts suppressed' : m.st === 'down' ? (m.err || 'No response') : (m.target || m.host || ''));
     const isBad = (m) => m && (m.st === 'down' || m.st === 'unreach' || m.st === 'warn');
 
@@ -1690,27 +1693,28 @@ function portal(CFG) {
     // med søk eller filter vises alt.
     const RANK = { down: 0, unreach: 1, warn: 2, unknown: 3, up: 4, off: 5 };
     const groups = new Map();
-    rows.forEach((m) => { const k = m.src === 'unifi' ? 'unifi|' + m.group : 'g|' + m.group; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(m); });
+    rows.forEach((m) => { const k = (m.src === 'unifi' || m.src === 'meraki') ? m.src + '|' + m.group : 'g|' + m.group; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(m); });
     const forced = !!q || monFilter !== 'all';
     let html = '';
     for (const [k, g] of groups) {
       g.sort((a, b) => (RANK[a.st] ?? 3) - (RANK[b.st] ?? 3) || String(a.name).localeCompare(String(b.name)));
-      const m = g[0], uni = m.src === 'unifi', n = (st) => g.filter((x) => x.st === st).length;
+      const m = g[0], uni = m.src === 'unifi', mk = m.src === 'meraki', fleet = uni || mk, n = (st) => g.filter((x) => x.st === st).length;
       const bad = n('down') + n('unreach'), warn = n('warn'), up = n('up'), off = g.length - bad - warn - up;
       const shut = !forced && monFold.has(k);
       const hosts = [...new Set(g.map((x) => x.host).filter(Boolean))];
       html += `<tr class="mon-grp${shut ? ' shut' : ''}" data-grp="${esc(k)}" tabindex="0" aria-expanded="${shut ? 'false' : 'true'}"><td colspan="6">
-        <span class="mg-chev" aria-hidden="true"></span><span class="dot ${bad ? 'down' : warn ? 'warn' : up && !off ? 'up' : up ? 'up' : ''}"></span><b>${esc(m.group)}</b>${uni ? ' <span class="tag">UniFi</span>' : ''}
-        <span class="mg-sum small"><span class="muted">${g.length} ${uni ? 'device' : 'check'}${g.length > 1 ? 's' : ''}</span>${up ? ` · <span class="up-t">${up} up</span>` : ''}${warn ? ` · <span class="warn-t">${warn} warning</span>` : ''}${bad ? ` · <span class="bad">${bad} down</span>` : ''}${off ? ` · <span class="muted">${off} pending/off</span>` : ''}</span>
-        ${shut && !uni && hosts.length ? `<span class="mg-hosts muted small mono">${esc(hosts.slice(0, 4).join(' · '))}${hosts.length > 4 ? ' …' : ''}</span>` : ''}</td></tr>`;
+        <span class="mg-chev" aria-hidden="true"></span><span class="dot ${bad ? 'down' : warn ? 'warn' : up && !off ? 'up' : up ? 'up' : ''}"></span><b>${esc(m.group)}</b>${uni ? ' <span class="tag">UniFi</span>' : mk ? ' <span class="tag">Meraki</span>' : ''}
+        <span class="mg-sum small"><span class="muted">${g.length} ${fleet ? 'device' : 'check'}${g.length > 1 ? 's' : ''}</span>${up ? ` · <span class="up-t">${up} up</span>` : ''}${warn ? ` · <span class="warn-t">${warn} warning</span>` : ''}${bad ? ` · <span class="bad">${bad} down</span>` : ''}${off ? ` · <span class="muted">${off} pending/off</span>` : ''}</span>
+        ${shut && !fleet && hosts.length ? `<span class="mg-hosts muted small mono">${esc(hosts.slice(0, 4).join(' · '))}${hosts.length > 4 ? ' …' : ''}</span>` : ''}</td></tr>`;
       if (shut) continue;
       g.forEach((m) => {
       const cert = m.cert_end ? Math.floor((m.cert_end - Date.now() / 1000) / 86400) : null;
+      const isCloud = m.type === 'unifi' || m.type === 'meraki';
       html += `<tr class="mon-row" data-mon="${esc(m.id)}" tabindex="0">
         <td><span class="badge ${MON_CLS[m.st] || ''}" title="${esc(m.st === 'unreach' && m.parent ? 'Depends on ' + m.parent + ', which is down' : m.err || '')}">${MON_NO[m.st] || esc(m.st)}</span>${m.maint ? `<span class="tag maint" title="${esc('Maintenance window: ' + m.maint + ' – no notifications')}">MAINT</span>` : ''}</td>
-        <td><span class="mon-name">${esc(m.name)}</span> <span class="tag mon-type">${esc(m.type === 'unifi' ? (m.model || 'UniFi') : m.type.toUpperCase())}</span>${cert !== null && cert < 30 ? ` <span class="tag ${cert < 14 ? 'gone' : 'warn'}" title="Certificate expires">${cert < 0 ? 'cert. expired' : 'cert. ' + cert + ' d'}</span>` : ''}${m.st === 'down' && m.err ? `<div class="small bad">${esc(m.err)}</div>` : ''}${m.st === 'unreach' && m.parent ? `<div class="small muted">Depends on ${esc(m.parent)}, which is down</div>` : ''}</td>
+        <td><span class="mon-name">${esc(m.name)}</span> <span class="tag mon-type">${esc(isCloud ? (m.model || (m.type === 'meraki' ? 'Meraki' : 'UniFi')) : m.type.toUpperCase())}</span>${cert !== null && cert < 30 ? ` <span class="tag ${cert < 14 ? 'gone' : 'warn'}" title="Certificate expires">${cert < 0 ? 'cert. expired' : 'cert. ' + cert + ' d'}</span>` : ''}${m.st === 'down' && m.err ? `<div class="small bad">${esc(m.err)}</div>` : ''}${m.st === 'unreach' && m.parent ? `<div class="small muted">Depends on ${esc(m.parent)}, which is down</div>` : ''}</td>
         <td class="mono small">${m.url ? `<a href="${esc(safeHref(m.url))}" target="_blank" rel="noopener noreferrer">${esc(m.target)}</a>` : esc(m.target)}</td>
-        <td class="nowrap">${m.type === 'unifi' ? '<span class="small muted mono">via controller</span>' : `<canvas class="spark" id="msp-${esc(m.id)}"></canvas> <span class="small muted mono">${m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</span>`}</td>
+        <td class="nowrap">${m.type === 'unifi' ? '<span class="small muted mono">via controller</span>' : m.type === 'meraki' ? '<span class="small muted mono">via Meraki cloud</span>' : `<canvas class="spark" id="msp-${esc(m.id)}"></canvas> <span class="small muted mono">${m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</span>`}</td>
         <td class="mon-up">${barsHtml(m.id)}</td>
         <td class="small muted nowrap" title="${m.since ? esc(new Date(m.since * 1000).toLocaleString('en-GB')) : ''}">${m.st === 'off' ? '' : fmtAgo(m.since)}</td></tr>`;
       });
@@ -2879,6 +2883,7 @@ function portal(CFG) {
   let ufCur = null, ufRange = '24h';
   function openUfSite(ctrl, id, name) {
     ufCur = { ctrl, id, name };
+    $('uf-range').hidden = false;
     $('uf-name').textContent = name;
     $('uf-sub').textContent = '';
     $('uf-body').innerHTML = '<div class="fw-skel"></div>';
@@ -2943,6 +2948,103 @@ function portal(CFG) {
       const q = $('mon-q');
       if (q) { q.value = a.dataset.ufmon; monQ = a.dataset.ufmon; }
       setTimeout(() => { if (monData.length) paintMonitor(); }, 50);
+    });
+  }
+
+  // ---- Cisco Meraki: ett kort per konto, én rad per nettverk (med org-navn ved flere orgs) ----
+  function mkCard(a) {
+    const nets = a.networks || [];
+    const tot = nets.reduce((s, n) => s + n.devices, 0), on = nets.reduce((s, n) => s + n.online, 0);
+    const down = nets.reduce((s, n) => s + n.down_n, 0), alert = nets.reduce((s, n) => s + n.alerting, 0);
+    let h = '';
+    if (a.error) h += `<div class="uf-err">${a.fetched ? 'Not answering – showing data from ' + esc(fmtAgo(a.fetched)) + ' ago' : 'No contact'}: ${esc(a.error)}</div>`;
+    else if (a.stale && a.fetched) h += `<div class="uf-err">Data is ${esc(fmtAgo(a.fetched))} old – is linkportal-meraki.timer running?</div>`;
+    if (!a.fetched) return h || '<p class="muted small">Waiting for the first read …</p>';
+    h += `<div class="uf-kpis">
+        <div class="uf-k ${down ? 'bad' : 'ok'}"><b>${on}<small>/${tot}</small></b><span>devices online</span></div>
+        <div class="uf-k ${down ? 'bad' : ''}"><b>${down}</b><span>offline</span></div>
+        <div class="uf-k ${alert ? 'warn' : ''}"><b>${alert}</b><span>alerting</span></div>
+        <div class="uf-k"><b>${a.orgs || 0}</b><span>org${a.orgs === 1 ? '' : 's'}</span></div></div>`;
+    h += '<div class="uf-sites uf-fleet">' + nets.map((n) => {
+      const pct = n.devices ? Math.round((n.online / n.devices) * 100) : 0;
+      const kinds = Object.entries(n.kinds).filter(([, c]) => c).map(([k, c]) => `${c} ${UF_KIND[k] || k}${c > 1 && k !== 'switch' ? 's' : c > 1 ? 'es' : ''}`).join(' · ');
+      const pctCls = n.down_n ? (pct < 80 ? 'dn' : 'wn') : n.alerting ? 'wn' : 'ok';
+      const uls = (n.uplinks || []).map((u) => `<span class="tag ${u.status === 'failed' ? 'gone' : u.status === 'active' ? 'new' : ''}">${esc(u.if)} ${esc(u.status)}</span>`).join(' ');
+      return `<button type="button" class="uf-site uf-row-v2${n.down_n ? ' bad' : ''}" data-mknet="${esc(n.id)}" data-mkname="${esc(n.name)}" title="${esc(kinds)} – click for devices and uplinks">
+          <div class="uf-r-top">
+            <span class="uf-sn"><span class="dot ${n.down_n ? 'down' : n.alerting ? 'warn' : n.devices ? 'up' : ''}"></span>${esc(n.name)}</span>
+            <span class="uf-r-right"><span class="uf-pct mono ${pctCls}">${n.devices ? pct + '%' : '–'}</span><span class="uf-st ${n.down_n ? 'dn' : n.alerting ? 'wn' : n.devices ? 'ok' : ''}">${n.down_n ? n.down_n + ' offline' : n.alerting ? n.alerting + ' alerting' : n.devices ? 'Healthy' : 'Empty'}</span></span>
+          </div>
+          <span class="uf-bar"><i class="${pctCls}" data-pct="${pct}"></i></span>
+          <div class="uf-r-sub muted small">
+            <span>${esc(kinds || 'No devices')}${uls ? ' ' + uls : ''}</span>
+            ${n.updates ? `<span class="tag warn" title="Firmware out of sync">${n.updates} FW</span>` : `<span class="mono">${n.online}/${n.devices} online</span>`}
+          </div>
+        </button>`
+        + (n.down.length ? '<ul class="uf-down">' + n.down.map((d) => `<li><span class="tag ${d.state === 'Alerting' ? 'warn' : 'gone'}">${esc(d.state)}</span> ${esc(d.name)} <span class="muted">${esc(d.model)}${d.ip ? ' · ' + esc(d.ip) : ''}</span></li>`).join('') + '</ul>' : '');
+    }).join('') + '</div>';
+    return h;
+  }
+  let mkBusy = false;
+  async function pollMeraki() {
+    if (!CFG.meraki || mkBusy || document.hidden) return;
+    mkBusy = true;
+    try {
+      const d = await api({ a: 'meraki' });
+      for (const a of d.accts || []) {
+        const el = document.querySelector(`.w-meraki[data-mk="${CSS.escape(a.id)}"]`);
+        if (!el) continue;
+        const down = (a.networks || []).reduce((s, n) => s + n.down_n, 0);
+        const alert = (a.networks || []).reduce((s, n) => s + n.alerting, 0);
+        el.classList.remove('loading', 'st-ok', 'st-dn', 'st-wn');
+        el.classList.add(a.error || (a.stale && a.fetched) ? 'st-wn' : down ? 'st-dn' : alert ? 'st-wn' : 'st-ok');
+        el.querySelector('.mk-age').textContent = `${(a.networks || []).length} network${(a.networks || []).length === 1 ? '' : 's'}${a.fetched ? ' · ' + fmtAgo(a.fetched) + ' ago' : ''}`;
+        el.querySelector('.mk-body').innerHTML = mkCard(a);
+        el.querySelectorAll('.uf-bar i').forEach((i) => { i.style.width = i.dataset.pct + '%'; });
+      }
+    } catch (e) { /* prøver igjen ved neste runde */ } finally { mkBusy = false; }
+  }
+  async function openMkNet(acct, netId, name) {
+    if (!ufDlg) return;
+    ufCur = null;
+    $('uf-range').hidden = true;
+    $('uf-name').textContent = name;
+    $('uf-sub').textContent = '';
+    $('uf-body').innerHTML = '<div class="fw-skel"></div>';
+    if (!ufDlg.open) ufDlg.showModal();
+    let d;
+    try { d = await api({ a: 'meraki_net', acct, net: netId }); }
+    catch (e) { $('uf-body').innerHTML = errBox('Could not fetch Meraki network: ' + e.message); return; }
+    const down = d.devices.filter((x) => x.up === false).length;
+    const alert = d.devices.filter((x) => x.raw_state === 'alerting').length;
+    const upd = d.devices.filter((x) => x.upd).length;
+    $('uf-name').textContent = d.network;
+    $('uf-dot').className = 'dot ' + (down ? 'down' : alert ? 'warn' : 'up');
+    $('uf-sub').textContent = `Meraki · ${d.org} (${d.acct})${d.fetched ? ' · read ' + fmtAgo(d.fetched) + ' ago' : ''}`;
+    const KIND = { gateway: 'Gateway', switch: 'Switch', ap: 'Access point', other: 'Device' };
+    $('uf-body').innerHTML = `
+      ${d.error ? `<div class="uf-err">${esc(d.error)}</div>` : ''}
+      <div class="fd-kpis">
+        <div><span>Devices online</span><b class="${down ? 'dn' : 'ok'}">${d.devices.length - down} / ${d.devices.length}</b><small>${esc(d.org)}</small></div>
+        <div><span>Offline</span><b class="${down ? 'dn' : ''}">${down}</b><small>${down ? esc(d.devices.filter((x) => x.up === false).map((x) => x.name).slice(0, 3).join(', ')) : 'all good'}</small></div>
+        <div><span>Alerting</span><b class="${alert ? 'wn' : ''}">${alert}</b><small>${alert ? 'check dashboard' : 'none'}</small></div>
+        <div><span>Firmware</span><b class="${upd ? 'wn' : ''}">${upd}</b><small>${upd ? 'out of sync' : 'up to date'}</small></div>
+      </div>
+      <h3 class="fd-sec">Devices <a class="btn small ghost uf-mon" href="#" data-ufmon="${esc(d.network)}">Open in Monitor</a></h3>
+      <table class="fd-table"><thead><tr><th>Name</th><th>Type</th><th>Model / Serial</th><th>IP</th><th>Status</th><th>Firmware / Uplinks</th></tr></thead><tbody>
+      ${d.devices.map((x) => `<tr><td><b>${esc(x.name)}</b></td><td class="muted">${esc(KIND[x.kind] || x.kind)}</td><td class="mono small">${esc(x.model)}<div class="muted">${esc(x.serial)}</div></td><td class="mono small">${esc(x.ip || '–')}${x.pub_ip && x.pub_ip !== x.ip ? '<div class="muted">' + esc(x.pub_ip) + '</div>' : ''}</td>
+        <td>${x.raw_state === 'alerting' ? '<span class="tag warn">Alerting</span>' : x.up === true ? '<span class="tag new">' + esc(x.state) + '</span>' : x.up === false ? '<span class="tag gone">' + esc(x.state) + '</span>' : '<span class="tag">' + esc(x.state) + '</span>'}</td>
+        <td class="mono small">${esc(x.fw || '–')}${x.upd ? ' <span class="tag warn">out of sync</span>' : ''}${(x.uplinks || []).length ? '<div>' + x.uplinks.map((u) => `<span class="tag ${u.status === 'failed' ? 'gone' : u.status === 'active' ? 'new' : ''}">${esc(u.if)}: ${esc(u.status)}${u.ip ? ' (' + esc(u.ip) + ')' : ''}</span>`).join(' ') + '</div>' : ''}</td></tr>`).join('')}
+      </tbody></table>`;
+  }
+  if (CFG.meraki) {
+    pollMeraki();
+    setInterval(pollMeraki, CFG.meraki.interval * 1000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) pollMeraki(); });
+    document.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-mknet]');
+      if (!b || document.body.classList.contains('dash-edit')) return;
+      openMkNet(b.closest('[data-mk]').dataset.mk, b.dataset.mknet, b.dataset.mkname);
     });
   }
 

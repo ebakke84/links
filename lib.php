@@ -155,7 +155,7 @@ function dash_clean($in): ?array {
     foreach (array_slice($in['items'], 0, 300) as $it) {
         if (!is_array($it) || !is_string($it['id'] ?? null)) continue;
         $id = str_cut(trim($it['id']), 160);
-        if ($id === '' || isset($seen[$id]) || !preg_match('/^(fgt|unifi|grp|status|vuln|vpn)(:|$)/', $id)) continue;
+        if ($id === '' || isset($seen[$id]) || !preg_match('/^(fgt|unifi|meraki|grp|status|vuln|vpn)(:|$)/', $id)) continue;
         $seen[$id] = true;
         $w = (int)($it['w'] ?? 6);
         $hgt = isset($it['hgt']) && $it['hgt'] !== null ? max(80, min(2000, (int)$it['hgt'])) : null;
@@ -340,7 +340,7 @@ function flash(?string $msg = null, string $type = 'ok') {
 // ---------------------------------------------------------------------
 const LOG_KEEP_DAYS = 30;
 const LOG_SOURCES = ['admin' => 'Admin', 'sikkerhet' => 'Security', 'skann' => 'Network scan', 'agent' => 'Agents',
-                     'fortigate' => 'FortiGate', 'unifi' => 'UniFi', 'monitor' => 'Monitoring', 'dns' => 'DNS', 'system' => 'System'];
+                     'fortigate' => 'FortiGate', 'unifi' => 'UniFi', 'meraki' => 'Meraki', 'monitor' => 'Monitoring', 'dns' => 'DNS', 'system' => 'System'];
 const LOG_LEVELS = ['info' => 'Info', 'ok' => 'OK', 'warn' => 'Warning', 'err' => 'Error'];
 
 /**
@@ -470,6 +470,7 @@ const LOG_ACTIONS = [
     'news_seen' => "What's new read",
     'mon_add' => 'Check added', 'mon_save' => 'Check changed', 'mon_toggle' => 'Check toggled', 'mon_delete' => 'Check deleted',
     'unifi_save' => 'UniFi controller saved', 'unifi_delete' => 'UniFi controller removed', 'unifi_test' => 'UniFi controller tested', 'unifi_settings' => 'UniFi settings saved',
+    'meraki_save' => 'Meraki account saved', 'meraki_delete' => 'Meraki account removed', 'meraki_test' => 'Meraki account tested', 'meraki_settings' => 'Meraki settings saved',
     'vendor_save' => 'Vendor vulnerability settings saved', 'vendor_now' => 'Vendor vulnerabilities checked manually', 'mail_save' => 'E-mail settings saved', 'mail_test' => 'Test e-mail sent',
     'mon_maint_add' => 'Maintenance window added', 'mon_maint_delete' => 'Maintenance window removed',
     'mon_pick' => 'Services from the network scan added to monitoring', 'mon_settings' => 'Monitoring settings saved', 'mon_run' => 'Monitoring run manually',

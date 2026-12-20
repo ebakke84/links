@@ -7,6 +7,7 @@ require_once __DIR__ . '/scanner.php';
 require_once __DIR__ . '/vuln.php';
 require_once __DIR__ . '/monitor.php';
 require_once __DIR__ . '/unifi.php';
+require_once __DIR__ . '/meraki.php';
 require_once __DIR__ . '/status.php';
 admin_session_start();
 $GLOBALS['LP_LANG'] = 'en';   // admin er kun på engelsk
@@ -302,6 +303,29 @@ if ($a !== '') {
                 flash('Saved.');
                 break;
 
+            // ---------- Meraki ----------
+            case 'meraki_save':
+                @set_time_limit(120);
+                $mid = meraki_save($_POST);
+                try { $r = meraki_refresh(true, $mid); flash('Saved and read: ' . $r); }
+                catch (Throwable $e) { flash('Saved, but reading Meraki failed: ' . $e->getMessage(), 'err'); }
+                break;
+            case 'meraki_delete':
+                $a = meraki_accounts()[(string)($_POST['id'] ?? '')] ?? null;
+                if ($a) { meraki_delete($a['id']); flash('Removed ' . $a['name'] . '.'); }
+                break;
+            case 'meraki_test':
+                @set_time_limit(120);
+                $mid = (string)($_POST['id'] ?? '');
+                if (isset(meraki_accounts()[$mid])) flash(meraki_refresh(true, $mid));
+                break;
+            case 'meraki_settings':
+                $mode = in_array($_POST['monitor'] ?? '', ['all', 'infra', 'off'], true) ? $_POST['monitor'] : 'all';
+                $iv = in_array((int)($_POST['interval'] ?? 300), [120, 300, 600], true) ? (int)$_POST['interval'] : 300;
+                save_settings(['meraki' => ['front' => isset($_POST['front']), 'monitor' => $mode, 'interval' => $iv]]);
+                flash('Saved.');
+                break;
+
             // ---------- Overvåking ----------
             case 'mon_add':
                 mon_add($_POST + ['src' => 'manual']);
@@ -402,6 +426,7 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     <?php if (dns_enabled()): ?><a href="?p=dns" class="<?= $p === 'dns' ? 'on' : '' ?>">DNS</a><?php endif; ?>
     <a href="?p=fgt" class="<?= $p === 'fgt' ? 'on' : '' ?>">FortiGate</a>
     <a href="?p=unifi" class="<?= $p === 'unifi' ? 'on' : '' ?>">UniFi</a>
+    <a href="?p=meraki" class="<?= $p === 'meraki' ? 'on' : '' ?>">Meraki</a>
     <a href="?p=mon" class="<?= $p === 'mon' ? 'on' : '' ?>">Monitoring</a>
     <?php $stb = status_badge(); ?><a href="?p=status" class="<?= $p === 'status' ? 'on' : '' ?>">Status<?= $stb ? ' <span class="nb-dot ' . ($stb === 'fail' ? 'dn' : 'wn') . '" title="' . ($stb === 'fail' ? 'A job or service has failed' : 'Something needs a look') . '"></span>' : '' ?></a>
     <a href="?p=log" class="<?= $p === 'log' ? 'on' : '' ?>">System log</a>
@@ -772,12 +797,12 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
       <tr class="<?= empty($m['enabled']) ? 'off' : '' ?>"><td><span class="badge <?= ['up' => 'up', 'down' => 'down', 'warn' => 'warn', 'unreach' => 'unreach'][$st] ?? '' ?>" title="<?= h((string)($s['err'] ?? '')) ?>"><?= h(MON_STATE_EN[$st] ?? $st) ?></span><?= mon_in_maint($m, $mc, time()) ? ' <span class="tag maint">MAINT</span>' : '' ?></td>
         <td><?= h($m['name'] !== '' ? $m['name'] : mon_group($m)) ?><?php if (($s['st'] ?? '') === 'down' && !empty($s['err'])): ?><div class="small bad"><?= h((string)$s['err']) ?></div><?php endif; ?></td>
         <td class="mono small"><?= h(mon_target($m)) ?></td>
-        <td class="small"><?= ['link' => 'Link', 'scan' => 'Scan', 'manual' => 'Manual', 'unifi' => 'UniFi'][$m['src']] ?? h($m['src']) ?></td>
+        <td class="small"><?= ['link' => 'Link', 'scan' => 'Scan', 'manual' => 'Manual', 'unifi' => 'UniFi', 'meraki' => 'Meraki'][$m['src']] ?? h($m['src']) ?></td>
         <td class="small" data-v="<?= (int)$m['interval'] ?>"><?= h(MON_INTERVALS[(int)$m['interval']] ?? '') ?></td>
         <td class="acts"><span class="acts-in">
           <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="mon_toggle"><input type="hidden" name="p" value="mon"><input type="hidden" name="id" value="<?= h((string)$id) ?>"><button class="btn small ghost"><?= empty($m['enabled']) ? 'Turn on' : 'Turn off' ?></button></form>
-          <?php if (!in_array($m['src'], ['link', 'unifi'], true)): ?><a class="btn small ghost" href="?p=mon&amp;edit=<?= h((string)$id) ?>#ny">Edit</a><?php endif; ?>
-          <?php if (!in_array($m['src'], ['link', 'unifi'], true)): ?><form method="post" class="inline" data-confirm="Delete the check and its history?"><?= csrf_field() ?><input type="hidden" name="a" value="mon_delete"><input type="hidden" name="p" value="mon"><input type="hidden" name="id" value="<?= h((string)$id) ?>"><button class="btn small ghost danger-t">Delete</button></form><?php endif; ?>
+          <?php if (!in_array($m['src'], ['link', 'unifi', 'meraki'], true)): ?><a class="btn small ghost" href="?p=mon&amp;edit=<?= h((string)$id) ?>#ny">Edit</a><?php endif; ?>
+          <?php if (!in_array($m['src'], ['link', 'unifi', 'meraki'], true)): ?><form method="post" class="inline" data-confirm="Delete the check and its history?"><?= csrf_field() ?><input type="hidden" name="a" value="mon_delete"><input type="hidden" name="p" value="mon"><input type="hidden" name="id" value="<?= h((string)$id) ?>"><button class="btn small ghost danger-t">Delete</button></form><?php endif; ?>
         </span></td></tr>
     <?php endforeach; ?>
     </tbody>
@@ -1070,6 +1095,84 @@ end</pre>
       <li>Create an API key, enter the controller address without a path and paste the key above.</li>
     </ol>
     <p class="muted small">The key has the rights of the account/admin who created it; the portal only reads.</p>
+  </div>
+</div>
+</div>
+
+<?php elseif ($p === 'meraki'):
+    $mks = meraki_accounts();
+    $medit = $mks[(string)($_GET['id'] ?? '')] ?? null;
+    $ms = meraki_settings();
+    $mpub = array_column(meraki_public(), null, 'id'); ?>
+<div class="card">
+  <h2>Cisco Meraki <span class="muted">– organizations on the front page, devices in monitoring</span> <?= help("The portal reads your Meraki organizations every " . ($ms['interval'] / 60) . " min (linkportal-meraki.timer) through the official Meraki Dashboard API v1. One API key automatically discovers every organization the account can access (or only the organization IDs you list).\nDevices are added to Monitoring with automatic MX/Z/MG gateway dependencies and maintenance windows.\nAlerting devices and firmware mismatches also show up in Security.") ?></h2>
+  <?php if (!$mks): ?><p class="muted small">No Meraki accounts yet. Add one below.</p><?php else: ?>
+  <table class="list admin">
+    <thead><tr><th>Name</th><th>Endpoint / Orgs</th><th class="r">Orgs</th><th class="r">Networks</th><th class="r">Online</th><th>Status</th><th></th></tr></thead>
+    <tbody>
+    <?php foreach ($mks as $id => $a): $x = $mpub[$id] ?? ['orgs' => 0, 'networks' => [], 'fetched' => 0, 'error' => '', 'stale' => true];
+        $tot = array_sum(array_column($x['networks'], 'devices')); $on = array_sum(array_column($x['networks'], 'online'));
+        $al = array_sum(array_column($x['networks'], 'alerting')); ?>
+      <tr><td><strong><?= h($a['name']) ?></strong></td>
+        <td class="mono small"><?= h($a['url'] ?: MERAKI_DEFAULT_URL) ?><?= !empty($a['orgs']) ? ' <span class="tag" title="Filtered organization IDs">' . count($a['orgs']) . ' org filter</span>' : ' <span class="tag">all orgs</span>' ?></td>
+        <td class="r small"><?= $x['fetched'] ? (int)$x['orgs'] : '–' ?></td>
+        <td class="r small"><?= $x['fetched'] ? count($x['networks']) : '–' ?></td>
+        <td class="r small"><?= $x['fetched'] ? "$on / $tot" . ($al ? " · $al alert" : '') : '–' ?></td>
+        <td class="small"><?php if ($x['error'] !== ''): ?><span class="dot down"></span> <span class="txt-err" title="<?= h($x['error']) ?>"><?= h(str_cut($x['error'], 70)) ?></span>
+          <?php elseif ($x['fetched']): ?><span class="dot <?= $x['stale'] ? 'warn' : 'up' ?>"></span> read <?= h(date('d.m H:i', $x['fetched'])) ?>
+          <?php else: ?><span class="muted">not read yet</span><?php endif; ?></td>
+        <td class="acts"><span class="acts-in">
+          <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="meraki_test"><input type="hidden" name="p" value="meraki"><input type="hidden" name="id" value="<?= h($id) ?>"><button class="btn small">Test</button></form>
+          <a class="btn small" href="?p=meraki&amp;id=<?= h($id) ?>#mk-form">Edit</a>
+          <form method="post" class="inline" data-confirm="Remove <?= h($a['name']) ?>? Its devices leave Monitoring and its findings are marked resolved."><?= csrf_field() ?><input type="hidden" name="a" value="meraki_delete"><input type="hidden" name="p" value="meraki"><input type="hidden" name="id" value="<?= h($id) ?>"><button class="btn small danger">Remove</button></form>
+        </span></td></tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+  <?php endif; ?>
+</div>
+
+<div class="card" id="mk-form">
+  <h2><?= $medit ? 'Edit ' . h($medit['name']) : 'Add Meraki API account' ?></h2>
+  <form method="post" class="grid c4" autocomplete="off">
+    <?= csrf_field() ?><input type="hidden" name="a" value="meraki_save"><input type="hidden" name="p" value="meraki">
+    <?php if ($medit): ?><input type="hidden" name="id" value="<?= h($medit['id']) ?>"><?php endif; ?>
+    <label>Name<input name="name" required maxlength="60" value="<?= h($medit['name'] ?? '') ?>" placeholder="E.g. Meraki Cloud"></label>
+    <label class="s2">API key<input name="key" class="mono" autocomplete="off" <?= $medit ? '' : 'required' ?> placeholder="<?= $medit ? 'Saved – leave blank to keep it' : 'Meraki Dashboard API key' ?>"></label>
+    <label>Org IDs (optional)<input name="orgs" class="mono" value="<?= h(implode(', ', (array)($medit['orgs'] ?? []))) ?>" placeholder="Blank = all orgs"></label>
+    <label class="s2">API base URL<input name="url" class="mono" value="<?= h($medit['url'] ?? MERAKI_DEFAULT_URL) ?>" placeholder="https://api.meraki.com/api/v1"></label>
+    <div class="wide form-actions"><button class="btn primary"><?= $medit ? 'Save' : 'Add and read' ?></button><?php if ($medit): ?> <a class="btn ghost" href="?p=meraki">Cancel</a><?php endif; ?></div>
+  </form>
+  <p class="muted small">The API key is stored only on the server (in <code>meraki.json</code>, mode 0600) and is never sent to the browser. Regional shards (<code>n*.meraki.com</code>) are followed automatically.</p>
+</div>
+
+<div class="sec-cols stretch">
+<div class="sec-col">
+  <div class="card">
+    <h2>Display and monitoring</h2>
+    <form method="post" class="grid c2">
+      <?= csrf_field() ?><input type="hidden" name="a" value="meraki_settings"><input type="hidden" name="p" value="meraki">
+      <label>Read Meraki every<select name="interval"><?php foreach ([120 => '2 min', 300 => '5 min', 600 => '10 min'] as $k => $v): ?><option value="<?= $k ?>" <?= $ms['interval'] === $k ? 'selected' : '' ?>><?= $v ?></option><?php endforeach; ?></select></label>
+      <label>Add to Monitoring<select name="monitor">
+        <option value="all" <?= $ms['monitor'] === 'all' ? 'selected' : '' ?>>All devices</option>
+        <option value="infra" <?= $ms['monitor'] === 'infra' ? 'selected' : '' ?>>Gateways (MX/Z/MG) and switches only</option>
+        <option value="off" <?= $ms['monitor'] === 'off' ? 'selected' : '' ?>>Nothing</option></select></label>
+      <label class="check wide"><input type="checkbox" name="front" <?= $ms['front'] ? 'checked' : '' ?>> Show Meraki Fleet on the front page</label>
+      <div class="wide form-actions"><button class="btn primary">Save</button></div>
+    </form>
+    <p class="muted small">Each device becomes a check under Monitoring, grouped by organization/network, with automatic MX/Z/MG gateway dependencies. In a maintenance window, <code>meraki</code>, an organization name or a network name covers the devices.</p>
+  </div>
+</div>
+<div class="sec-col">
+  <div class="card">
+    <h2>Create a Meraki API key</h2>
+    <ol class="small steps">
+      <li>In <strong>Meraki Dashboard</strong>, enable API access per organization: <strong>Organization → Configure → Settings → Dashboard API access</strong>.</li>
+      <li>Open your profile icon (top right) → <strong>My Profile → API access → Generate new API key</strong>.</li>
+      <li>Copy the key (shown only once) and paste it above.</li>
+      <li>Leave <em>Org IDs</em> blank to monitor every organization your account has access to, or list specific org IDs separated by commas.</li>
+    </ol>
+    <p class="muted small">A Read-only organization admin account is sufficient – Link Portal only performs read requests.</p>
   </div>
 </div>
 </div>

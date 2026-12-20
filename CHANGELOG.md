@@ -2,6 +2,10 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.27.0 – 2026-12-20
+
+- **Cisco Meraki monitoring (`Admin → Meraki`):** monitor all Meraki organizations your Dashboard API key has access to (or an optional list of organization IDs) via the official **Meraki Dashboard API v1** (`https://api.meraki.com/api/v1`, with automatic regional `n*.meraki.com` shard redirects, `Link`-header pagination and `429 Retry-After` handling). Adds **Meraki Fleet** cards on Overview (with per-network health bars, WAN uplink pills and click-through device/uplink detail modals), automatic **Monitoring** checks with MX/Z/MG gateway dependencies and maintenance windows, a **Security & EOL** source (`sources/meraki.php`) for alerting devices and out-of-sync firmware, and `linkportal-meraki.timer` in `install.sh`.
+
 ## 1.26.0 – 2026-12-20
 
 - **UniFi Site Manager Cloud API (`unifi.ui.com`):** under **Admin → UniFi** you can now add a **UniFi Site Manager (`api.ui.com`)** API key in addition to direct local controllers. One read-only key from `unifi.ui.com` automatically discovers all UniFi OS consoles, sites and devices attached to your Ubiquiti account (even remote sites behind Starlink/CGNAT without VPN or port forwarding) and feeds Overview **UniFi Fleet**, **VPN Map** site linking, **Monitoring** (with gateway dependencies), **UniFi history** and **Security** firmware findings. Sites named `Default` automatically use their console name so multiple locations stay distinct.

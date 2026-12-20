@@ -91,6 +91,8 @@ function mon_toggle(string $id): void {
             if (isset($c['link_off'][$lid])) unset($c['link_off'][$lid]); else $c['link_off'][$lid] = true;
         } elseif (str_starts_with($id, 'u')) {
             if (isset($c['unifi_off'][$id])) unset($c['unifi_off'][$id]); else $c['unifi_off'][$id] = true;
+        } elseif (str_starts_with($id, 'k')) {
+            if (isset($c['meraki_off'][$id])) unset($c['meraki_off'][$id]); else $c['meraki_off'][$id] = true;
         } elseif (isset($c['monitors'][$id])) {
             $c['monitors'][$id]['enabled'] = empty($c['monitors'][$id]['enabled']);
         }
@@ -151,6 +153,11 @@ function mon_all(bool $withOff = true): array {
         if (!$withOff && !$m['enabled']) continue;
         $out[$id] = $m;
     }
+    foreach (mon_meraki_checks() as $id => $m) {
+        $m['enabled'] = !isset($c['meraki_off'][$id]);
+        if (!$withOff && !$m['enabled']) continue;
+        $out[$id] = $m;
+    }
     return $out;
 }
 
@@ -186,9 +193,49 @@ function mon_unifi_checks(): array {
     return $memo = $out;
 }
 
+/**
+ * Sjekker for Cisco Meraki-enheter (Admin → Meraki → Monitoring). Status kommer fra Meraki Cloud
+ * via bufferen fra linkportal-meraki.timer.
+ */
+function mon_meraki_checks(): array {
+    if (!is_file(__DIR__ . '/meraki.php')) return [];
+    require_once __DIR__ . '/meraki.php';
+    $mode = meraki_settings()['monitor'];
+    if ($mode === 'off' || !meraki_accounts()) return [];
+    static $memo = null;
+    if ($memo !== null) return $memo;
+    $out = []; $cache = meraki_cache(); $gw = [];
+    foreach (meraki_accounts() as $aid => $a) {
+        $orgs = (array)($cache[$aid]['orgs'] ?? []);
+        $multiOrg = count($orgs) > 1 || count(meraki_accounts()) > 1;
+        foreach ($orgs as $org) {
+            foreach ((array)($org['networks'] ?? []) as $net) {
+                foreach ((array)$net['devices'] as $d) {
+                    if (empty($d['serial']) || ($mode === 'infra' && !in_array($d['kind'] ?? 'other', ['gateway', 'switch'], true))) continue;
+                    $id = 'k' . substr(sha1("$aid:{$org['id']}:{$net['id']}:{$d['serial']}"), 0, 12);
+                    $netKey = "$aid:{$org['id']}:{$net['id']}";
+                    $out[$id] = ['id' => $id, 'name' => $d['name'] !== '' ? $d['name'] : trim($d['model'] . ' ' . $d['serial']), 'host' => $d['ip'] !== '' ? $d['ip'] : $d['mac'],
+                                 'type' => 'meraki', 'port' => 0, 'path' => '/', 'expect' => 'any', 'interval' => 60, 'src' => 'meraki', 'via' => 'meraki',
+                                 'client' => '', 'acct' => $aid, 'org' => (string)$org['name'], 'org_id' => (string)$org['id'], 'site' => (string)$net['name'], 'site_id' => (string)$net['id'], 'dev' => (string)$d['serial'],
+                                 'model' => (string)$d['model'], 'kind' => (string)($d['kind'] ?? 'other'), 'mac' => (string)$d['mac'],
+                                 'group' => ($multiOrg ? $org['name'] . ' / ' : '') . $net['name']];
+                    if (($d['kind'] ?? '') === 'gateway' && !isset($gw[$netKey])) $gw[$netKey] = $id;
+                }
+            }
+        }
+    }
+    foreach ($out as $id => &$m) {
+        $netKey = "{$m['acct']}:{$m['org_id']}:{$m['site_id']}";
+        if ($m['kind'] !== 'gateway' && isset($gw[$netKey])) $m['auto_parent'] = $gw[$netKey];
+    }
+    unset($m);
+    return $memo = $out;
+}
+
 function mon_target(array $m): string {
     return match ($m['type']) {
         'unifi' => 'UniFi ' . ($m['model'] !== '' ? $m['model'] . ' · ' : '') . $m['host'],
+        'meraki' => 'Meraki ' . ($m['model'] !== '' ? $m['model'] . ' · ' : '') . $m['host'],
         'ping' => $m['host'],
         'tcp' => $m['host'] . ':' . $m['port'],
         default => $m['type'] . '://' . (str_contains($m['host'], ':') ? "[{$m['host']}]" : $m['host']) . ((int)$m['port'] === ($m['type'] === 'https' ? 443 : 80) ? '' : ':' . $m['port']) . ($m['path'] !== '/' ? $m['path'] : ''),
@@ -196,7 +243,7 @@ function mon_target(array $m): string {
 }
 /** Navn på enheten en sjekk hører til (gruppering i Monitor) */
 function mon_group(array $m): string {
-    if (($m['src'] ?? '') === 'unifi') return (string)$m['group'];
+    if (in_array($m['src'] ?? '', ['unifi', 'meraki'], true)) return (string)$m['group'];
     if (function_exists('device_name') && ($n = device_name($m['host'])) !== '') return $n;
     if (function_exists('sec_assets')) foreach (sec_assets() as $a) if (isset($a['ips'][$m['host']])) return sec_asset_label($a);
     return $m['src'] === 'link' ? ($m['client'] !== '' ? $m['client'] : $m['host']) : $m['host'];
@@ -292,8 +339,8 @@ function mon_public(): array {
                   'kind' => (string)($m['kind'] ?? ''), 'model' => (string)($m['model'] ?? ''),
                   'url' => $m['src'] === 'link' ? $m['link_url'] : (in_array($m['type'], ['http', 'https'], true) ? mon_target($m) : '')];
     }
-    // UniFi: per site, gateway først, så svitsjer og AP-er etter navn. Ellers per enhet med ping først.
-    $key = fn($x) => $x['src'] === 'unifi'
+    // UniFi / Meraki: per site/nettverk, gateway først, så svitsjer og AP-er etter navn. Ellers per enhet med ping først.
+    $key = fn($x) => in_array($x['src'], ['unifi', 'meraki'], true)
         ? [strtolower($x['group']), (string)(['gateway' => 0, 'switch' => 1, 'ap' => 2][$x['kind']] ?? 3), strtolower($x['name']), false, '']
         : [strtolower($x['group']), $x['host'], '', $x['type'] !== 'ping', $x['name']];
     usort($out, fn($a, $b) => $key($a) <=> $key($b));
@@ -323,6 +370,29 @@ function mon_run(array $mons, int $timeout = 5): array {
             $res[$id] = ['ok' => $up, 'ms' => $up ? 0.0 : null, 'err' => $up ? '' : 'UniFi: ' . (UNIFI_STATE_EN[$st] ?? strtolower($st)), 'code' => 0, 'cert_end' => null];
         }
         $mons = array_diff_key($mons, $uni);
+    }
+    // Meraki: status fra Meraki Cloud (bufferen). Hoppes over hvis bufferen er gammel eller API-et feiler.
+    $mk = array_filter($mons, fn($m) => $m['type'] === 'meraki');
+    if ($mk) {
+        require_once __DIR__ . '/meraki.php';
+        $cache = meraki_cache();
+        foreach ($mk as $id => $m) {
+            $x = $cache[$m['acct']] ?? [];
+            if (!meraki_fresh($x)) continue;
+            $st = null;
+            foreach ((array)($x['orgs'] ?? []) as $org) {
+                if ($org['id'] !== $m['org_id']) continue;
+                foreach ((array)($org['networks'] ?? []) as $net) {
+                    if ($net['id'] !== $m['site_id']) continue;
+                    foreach ((array)$net['devices'] as $d) if ($d['serial'] === $m['dev']) $st = (string)$d['state'];
+                }
+            }
+            if ($st === null) continue;
+            $up = meraki_up($st);
+            if ($up === null) continue;
+            $res[$id] = ['ok' => $up, 'ms' => $up ? 0.0 : null, 'err' => $up ? '' : 'Meraki: ' . (MERAKI_STATE_EN[$st] ?? ucfirst($st)), 'code' => 0, 'cert_end' => null];
+        }
+        $mons = array_diff_key($mons, $mk);
     }
     // HTTP/HTTPS: curl_multi
     $mh = curl_multi_init(); $handles = [];
@@ -525,7 +595,7 @@ function mon_parent(array $m, array $mons): ?string {
     if ($p === 'none') return null;
     if ($p !== '' && $p !== $m['id'] && isset($mons[$p])) return $p;
     if (!empty($m['auto_parent'])) return isset($mons[$m['auto_parent']]) ? (string)$m['auto_parent'] : null;
-    if ($m['type'] === 'ping' || $m['type'] === 'unifi') return null;
+    if ($m['type'] === 'ping' || $m['type'] === 'unifi' || $m['type'] === 'meraki') return null;
     foreach ($mons as $id => $x) if ($x['type'] === 'ping' && $x['host'] === $m['host'] && (string)$id !== $m['id']) return (string)$id;
     return null;
 }
@@ -565,6 +635,7 @@ function mon_maint_covers(array $w, array $m): bool {
         if ($x === '') continue;
         if ($x === $m['host'] || $x === $group || (str_contains($x, '/') && mon_ip_in($m['host'], $x))) return true;
         if (($m['src'] ?? '') === 'unifi' && ($x === strtolower((string)$m['site']) || $x === strtolower((string)$m['name']) || $x === 'unifi')) return true;
+        if (($m['src'] ?? '') === 'meraki' && ($x === strtolower((string)$m['site']) || $x === strtolower((string)($m['org'] ?? '')) || $x === strtolower((string)$m['name']) || $x === 'meraki')) return true;
     }
     return false;
 }

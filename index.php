@@ -29,9 +29,13 @@ require_once __DIR__ . '/unifi.php';
 $jsCfg['unifi'] = unifi_settings()['front'] && unifi_controllers()
     ? ['interval' => 30, 'ctrls' => array_values(array_map(fn($c) => ['id' => $c['id'], 'name' => $c['name']], unifi_controllers()))]
     : null;
+require_once __DIR__ . '/meraki.php';
+$jsCfg['meraki'] = meraki_settings()['front'] && meraki_accounts()
+    ? ['interval' => 60, 'accts' => array_values(array_map(fn($a) => ['id' => $a['id'], 'name' => $a['name']], meraki_accounts()))]
+    : null;
 $vuln = vuln_summary();
 $sec = null;
-$naCounts = ['fortinet' => 0, 'unifi' => 0, 'eol' => 0];
+$naCounts = ['fortinet' => 0, 'unifi' => 0, 'meraki' => 0, 'eol' => 0];
 if ($vuln) {
     try {
         sec_sync();
@@ -40,6 +44,7 @@ if ($vuln) {
             if (($fx['kind'] ?? '') === 'eol') $naCounts['eol']++;
             elseif (($fx['src'] ?? '') === 'fortinet') $naCounts['fortinet']++;
             elseif (($fx['src'] ?? '') === 'unifi') $naCounts['unifi']++;
+            elseif (($fx['src'] ?? '') === 'meraki') $naCounts['meraki']++;
         }
     } catch (Throwable $e) { error_log('linkportal sec: ' . $e->getMessage()); }
     if ($sec) { $vuln['counts'] = $sec['counts']; $vuln['accepted'] = $sec['accepted']; }   // samme tall som Sikkerhet-siden
@@ -101,6 +106,12 @@ page_head('Overview', '', $right, [
       <div class="uf-body"><div class="fw-skel"></div></div>
     </div>
     <?php endforeach; ?>
+    <?php foreach ($jsCfg['meraki']['accts'] ?? [] as $mk): ?>
+    <div class="w w-unifi w-meraki loading" data-w="meraki:<?= h($mk['id']) ?>" data-mk="<?= h($mk['id']) ?>">
+      <div class="w-head"><span class="w-title"><?= icon('shield') ?> Meraki Fleet · <?= h($mk['name']) ?></span><span class="muted small mk-age">…</span></div>
+      <div class="mk-body"><div class="fw-skel"></div></div>
+    </div>
+    <?php endforeach; ?>
 
     <div class="w w-status" data-w="status" id="w-status" hidden>
       <div class="w-head"><span class="w-title"><?= icon('pulse') ?> <?= h(t('status.title')) ?></span><span id="kpi-checked" class="muted small"></span></div>
@@ -147,6 +158,7 @@ page_head('Overview', '', $right, [
       <div class="na-list">
         <?php if ($naCounts['fortinet']): ?><a class="na-row" href="security.php?t=funn&amp;src=fortinet"><span class="dot warn"></span><span class="na-txt"><b><?= (int)$naCounts['fortinet'] ?></b> FortiOS NVD advisories</span><?= icon('right') ?></a><?php endif; ?>
         <?php if ($naCounts['unifi']): ?><a class="na-row" href="security.php?t=funn&amp;src=unifi"><span class="dot chg"></span><span class="na-txt"><b><?= (int)$naCounts['unifi'] ?></b> UniFi firmware updates</span><?= icon('right') ?></a><?php endif; ?>
+        <?php if ($naCounts['meraki']): ?><a class="na-row" href="security.php?t=funn&amp;src=meraki"><span class="dot chg"></span><span class="na-txt"><b><?= (int)$naCounts['meraki'] ?></b> Meraki alerts / firmware</span><?= icon('right') ?></a><?php endif; ?>
         <?php if ($naCounts['eol']): ?><a class="na-row" href="security.php?t=funn"><span class="dot warn"></span><span class="na-txt"><b><?= (int)$naCounts['eol'] ?></b> End-of-life notices</span><?= icon('right') ?></a><?php endif; ?>
         <?php if ($sec && $sec['kev']): ?><a class="na-row bad" href="security.php?t=funn&amp;kev=1"><span class="dot down"></span><span class="na-txt"><b><?= (int)$sec['kev'] ?></b> CISA KEV actively exploited</span><?= icon('right') ?></a>
         <?php elseif (!$worst): ?><a class="na-row ok" href="security.php"><span class="dot up"></span><span class="na-txt">0 CISA KEV · All clear</span><?= icon('right') ?></a><?php endif; ?>

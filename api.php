@@ -187,7 +187,7 @@ if ($api === 'mon_mute') {
         out(['status' => 'ok', 'muted' => false]);
     }
     $mins = max(15, min(1440, (int)($in['minutes'] ?? 60)));
-    $scope = $m['src'] === 'unifi' && $m['name'] !== '' ? $m['name'] : ($m['host'] !== '' ? $m['host'] : $m['name']);
+    $scope = in_array($m['src'] ?? '', ['unifi', 'meraki'], true) && $m['name'] !== '' ? $m['name'] : ($m['host'] !== '' ? $m['host'] : $m['name']);
     $label = $m['name'] !== '' ? $m['name'] : mon_target($m);
     $from = date('Y-m-d H:i', time() - 30);
     $to = date('Y-m-d H:i', time() + $mins * 60);
@@ -232,6 +232,19 @@ if ($api === 'unifi_site') {
     $range = in_array($_GET['range'] ?? '', array_keys(UNIFI_HIST_RANGES), true) ? $_GET['range'] : '24h';
     $d = unifi_site_detail((string)($_GET['ctrl'] ?? ''), (string)($_GET['site'] ?? ''), $range);
     if (!$d) fail(404, 'Unknown site');
+    out($d);
+}
+
+if ($api === 'meraki') {
+    require __DIR__ . '/meraki.php';
+    out(['accts' => meraki_settings()['front'] ? meraki_public() : [], 'interval' => meraki_settings()['interval']]);
+}
+
+if ($api === 'meraki_net') {
+    require __DIR__ . '/meraki.php';
+    if (!meraki_settings()['front']) fail(404, 'Not shown on the front page');
+    $d = meraki_net_detail((string)($_GET['acct'] ?? ''), (string)($_GET['net'] ?? ''));
+    if (!$d) fail(404, 'Unknown Meraki network');
     out($d);
 }
 
