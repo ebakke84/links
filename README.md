@@ -736,6 +736,14 @@ Oppsett (støtter både **UniFi Site Manager** i skyen og **lokal kontroller** �
 - Nøklene ligger bare i `unifi.json` (0600) og vises aldri igjen. For lokale kontrollere må `https://` brukes; «Verify the certificate» kan slås av for en konsoll med selvsignert sertifikat på lokalnettet (`api.ui.com` verifiserer alltid TLS).
 - UniFi-enheter kobles til andre enheter i Sikkerhet bare på **MAC**, ikke IP, fordi samme private IP ofte finnes hos flere kunder.
 
+### Cisco Meraki
+
+Cisco Meraki settes opp under **Admin → Meraki** med en vanlig Meraki Dashboard API-nøkkel (én nøkkel kan lese alle organisasjoner kontoen har tilgang til, eller et valgfritt utvalg org-ID-er):
+- **Forsiden:** ett **Meraki Fleet**-kort per konto med online/offline/alerting-tall, organisasjonstelling, helseindikator per nettverk og live WAN-uplink-status (`wan1`/`wan2`/`cellular`) fra MX/Z/MG-enheter. Klikk et nettverk for enhetsliste med modell, serienummer, LAN/WAN-IP, fastvare og uplinks.
+- **Overvåking:** enhetene legges automatisk inn i **Monitoring** (alle enheter, bare gatewayer og svitsjer, eller av) med automatisk avhengighet til nettverkets MX/Z/MG-gateway og støtte for vedlikeholdsvinduer (`meraki`, org-navn eller nettverksnavn).
+- **Sikkerhet:** egen kilde (`sources/meraki.php`) som registrerer enhetene på MAC og oppretter funn ved fastvareavvik (*Not running configured version*) og enheter i *alerting*-tilstand.
+- **Bakgrunnsjobb:** `install.sh` setter opp `linkportal-meraki.timer` (henter hvert 5. minutt som standard; 2, 5 eller 10 min kan velges). Nøkkelen lagres kun på serveren i `meraki.json` (0600), og Merakis regionale `n*.meraki.com`-omdirigeringer og `429 Retry-After` håndteres automatisk.
+
 ### Varsling
 
 Webhook til **Microsoft Teams** (Workflows / «Post to a channel when a webhook request is received»), **Slack** eller generisk JSON. Varsler om nye og gjenåpnede funn fra valgt alvorlighet, alltid om KEV (valgfritt), utløpte godkjenninger og agenter som har vært borte lenger enn valgt antall timer – samlet i én melding per time. Valgfri daglig oppsummering. Webhook-adressen lagres bare på serveren.

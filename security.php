@@ -233,7 +233,7 @@ if ($a !== '') {
             case 'vendor_save':
                 require_once __DIR__ . '/fgt_vulns.php';
                 $nh = (int)($_POST['nvd_hours'] ?? 24);
-                sec_save_settings(['feeds' => ['fortios' => isset($_POST['fortios']), 'unifi' => isset($_POST['unifi']), 'eol' => isset($_POST['eol']), 'nvd_hours' => in_array($nh, FGTV_TTLS, true) ? $nh : 24] + sec_settings()['feeds']]);
+                sec_save_settings(['feeds' => ['fortios' => isset($_POST['fortios']), 'unifi' => isset($_POST['unifi']), 'meraki' => isset($_POST['meraki']), 'eol' => isset($_POST['eol']), 'nvd_hours' => in_array($nh, FGTV_TTLS, true) ? $nh : 24] + sec_settings()['feeds']]);
                 if (isset($_POST['nvd_clear'])) nvd_key_save('');
                 elseif (trim((string)($_POST['nvd_key'] ?? '')) !== '') nvd_key_save(trim((string)$_POST['nvd_key']));
                 lplog('sikkerhet', 'info', 'Vendor vulnerability settings saved');
@@ -254,8 +254,12 @@ if ($a !== '') {
                 if (sec_settings()['feeds']['unifi'] && unifi_controllers()) {
                     try { $msg[] = 'UniFi: ' . unifi_refresh(true); } catch (Throwable $e) { $msg[] = 'UniFi failed: ' . $e->getMessage(); }
                 }
+                require_once __DIR__ . '/meraki.php';
+                if ((sec_settings()['feeds']['meraki'] ?? true) && meraki_accounts()) {
+                    try { $msg[] = 'Meraki: ' . meraki_refresh(true); } catch (Throwable $e) { $msg[] = 'Meraki failed: ' . $e->getMessage(); }
+                }
                 sec_sync(null, null, true);
-                flash($msg ? implode(' · ', $msg) : 'Nothing to fetch – no FortiGates or UniFi controllers are set up, or the sources are off.');
+                flash($msg ? implode(' · ', $msg) : 'Nothing to fetch – no FortiGates, UniFi or Meraki accounts are set up, or the sources are off.');
                 break;
             case 'feeds_now':
                 @set_time_limit(120);
@@ -1037,12 +1041,14 @@ elseif ($t === 'innst'):
               echo '<br>' . h($d['name']) . ': ' . ($d['version'] === '' ? 'version not known yet' : 'FortiOS ' . h($d['version']) . ' · ' . ($vd && !empty($vd['fetched']) ? count((array)$vd['cves']) . ' CVEs, checked ' . h($ago((int)$vd['fetched'])) : 'not checked yet'))
                  . (!empty($vd['error']) ? ' · <span class="txt-err">last lookup failed: ' . h(str_cut((string)$vd['error'], 120)) . '</span>' : '');
           } ?></span></span></label>
-      <?php require_once __DIR__ . '/unifi.php'; ?>
+      <?php require_once __DIR__ . '/unifi.php'; require_once __DIR__ . '/meraki.php'; ?>
       <?php require_once __DIR__ . '/eol.php'; $eolD = eol_data(); $eolN = count((array)($eolD['products'] ?? [])); ?>
       <label class="check wide"><input type="checkbox" name="eol" <?= ($ss['feeds']['eol'] ?? true) ? 'checked' : '' ?>> <span><strong>End of life (endoflife.date)</strong> – support dates for the operating systems the agents report (Ubuntu, Debian, RHEL, Rocky, Alma, Windows, Windows Server) and the FortiOS branch on each FortiGate. A finding when support has ended (high), ends within 90 days (medium) or within 180 days (low). Fetched weekly – only product names are sent.
         <span class="muted small">Status: <?= !empty($eolD['fetched']) ? $eolN . ' products, fetched ' . h($ago((int)$eolD['fetched'])) : 'not fetched yet – the built-in table for Ubuntu, Debian and Windows is used meanwhile' ?><?= !empty($eolD['error']) ? ' · <span class="txt-err">' . h(str_cut((string)$eolD['error'], 120)) . '</span>' : '' ?></span></span></label>
       <label class="check wide"><input type="checkbox" name="unifi" <?= $ss['feeds']['unifi'] ? 'checked' : '' ?>> <span><strong>UniFi</strong> – devices with a firmware update available, from the controllers under <a href="admin.php?p=unifi">Admin → UniFi</a>.
         <span class="muted small">Status: <?= unifi_vendor_status() ?></span></span></label>
+      <label class="check wide"><input type="checkbox" name="meraki" <?= ($ss['feeds']['meraki'] ?? true) ? 'checked' : '' ?>> <span><strong>Cisco Meraki</strong> – devices alerting or out of sync with configured firmware, from the accounts under <a href="admin.php?p=meraki">Admin → Meraki</a>.
+        <span class="muted small">Status: <?= meraki_vendor_status() ?></span></span></label>
       <label>Check FortiOS against NVD every<select name="nvd_hours"><?php foreach (FGTV_TTLS as $hh): ?><option value="<?= $hh ?>" <?= (int)($ss['feeds']['nvd_hours'] ?? 24) === $hh ? 'selected' : '' ?>><?= $hh ?> hours</option><?php endforeach; ?></select></label>
       <label>NVD API key (optional)<input name="nvd_key" class="mono" autocomplete="off" placeholder="<?= nvd_key() !== '' ? 'Saved – leave blank to keep it' : 'Not set – works without, just slower' ?>"></label>
       <?php if (nvd_key() !== ''): ?><label class="check wide"><input type="checkbox" name="nvd_clear"> Remove the saved API key</label><?php endif; ?>
