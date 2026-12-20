@@ -2,6 +2,11 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.24.1 – 2026-12-20
+
+- **No silent data loss in JSON:** when a value cannot be sent as JSON (for example NaN from a Starlink dish), the portal still answers, but now writes a warning to the System log (at most once an hour per place), so the problem does not go unnoticed.
+- **README:** updated for the new side menu (Overview, Monitor & Map, Starlink, NetOps & Tools, Security & EOL).
+
 ## 1.24.0 – 2026-12-19
 
 - **Monitor modal quick actions & interactive parent:** the `Parent:` pill in Monitor detail modals is now colour-coded by the parent check's live status (`UP` / `WARNING` / `DOWN`) and clickable to jump straight to the parent check. Signed-in admins also get a one-click **Mute 1h** / **Muted · unmute** button right in the modal header to create or end a 1-hour maintenance window without leaving Monitor.

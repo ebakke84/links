@@ -772,3 +772,13 @@ function page_foot(array $scripts = []): void { ?>
 </body>
 </html>
 <?php }
+
+/**
+ * JSON som bare kunne kodes delvis (JSON_PARTIAL_OUTPUT_ON_ERROR erstatter verdien med null, f.eks. NaN/Inf):
+ * skriv en advarsel i systemloggen, høyst én gang i timen per sted, så feilen ikke forsvinner i stillhet.
+ */
+function json_partial_log(string $where): void {
+    $err = json_last_error_msg();
+    try { lplog_throttled('json:' . $where, 3600, 'system', 'warn', "Some data could not be encoded as JSON ($where): $err – the value was left out"); }
+    catch (Throwable $e) { error_log("linkportal json ($where): $err"); }
+}
