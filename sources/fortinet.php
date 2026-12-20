@@ -8,7 +8,7 @@ require_once __DIR__ . '/../eol.php';
 sec_register_source([
     'id' => 'fortinet', 'label' => 'FortiOS', 'icon' => 'shield',
     'enabled' => fn() => (bool)fgt_devices() && (!empty(sec_settings()['feeds']['fortios']) || eol_enabled()),
-    'version' => fn() => (int)@filemtime(data_file(FGTV_FILE)) + (int)@filemtime(data_file(EOL_FILE)) + (int)date('z') + array_sum(array_map(fn($d) => crc32($d['version']), fgtv_devices())),
+    'version' => fn() => (int)@filemtime(data_file(FGTV_FILE)) + (int)@filemtime(data_file(EOL_FILE)) + (int)date('z') + array_sum(array_map(fn($d) => crc32($d['version']), fgtv_devices())) + array_sum(array_map(function ($d) { $f = fgt_fabric((string)$d['id']); return crc32(json_encode([array_column((array)($f['sw'] ?? []), 'ver', 'serial'), array_column((array)($f['ap'] ?? []), 'ver', 'serial'), array_column((array)($f['ap'] ?? []), 'ip', 'serial')])); }, fgt_devices())),
     'status' => function () {
         $devs = fgtv_devices();
         $known = array_filter($devs, fn($d) => $d['version'] !== '');
@@ -53,6 +53,26 @@ sec_register_source([
                 ];
             }
         }
-        return ['ran' => time(), 'assets' => $assets, 'findings' => $findings, 'covers' => fn(string $ref) => isset($covered[$ref])];
+        // FortiSwitch og FortiAP som FortiGate-ene styrer: registreres som enheter med modell og firmware
+        foreach (fgt_devices() as $fd) {
+            $f = fgt_fabric((string)$fd['id']);
+            if (empty($f['ts'])) continue;
+            $fresh = $f['ts'] > time() - 900 && ($f['err'] ?? '') === '';
+            foreach (['sw' => 'FortiSwitch', 'ap' => 'FortiAP'] as $k => $kindName) {
+                foreach ((array)($f[$k] ?? []) as $x) {
+                    if ($k === 'sw' && (int)$x['auth'] !== 2) continue;
+                    if ($k === 'ap' && empty($x['session'])) continue;
+                    $ref = "{$fd['id']}:$k:{$x['serial']}";
+                    if ($only !== null && $ref !== $only) continue;
+                    $covered[$ref] = $fresh;
+                    $model = $k === 'sw' ? fgt_fab_platform((string)$x['ver']) : (string)$x['model'];
+                    $fw = fgt_fab_fw((string)$x['ver']);
+                    $assets[] = ['ref' => $ref, 'name' => ($x['name'] ?? '') !== '' ? $x['name'] : $x['serial'], 'ips' => $x['ip'] !== '' ? [$x['ip']] : [], 'macs' => [],
+                                 'os' => trim("$kindName $model $fw"),
+                                 'data' => ['kind' => $kindName, 'model' => $model, 'serial' => $x['serial'], 'firmware' => $fw, 'fortigate' => $fd['name']], 'seen' => (int)$f['ts'], 'ip_match' => false];
+                }
+            }
+        }
+        return ['ran' => time(), 'assets' => $assets, 'findings' => $findings, 'covers' => fn(string $ref) => !empty($covered[$ref])];
     },
 ]);

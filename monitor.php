@@ -24,11 +24,13 @@ const MON_WEB_PORTS = [80 => 'http', 8080 => 'http', 8000 => 'http', 8008 => 'ht
 // ---------------------------------------------------------------------
 function mon_conf(): array {
     $c = (array)read_json('monitors.json', []);
-    return ['monitors' => (array)($c['monitors'] ?? []), 'link_off' => (array)($c['link_off'] ?? []), 'unifi_off' => (array)($c['unifi_off'] ?? []), 'maint' => (array)($c['maint'] ?? []),
+    return ['monitors' => (array)($c['monitors'] ?? []), 'link_off' => (array)($c['link_off'] ?? []), 'unifi_off' => (array)($c['unifi_off'] ?? []),
+            'meraki_off' => (array)($c['meraki_off'] ?? []), 'fab_off' => (array)($c['fab_off'] ?? []), 'maint' => (array)($c['maint'] ?? []),
             'settings' => array_merge(['links' => true, 'fails' => 2, 'notify' => true, 'timeout' => 5, 'deps' => true], (array)($c['settings'] ?? []))];
 }
 function mon_update(callable $fn): void {
-    update_json('monitors.json', fn($d) => $fn(['monitors' => (array)($d['monitors'] ?? []), 'link_off' => (array)($d['link_off'] ?? []), 'unifi_off' => (array)($d['unifi_off'] ?? []), 'maint' => (array)($d['maint'] ?? []), 'settings' => (array)($d['settings'] ?? [])]));
+    update_json('monitors.json', fn($d) => $fn(['monitors' => (array)($d['monitors'] ?? []), 'link_off' => (array)($d['link_off'] ?? []), 'unifi_off' => (array)($d['unifi_off'] ?? []),
+        'meraki_off' => (array)($d['meraki_off'] ?? []), 'fab_off' => (array)($d['fab_off'] ?? []), 'maint' => (array)($d['maint'] ?? []), 'settings' => (array)($d['settings'] ?? [])]));
 }
 
 function mon_valid_host(string $h): bool {
@@ -93,6 +95,8 @@ function mon_toggle(string $id): void {
             if (isset($c['unifi_off'][$id])) unset($c['unifi_off'][$id]); else $c['unifi_off'][$id] = true;
         } elseif (str_starts_with($id, 'k')) {
             if (isset($c['meraki_off'][$id])) unset($c['meraki_off'][$id]); else $c['meraki_off'][$id] = true;
+        } elseif (str_starts_with($id, 'g')) {   // FortiGate/FortiSwitch/FortiAP (ikke et heks-tegn, så ingen kollisjon med egne sjekker)
+            if (isset($c['fab_off'][$id])) unset($c['fab_off'][$id]); else $c['fab_off'][$id] = true;
         } elseif (isset($c['monitors'][$id])) {
             $c['monitors'][$id]['enabled'] = empty($c['monitors'][$id]['enabled']);
         }
@@ -155,6 +159,11 @@ function mon_all(bool $withOff = true): array {
     }
     foreach (mon_meraki_checks() as $id => $m) {
         $m['enabled'] = !isset($c['meraki_off'][$id]);
+        if (!$withOff && !$m['enabled']) continue;
+        $out[$id] = $m;
+    }
+    foreach (mon_fortinet_checks() as $id => $m) {
+        $m['enabled'] = !isset($c['fab_off'][$id]);
         if (!$withOff && !$m['enabled']) continue;
         $out[$id] = $m;
     }
@@ -232,10 +241,47 @@ function mon_meraki_checks(): array {
     return $memo = $out;
 }
 
+/**
+ * Sjekker for FortiGate med FortiSwitch og FortiAP (Admin → FortiGate → Monitoring). Status kommer fra
+ * SNMP-målingen til linkportal-fgt.timer. FortiGate-en selv er forelder, så svitsjer og AP-er blir
+ * «Unreachable» når den ikke svarer.
+ */
+const FGT_MON_MODES = ['all' => 'FortiGate, FortiSwitch and FortiAP', 'infra' => 'FortiGate and FortiSwitch only', 'off' => 'Nothing'];
+function mon_fortinet_checks(): array {
+    if (!is_file(__DIR__ . '/fortigate.php')) return [];
+    $mode = (string)setting('fgt_mon', 'all');
+    if ($mode === 'off') return [];
+    require_once __DIR__ . '/fortigate.php';
+    static $memo = null;
+    if ($memo !== null) return $memo;
+    $out = [];
+    foreach (fgt_devices() as $d) {
+        $f = fgt_fabric($d['id']);
+        if (empty($f['seen'])) continue;              // FortiGate uten svitsjer/AP-er: ingen egne sjekker
+        $grp = $d['name'];
+        $gid = 'g' . substr(sha1($d['id'] . ':fgt'), 0, 12);
+        $base = ['type' => 'fortinet', 'port' => 0, 'path' => '/', 'expect' => 'any', 'interval' => 60, 'src' => 'fortinet', 'via' => 'fortigate', 'client' => '', 'fgt' => $d['id'], 'site' => (string)($d['site'] ?? ''), 'group' => $grp];
+        $out[$gid] = $base + ['id' => $gid, 'name' => $d['name'], 'host' => $d['host'], 'dev' => '', 'model' => 'FortiGate', 'kind' => 'gateway', 'mac' => ''];
+        $seen = (array)$f['seen'];
+        foreach (['sw' => 'switch', 'ap' => 'ap'] as $k => $kind) {
+            if ($k === 'ap' && $mode === 'infra') continue;
+            foreach ((array)($f[$k] ?? []) as $x) {
+                if (!isset($seen["$k:{$x['serial']}"])) continue;
+                $id = 'g' . substr(sha1("{$d['id']}:$k:{$x['serial']}"), 0, 12);
+                $model = $k === 'sw' ? (fgt_fab_platform((string)$x['ver']) ?: 'FortiSwitch') : ((string)$x['model'] ?: 'FortiAP');
+                $out[$id] = $base + ['id' => $id, 'name' => ($x['name'] ?? '') !== '' ? $x['name'] : $x['serial'], 'host' => $x['ip'] !== '' ? $x['ip'] : $x['serial'],
+                                     'dev' => "$k:{$x['serial']}", 'model' => $model, 'kind' => $kind, 'mac' => '', 'auto_parent' => $gid];
+            }
+        }
+    }
+    return $memo = $out;
+}
+
 function mon_target(array $m): string {
     return match ($m['type']) {
         'unifi' => 'UniFi ' . ($m['model'] !== '' ? $m['model'] . ' · ' : '') . $m['host'],
         'meraki' => 'Meraki ' . ($m['model'] !== '' ? $m['model'] . ' · ' : '') . $m['host'],
+        'fortinet' => ($m['kind'] === 'gateway' ? 'SNMP · ' : ($m['kind'] === 'ap' ? 'FortiAP · ' : 'FortiSwitch · ')) . $m['host'],
         'ping' => $m['host'],
         'tcp' => $m['host'] . ':' . $m['port'],
         default => $m['type'] . '://' . (str_contains($m['host'], ':') ? "[{$m['host']}]" : $m['host']) . ((int)$m['port'] === ($m['type'] === 'https' ? 443 : 80) ? '' : ':' . $m['port']) . ($m['path'] !== '/' ? $m['path'] : ''),
@@ -243,7 +289,7 @@ function mon_target(array $m): string {
 }
 /** Navn på enheten en sjekk hører til (gruppering i Monitor) */
 function mon_group(array $m): string {
-    if (in_array($m['src'] ?? '', ['unifi', 'meraki'], true)) return (string)$m['group'];
+    if (in_array($m['src'] ?? '', ['unifi', 'meraki', 'fortinet'], true)) return (string)$m['group'];
     if (function_exists('device_name') && ($n = device_name($m['host'])) !== '') return $n;
     if (function_exists('sec_assets')) foreach (sec_assets() as $a) if (isset($a['ips'][$m['host']])) return sec_asset_label($a);
     return $m['src'] === 'link' ? ($m['client'] !== '' ? $m['client'] : $m['host']) : $m['host'];
@@ -340,7 +386,7 @@ function mon_public(): array {
                   'url' => $m['src'] === 'link' ? $m['link_url'] : (in_array($m['type'], ['http', 'https'], true) ? mon_target($m) : '')];
     }
     // UniFi / Meraki: per site/nettverk, gateway først, så svitsjer og AP-er etter navn. Ellers per enhet med ping først.
-    $key = fn($x) => in_array($x['src'], ['unifi', 'meraki'], true)
+    $key = fn($x) => in_array($x['src'], ['unifi', 'meraki', 'fortinet'], true)
         ? [strtolower($x['group']), (string)(['gateway' => 0, 'switch' => 1, 'ap' => 2][$x['kind']] ?? 3), strtolower($x['name']), false, '']
         : [strtolower($x['group']), $x['host'], '', $x['type'] !== 'ping', $x['name']];
     usort($out, fn($a, $b) => $key($a) <=> $key($b));
@@ -393,6 +439,36 @@ function mon_run(array $mons, int $timeout = 5): array {
             $res[$id] = ['ok' => $up, 'ms' => $up ? 0.0 : null, 'err' => $up ? '' : 'Meraki: ' . (MERAKI_STATE_EN[$st] ?? ucfirst($st)), 'code' => 0, 'cert_end' => null];
         }
         $mons = array_diff_key($mons, $mk);
+    }
+    // FortiGate / FortiSwitch / FortiAP: fra SNMP-målingen (fabric.json og FortiGate-cachen). Gamle data hoppes over.
+    $fn = array_filter($mons, fn($m) => $m['type'] === 'fortinet');
+    if ($fn) {
+        require_once __DIR__ . '/fortigate.php';
+        $fabs = []; $now = time();
+        foreach ($fn as $id => $m) {
+            $fabs[$m['fgt']] ??= fgt_fabric($m['fgt']);
+            $f = $fabs[$m['fgt']];
+            $fresh = ($f['ts'] ?? 0) > $now - 300;
+            if ($m['kind'] === 'gateway') {
+                // FortiGate svarer på SNMP? (cachen fra fgt-collect, høyst 5 min gammel)
+                $c = (array)json_decode((string)@file_get_contents(data_file('fgt-cache-' . preg_replace('/[^a-z0-9]/', '', $m['fgt']) . '.json')), true);
+                $v = (array)($c['view'] ?? []);
+                if (($v['ts'] ?? 0) < $now - 300) continue;
+                $ok = !empty($v['ok']);
+                $res[$id] = ['ok' => $ok, 'ms' => $ok ? 0.0 : null, 'err' => $ok ? '' : 'FortiGate: ' . ($v['error'] ?? 'not answering SNMP'), 'code' => 0, 'cert_end' => null];
+                continue;
+            }
+            if (!$fresh || ($f['err'] ?? '') !== '') continue;
+            [$k, $sn] = explode(':', $m['dev'], 2) + [1 => ''];
+            $x = null;
+            foreach ((array)($f[$k] ?? []) as $y) if ($y['serial'] === $sn) $x = $y;
+            if (!$x) { $res[$id] = ['ok' => false, 'ms' => null, 'err' => 'No longer managed by the FortiGate', 'code' => 0, 'cert_end' => null]; continue; }
+            $up = fgt_fab_up($k, $x);
+            if ($up === null) continue;
+            $why = $k === 'sw' ? 'FortiLink: switch is down' : 'CAPWAP: ' . ($x['state'] ?? 'offline');
+            $res[$id] = ['ok' => $up, 'ms' => $up ? 0.0 : null, 'err' => $up ? '' : $why, 'code' => 0, 'cert_end' => null];
+        }
+        $mons = array_diff_key($mons, $fn);
     }
     // HTTP/HTTPS: curl_multi
     $mh = curl_multi_init(); $handles = [];
@@ -595,7 +671,7 @@ function mon_parent(array $m, array $mons): ?string {
     if ($p === 'none') return null;
     if ($p !== '' && $p !== $m['id'] && isset($mons[$p])) return $p;
     if (!empty($m['auto_parent'])) return isset($mons[$m['auto_parent']]) ? (string)$m['auto_parent'] : null;
-    if ($m['type'] === 'ping' || $m['type'] === 'unifi' || $m['type'] === 'meraki') return null;
+    if (in_array($m['type'], ['ping', 'unifi', 'meraki', 'fortinet'], true)) return null;
     foreach ($mons as $id => $x) if ($x['type'] === 'ping' && $x['host'] === $m['host'] && (string)$id !== $m['id']) return (string)$id;
     return null;
 }
@@ -635,6 +711,7 @@ function mon_maint_covers(array $w, array $m): bool {
         if ($x === '') continue;
         if ($x === $m['host'] || $x === $group || (str_contains($x, '/') && mon_ip_in($m['host'], $x))) return true;
         if (($m['src'] ?? '') === 'unifi' && ($x === strtolower((string)$m['site']) || $x === strtolower((string)$m['name']) || $x === 'unifi')) return true;
+        if (($m['src'] ?? '') === 'fortinet' && ($x === strtolower((string)$m['group']) || $x === strtolower((string)$m['site']) || $x === strtolower((string)$m['name']) || $x === 'fortinet')) return true;
         if (($m['src'] ?? '') === 'meraki' && ($x === strtolower((string)$m['site']) || $x === strtolower((string)($m['org'] ?? '')) || $x === strtolower((string)$m['name']) || $x === 'meraki')) return true;
     }
     return false;

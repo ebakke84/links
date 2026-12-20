@@ -1502,7 +1502,7 @@ function portal(CFG) {
 
     const nodeW = 204, nodeH = 54, gapX = 20, gapY = 42, padX = 16, padY = 12;
     const cut = (s, n) => { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
-    const pillTxt = (m) => (m.st === 'up' && m.ms != null && m.type !== 'unifi' && m.type !== 'meraki' ? fmtMs(m.ms) + ' ms' : (MON_NO[m.st] || m.st));
+    const pillTxt = (m) => (m.st === 'up' && m.ms != null && m.type !== 'unifi' && m.type !== 'meraki' && m.type !== 'fortinet' ? fmtMs(m.ms) + ' ms' : (MON_NO[m.st] || m.st));
     const subTxt = (m) => (m.st === 'unreach' ? 'Alerts suppressed' : m.st === 'down' ? (m.err || 'No response') : (m.target || m.host || ''));
     const isBad = (m) => m && (m.st === 'down' || m.st === 'unreach' || m.st === 'warn');
 
@@ -1693,28 +1693,28 @@ function portal(CFG) {
     // med søk eller filter vises alt.
     const RANK = { down: 0, unreach: 1, warn: 2, unknown: 3, up: 4, off: 5 };
     const groups = new Map();
-    rows.forEach((m) => { const k = (m.src === 'unifi' || m.src === 'meraki') ? m.src + '|' + m.group : 'g|' + m.group; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(m); });
+    rows.forEach((m) => { const k = (m.src === 'unifi' || m.src === 'meraki' || m.src === 'fortinet') ? m.src + '|' + m.group : 'g|' + m.group; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(m); });
     const forced = !!q || monFilter !== 'all';
     let html = '';
     for (const [k, g] of groups) {
       g.sort((a, b) => (RANK[a.st] ?? 3) - (RANK[b.st] ?? 3) || String(a.name).localeCompare(String(b.name)));
-      const m = g[0], uni = m.src === 'unifi', mk = m.src === 'meraki', fleet = uni || mk, n = (st) => g.filter((x) => x.st === st).length;
+      const m = g[0], uni = m.src === 'unifi', mk = m.src === 'meraki', fo = m.src === 'fortinet', fleet = uni || mk || fo, n = (st) => g.filter((x) => x.st === st).length;
       const bad = n('down') + n('unreach'), warn = n('warn'), up = n('up'), off = g.length - bad - warn - up;
       const shut = !forced && monFold.has(k);
       const hosts = [...new Set(g.map((x) => x.host).filter(Boolean))];
       html += `<tr class="mon-grp${shut ? ' shut' : ''}" data-grp="${esc(k)}" tabindex="0" aria-expanded="${shut ? 'false' : 'true'}"><td colspan="6">
-        <span class="mg-chev" aria-hidden="true"></span><span class="dot ${bad ? 'down' : warn ? 'warn' : up && !off ? 'up' : up ? 'up' : ''}"></span><b>${esc(m.group)}</b>${uni ? ' <span class="tag">UniFi</span>' : mk ? ' <span class="tag">Meraki</span>' : ''}
+        <span class="mg-chev" aria-hidden="true"></span><span class="dot ${bad ? 'down' : warn ? 'warn' : up && !off ? 'up' : up ? 'up' : ''}"></span><b>${esc(m.group)}</b>${uni ? ' <span class="tag">UniFi</span>' : mk ? ' <span class="tag">Meraki</span>' : fo ? ' <span class="tag">FortiGate</span>' : ''}
         <span class="mg-sum small"><span class="muted">${g.length} ${fleet ? 'device' : 'check'}${g.length > 1 ? 's' : ''}</span>${up ? ` · <span class="up-t">${up} up</span>` : ''}${warn ? ` · <span class="warn-t">${warn} warning</span>` : ''}${bad ? ` · <span class="bad">${bad} down</span>` : ''}${off ? ` · <span class="muted">${off} pending/off</span>` : ''}</span>
         ${shut && !fleet && hosts.length ? `<span class="mg-hosts muted small mono">${esc(hosts.slice(0, 4).join(' · '))}${hosts.length > 4 ? ' …' : ''}</span>` : ''}</td></tr>`;
       if (shut) continue;
       g.forEach((m) => {
       const cert = m.cert_end ? Math.floor((m.cert_end - Date.now() / 1000) / 86400) : null;
-      const isCloud = m.type === 'unifi' || m.type === 'meraki';
+      const isCloud = m.type === 'unifi' || m.type === 'meraki' || m.type === 'fortinet';
       html += `<tr class="mon-row" data-mon="${esc(m.id)}" tabindex="0">
         <td><span class="badge ${MON_CLS[m.st] || ''}" title="${esc(m.st === 'unreach' && m.parent ? 'Depends on ' + m.parent + ', which is down' : m.err || '')}">${MON_NO[m.st] || esc(m.st)}</span>${m.maint ? `<span class="tag maint" title="${esc('Maintenance window: ' + m.maint + ' – no notifications')}">MAINT</span>` : ''}</td>
-        <td><span class="mon-name">${esc(m.name)}</span> <span class="tag mon-type">${esc(isCloud ? (m.model || (m.type === 'meraki' ? 'Meraki' : 'UniFi')) : m.type.toUpperCase())}</span>${cert !== null && cert < 30 ? ` <span class="tag ${cert < 14 ? 'gone' : 'warn'}" title="Certificate expires">${cert < 0 ? 'cert. expired' : 'cert. ' + cert + ' d'}</span>` : ''}${m.st === 'down' && m.err ? `<div class="small bad">${esc(m.err)}</div>` : ''}${m.st === 'unreach' && m.parent ? `<div class="small muted">Depends on ${esc(m.parent)}, which is down</div>` : ''}</td>
+        <td><span class="mon-name">${esc(m.name)}</span> <span class="tag mon-type">${esc(isCloud ? (m.model || (m.type === 'meraki' ? 'Meraki' : m.type === 'fortinet' ? 'Fortinet' : 'UniFi')) : m.type.toUpperCase())}</span>${cert !== null && cert < 30 ? ` <span class="tag ${cert < 14 ? 'gone' : 'warn'}" title="Certificate expires">${cert < 0 ? 'cert. expired' : 'cert. ' + cert + ' d'}</span>` : ''}${m.st === 'down' && m.err ? `<div class="small bad">${esc(m.err)}</div>` : ''}${m.st === 'unreach' && m.parent ? `<div class="small muted">Depends on ${esc(m.parent)}, which is down</div>` : ''}</td>
         <td class="mono small">${m.url ? `<a href="${esc(safeHref(m.url))}" target="_blank" rel="noopener noreferrer">${esc(m.target)}</a>` : esc(m.target)}</td>
-        <td class="nowrap">${m.type === 'unifi' ? '<span class="small muted mono">via controller</span>' : m.type === 'meraki' ? '<span class="small muted mono">via Meraki cloud</span>' : `<canvas class="spark" id="msp-${esc(m.id)}"></canvas> <span class="small muted mono">${m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</span>`}</td>
+        <td class="nowrap">${m.type === 'unifi' ? '<span class="small muted mono">via controller</span>' : m.type === 'meraki' ? '<span class="small muted mono">via Meraki cloud</span>' : m.type === 'fortinet' ? `<span class="small muted mono">${m.kind === 'gateway' ? 'SNMP' : 'via FortiGate'}</span>` : `<canvas class="spark" id="msp-${esc(m.id)}"></canvas> <span class="small muted mono">${m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</span>`}</td>
         <td class="mon-up">${barsHtml(m.id)}</td>
         <td class="small muted nowrap" title="${m.since ? esc(new Date(m.since * 1000).toLocaleString('en-GB')) : ''}">${m.st === 'off' ? '' : fmtAgo(m.since)}</td></tr>`;
       });
@@ -2784,7 +2784,14 @@ function portal(CFG) {
         <div class="fw-traffic"><div class="fw-tl">WAN traffic</div>${spark(d.hist)}</div>
       </div>
       ${ifs ? `<div class="fw-wans">${ifs}</div>` : ''}
+      ${fabStrip(d.fab)}
       ${d.starlink ? slStrip(d.starlink, d) : ''}`;
+  }
+  // FortiSwitch/FortiAP som FortiGate-en styrer: én kompakt rad på kortet
+  function fabStrip(f) {
+    if (!f || (!f.sw && !f.ap)) return '';
+    const chip = (lbl, up, n, ico) => `<span class="fab-chip ${up < n ? 'dn' : ''}" title="${esc(`${lbl}: ${up} of ${n} online`)}">${icon(ico)}<b>${up}<small>/${n}</small></b> ${esc(lbl)}</span>`;
+    return `<div class="fw-fab">${f.sw ? chip('FortiSwitch', f.sw_up, f.sw, 'switch') : ''}${f.ap ? chip('FortiAP', f.ap_up, f.ap, 'wifi') : ''}${f.ap ? `<span class="fab-chip muted" title="Wi-Fi clients on the FortiAPs">${nf.format(f.clients)} clients</span>` : ''}${f.err ? `<span class="fab-chip wn" title="${esc(f.err)}">stale</span>` : ''}</div>`;
   }
   const fmtPct = (v, dec = 1) => (v == null ? '–' : (Math.round(v * 10 ** dec) / 10 ** dec).toString() + ' %');
   const slaLvl = (q) => (!q.up ? 'dn' : (q.loss ?? 0) >= 2 || (q.lat ?? 0) > 150 ? 'wn' : 'ok');
@@ -3499,6 +3506,7 @@ function portal(CFG) {
       </div>
       ${slSection}
       ${slaSection}
+      ${fabSection(d.fabric, v.name)}
       <div class="fd-grid">
         <section class="fd-card">
           <h3>Events <span class="muted">– ${d.events.length}</span></h3>
@@ -3521,6 +3529,37 @@ function portal(CFG) {
     if (fdSky === undefined && d.dev.starlink) fdSky = d.skymap || null;
     fdSl = d.dev.starlink || null;
     drawSky();
+  }
+  // FortiSwitch og FortiAP i detaljvinduet
+  function fabSection(f, fgName) {
+    if (!f || (!(f.sw || []).length && !(f.ap || []).length)) return '';
+    const fw = (v) => { const m = /v(\d+\.\d+\.\d+)(?:-build0*(\d+))?/.exec(v || ''); return m ? 'v' + m[1] + (m[2] ? ' b' + m[2] : '') : v || '–'; };
+    const plat = (v) => (/^([A-Z0-9]+)-v\d/.exec(v || '') || [])[1] || '';
+    const cpuMem = (x) => (x.cpu != null || x.mem != null ? `${x.cpu ?? '–'} % · ${x.mem ?? '–'} %` : '–');
+    const sw = (f.sw || []).map((x) => {
+      const ports = x.ports || [], pu = ports.filter((p) => p[1]).length, poe = ports.reduce((a, p) => a + (p[3] || 0), 0);
+      const st = x.auth !== 2 ? '<span class="tag">not authorized</span>' : x.up ? '<span class="tag new">online</span>' : '<span class="tag gone">offline</span>';
+      const grid = ports.length ? `<div class="fab-ports">${ports.map((p) => `<i class="${p[1] ? 'u' : ''}${p[3] ? ' poe' : ''}" title="${esc(`${p[0]}: ${p[1] ? 'up' + (p[2] ? ' · ' + p[2] : '') : 'down'}${p[3] ? ' · PoE ' + (p[3] / 1000).toFixed(1) + ' W' : ''}`)}"></i>`).join('')}</div>` : '';
+      return `<tr class="${x.up || x.auth !== 2 ? '' : 'off'}"><td><span class="dot ${x.auth !== 2 ? '' : x.up ? 'up' : 'down'}"></span> <b>${esc(x.name || x.serial)}</b>${x.serial !== x.name || x.flag ? `<div class="muted small mono">${x.serial !== x.name ? esc(x.serial) : ''}${x.flag ? ' flag ' + esc(x.flag) : ''}</div>` : ''}</td>
+        <td>${esc(plat(x.ver) || '–')}</td><td class="mono small">${esc(x.ip || '–')}</td><td class="mono small" title="${esc(x.ver)}">${esc(fw(x.ver))}</td>
+        <td>${ports.length ? `<span class="small">${pu}/${ports.length} up${poe ? ' · PoE ' + (poe / 1000).toFixed(1) + ' W' : ''}</span>${grid}` : '<span class="muted small">–</span>'}</td><td class="r small">${cpuMem(x)}</td><td>${st}</td></tr>`;
+    }).join('');
+    const ap = (f.ap || []).map((x) => {
+      const on = x.state === 'online' || x.state === 'upgrading';
+      const st = on ? `<span class="tag new">${esc(x.state)}</span>` : !x.session ? '<span class="tag">not connected</span>' : `<span class="tag gone">${esc(x.state)}</span>`;
+      return `<tr class="${on || !x.session ? '' : 'off'}"><td><span class="dot ${on ? 'up' : x.session ? 'down' : ''}"></span> <b>${esc(x.name || x.serial)}</b><div class="muted small mono">${esc(x.serial)}${x.loc ? ' · ' + esc(x.loc) : ''}</div></td>
+        <td>${esc(x.model || '–')}</td><td class="mono small">${esc(x.ip || '–')}</td><td class="mono small" title="${esc(x.ver || '')}">${esc(fw(x.ver))}</td>
+        <td class="r">${x.clients == null ? '–' : x.clients}</td><td class="small">${x.uptime ? esc(fmtUptime(x.uptime)) : '–'}</td><td class="r small">${cpuMem(x)}</td><td>${st}</td></tr>`;
+    }).join('');
+    const swOn = (f.sw || []).filter((x) => x.auth === 2 && x.up).length, swN = (f.sw || []).filter((x) => x.auth === 2).length;
+    const apOn = (f.ap || []).filter((x) => x.state === 'online' || x.state === 'upgrading').length, apN = (f.ap || []).filter((x) => x.session).length;
+    return `<h3 class="fd-sec">FortiSwitch &amp; FortiAP <span class="muted small">· read ${f.ts ? esc(fmtAgo(f.ts)) + ' ago' : '–'} over SNMP${f.err ? ' · ' + esc(f.err) : ''}</span> <a class="btn small ghost fab-mon" href="#" data-fabmon="${esc(fgName || '')}">Open in Monitor</a></h3>
+      <div class="fd-grid fab-grid">
+        ${sw ? `<section class="fd-card fd-wide2"><h3>FortiSwitch <span class="muted">– ${swOn} of ${swN} online</span></h3>
+          <table class="fd-table fab-t"><thead><tr><th>Switch</th><th>Platform</th><th>IP</th><th>Firmware</th><th>Ports</th><th class="r">CPU · mem</th><th>Status</th></tr></thead><tbody>${sw}</tbody></table></section>` : ''}
+        ${ap ? `<section class="fd-card fd-wide2"><h3>FortiAP <span class="muted">– ${apOn} of ${apN} online · ${(f.ap || []).reduce((a, x) => a + (x.clients || 0), 0)} clients</span></h3>
+          <table class="fd-table fab-t"><thead><tr><th>Access point</th><th>Model</th><th>IP</th><th>Firmware</th><th class="r">Clients</th><th>Uptime</th><th class="r">CPU · mem</th><th>Status</th></tr></thead><tbody>${ap}</tbody></table></section>` : ''}
+      </div>`;
   }
   // Himmelkart: SNR per celle sett ovenfra. -1 = ingen data, 0 = hindret, > 0 = fri sikt
   // ---- Jordkloden: Starlink-himmelkart som en glødende kule ----
@@ -3764,6 +3803,17 @@ function portal(CFG) {
     $('fd-close').addEventListener('click', () => fwDlg.close());
     fwDlg.addEventListener('close', () => { clearInterval(fdTimer); fdId = null; });
     fwDlg.addEventListener('click', (e) => { if (e.target === fwDlg) fwDlg.close(); });
+    // «Open in Monitor» for FortiSwitch/FortiAP: lukk og filtrer Monitor på FortiGate-en
+    fwDlg.addEventListener('click', (e) => {
+      const a = e.target.closest('[data-fabmon]');
+      if (!a) return;
+      e.preventDefault();
+      fwDlg.close();
+      setView('monitor');
+      const q = $('mon-q');
+      if (q) { q.value = a.dataset.fabmon; monQ = a.dataset.fabmon; }
+      setTimeout(() => { if (monData.length) paintMonitor(); }, 50);
+    });
     $('fd-range').addEventListener('click', (e) => {
       const b = e.target.closest('button[data-r]'); if (!b) return;
       fdRange = b.dataset.r;

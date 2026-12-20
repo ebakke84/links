@@ -187,7 +187,7 @@ if ($api === 'mon_mute') {
         out(['status' => 'ok', 'muted' => false]);
     }
     $mins = max(15, min(1440, (int)($in['minutes'] ?? 60)));
-    $scope = in_array($m['src'] ?? '', ['unifi', 'meraki'], true) && $m['name'] !== '' ? $m['name'] : ($m['host'] !== '' ? $m['host'] : $m['name']);
+    $scope = in_array($m['src'] ?? '', ['unifi', 'meraki', 'fortinet'], true) && $m['name'] !== '' ? $m['name'] : ($m['host'] !== '' ? $m['host'] : $m['name']);
     $label = $m['name'] !== '' ? $m['name'] : mon_target($m);
     $from = date('Y-m-d H:i', time() - 30);
     $to = date('Y-m-d H:i', time() + $mins * 60);
@@ -217,7 +217,8 @@ if ($api === 'fgt_detail') {
     $view = fgt_status($dev);
     $det = fgt_detail_cached($dev);
     $slc = fgt_starlink($dev);
-    out(['dev' => $view, 'ifs' => $det['ifs'] ?? [], 'vpn' => $det['vpn'] ?? [], 'hist' => fgt_history($id, $sec), 'events' => fgt_events($id, time() - $sec),
+    $fab = fgt_fabric($id); unset($fab['seen'], $fab['empty']);
+    out(['dev' => $view, 'ifs' => $det['ifs'] ?? [], 'vpn' => $det['vpn'] ?? [], 'fabric' => $fab ?: null, 'hist' => fgt_history($id, $sec), 'events' => fgt_events($id, time() - $sec),
          'range' => $sec, 'skymap' => $slc && ($_GET['map'] ?? '') === '1' ? sl_obstruction_map($slc) : null]);
 }
 
