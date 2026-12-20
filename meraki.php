@@ -208,11 +208,11 @@ function meraki_kind(string $productType, string $model): string {
     return 'other';
 }
 
-/** Er enheten oppe? online/alerting = true, offline = false, dormant = null */
+/** Er enheten oppe? online/alerting = true, offline/dormant = false */
 function meraki_up(string $state): ?bool {
     return match (strtolower($state)) {
         'online', 'alerting' => true,
-        'offline' => false,
+        'offline', 'dormant' => false,
         default => null,
     };
 }

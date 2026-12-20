@@ -3015,17 +3015,18 @@ function portal(CFG) {
     let d;
     try { d = await api({ a: 'meraki_net', acct, net: netId }); }
     catch (e) { $('uf-body').innerHTML = errBox('Could not fetch Meraki network: ' + e.message); return; }
+    const on = d.devices.filter((x) => x.up === true).length;
     const down = d.devices.filter((x) => x.up === false).length;
     const alert = d.devices.filter((x) => x.raw_state === 'alerting').length;
     const upd = d.devices.filter((x) => x.upd).length;
     $('uf-name').textContent = d.network;
-    $('uf-dot').className = 'dot ' + (down ? 'down' : alert ? 'warn' : 'up');
+    $('uf-dot').className = 'dot ' + (down ? 'down' : alert ? 'warn' : on ? 'up' : '');
     $('uf-sub').textContent = `Meraki · ${d.org} (${d.acct})${d.fetched ? ' · read ' + fmtAgo(d.fetched) + ' ago' : ''}`;
     const KIND = { gateway: 'Gateway', switch: 'Switch', ap: 'Access point', other: 'Device' };
     $('uf-body').innerHTML = `
       ${d.error ? `<div class="uf-err">${esc(d.error)}</div>` : ''}
       <div class="fd-kpis">
-        <div><span>Devices online</span><b class="${down ? 'dn' : 'ok'}">${d.devices.length - down} / ${d.devices.length}</b><small>${esc(d.org)}</small></div>
+        <div><span>Devices online</span><b class="${down || on < d.devices.length ? 'dn' : 'ok'}">${on} / ${d.devices.length}</b><small>${esc(d.org)}</small></div>
         <div><span>Offline</span><b class="${down ? 'dn' : ''}">${down}</b><small>${down ? esc(d.devices.filter((x) => x.up === false).map((x) => x.name).slice(0, 3).join(', ')) : 'all good'}</small></div>
         <div><span>Alerting</span><b class="${alert ? 'wn' : ''}">${alert}</b><small>${alert ? 'check dashboard' : 'none'}</small></div>
         <div><span>Firmware</span><b class="${upd ? 'wn' : ''}">${upd}</b><small>${upd ? 'out of sync' : 'up to date'}</small></div>
