@@ -289,6 +289,7 @@ function fgt_status(array $d): array {
         }
         $tmp = $file . '.tmp.' . getmypid();
         $enc = json_encode($c, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+        if (json_last_error() !== JSON_ERROR_NONE) json_partial_log('FortiGate cache ' . $d['id']);
         if ($enc !== false && @file_put_contents($tmp, $enc) !== false) { @chmod($tmp, 0640); @rename($tmp, $file); }
         return $view;
     } finally {

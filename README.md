@@ -20,7 +20,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 |---|---|
 | `install.sh` | Installerer og oppdaterer alt på Ubuntu/Debian med nginx |
 | `CHANGELOG.md` | Hva er nytt – oppdateres for hver versjon og vises i Admin → What's new (på engelsk) |
-| `index.php` | Forsiden: Links, Monitor og Tools |
+| `index.php` | Portalen: Overview, Monitor & Map, Starlink og NetOps & Tools |
 | `api.php` | JSON-API for lenker, statussjekk og nettverksverktøy |
 | `admin.php` | Admin-panel: tekster, innstillinger, data, DNS, FortiGate, UniFi, overvåking, status, systemlogg og Hva er nytt |
 | `status.php`, `bin/status-collect.php`, `views/adm-status.php` | Admin → Status: jobber og tjenester under panseret (systemd: `linkportal-status.timer`, hvert minutt) |
@@ -91,12 +91,12 @@ Hengelåsen øverst bestemmer om lenkene kan endres. Er den låst, vises verken 
 - **Tekster:** alle menyer, knapper og overskrifter på forsiden kan få egen tekst. Tomt felt gir standardteksten (engelsk). Har du lagret egne norske tekster fra før, vises de fortsatt – tøm feltene for å få engelsk.
 - **Innstillinger:** sidetittel og undertittel, intervall for statussjekk, om siden er låst og om live status er på når den åpnes, og bytte av admin-passord.
 - **FortiGate:** legg til brannmurer med SNMPv3-bruker (authPriv: SHA256/SHA512 + AES), test tilkoblingen og velg hvilke grensesnitt som vises. Siden viser også FortiOS-kommandoene som trengs. Passordene lagres bare på serveren (`fortigate.json`, 600) og sendes aldri til nettleseren.
-- **Overvåking:** hva som overvåkes i Monitor-fanen – alle lenker (kan slås av), tjenester fra nettverksskannet og egne sjekker – og når noe regnes som nede og skal varsles. Se [Overvåking](#overvåking-monitor).
+- **Overvåking:** hva som overvåkes i Monitor & Map – alle lenker (kan slås av), tjenester fra nettverksskannet og egne sjekker – og når noe regnes som nede og skal varsles. Se [Overvåking](#overvåking-monitor).
 - **Systemlogg:** endringer gjort i admin og Sikkerhet (med IP, og brukernavnet når nginx basic auth brukes – «by erik (10.0.0.5)»), innlogginger og feilede forsøk, og meldinger fra jobbene: nettverksskann, agentrapporter og avviste agenter, FortiGate-hendelser (SD-WAN, VPN, HA, Starlink, svarer ikke), synk/KEV/EPSS/varsler fra Sikkerhet, overvåking (nede/oppe) og installasjoner. Filtrer på kilde, nivå, periode og tekst; nye linjer dukker opp av seg selv. Lagres som én JSON-linje per hendelse i `/var/lib/linkportal/log/` (skanneren i `/var/lib/linkportal-scan/log/`) og ryddes etter 30 dager. Passord, nøkler og notater skrives aldri til loggen.
 - **Status:** alt som går av seg selv under panseret, på én side. **Scheduled jobs** viser hver jobb (overvåking, FortiGate, UniFi, Sikkerhet, skann, backup, DNS-synk, sertifikat) med tidsplan, siste kjøring og hvor lang tid den tok, neste kjøring, resultatet, og den nyeste advarselen fra systemloggen det siste døgnet. **Services** viser det som kjører hele tiden (nginx, PHP-FPM, PowerDNS) med tilstand, oppetid, minne og omstarter. **Under the hood** viser versjon, PHP, ledig disk, databasestørrelse, siste backup, når sertifikatet går ut og hvor mange agenter som er på nett. En rød prikk på **Status** i menyen betyr at noe har feilet, gul at noe bør sjekkes (f.eks. en timer som ikke er slått på og stopper ved omstart). Siden oppdaterer seg hvert minutt. Dataene samles av `linkportal-status.timer`, som kjører `systemctl show` som portalbrukeren hvert minutt (bare lesing) – webserveren får ikke kjøre kommandoer selv.
 - **What's new (Hva er nytt):** endringene i grove trekk, fra `CHANGELOG.md`. En rød prikk på Admin-knappen og i menyen viser at det har kommet en ny versjon siden du så sist.
 - **Hjelp:** små **?**-knapper ved valg og knapper som ikke sier seg selv – klikk for forklaring.
-- **Sårbarheter** har flyttet til egen side: **Sikkerhet** i toppmenyen. Se [Sikkerhet-siden](#sikkerhet-siden).
+- **Sårbarheter** har flyttet til egen side: **Security & EOL** i sidemenyen. Se [Sikkerhet-siden](#sikkerhet-siden).
 - **DNS** (når intern DNS er installert): legg til og slett soner, legg inn A- og CNAME-poster, og test oppslag mot DNS-serveren. Se [Intern DNS](#intern-dns).
 - **Data:** eksport og import av lenker (lim inn JSON, også fra den gamle portalen), gjenoppretting fra backup og oppdatering av MAC-produsentlisten.
 
@@ -613,7 +613,7 @@ Bruker du bare basic auth (ingen `--site-allow`), trenger du ikke `--agent-allow
 
 ## Overvåking (Monitor)
 
-Monitor-fanen viser overvåking som kjøres **fra serveren** av `linkportal-mon.timer`. Den kjører hvert minutt som brukeren `linkportal`, og går også når ingen har siden åpen.
+**Monitor & Map** viser overvåking som kjøres **fra serveren** av `linkportal-mon.timer`. Den kjører hvert minutt som brukeren `linkportal`, og går også når ingen har siden åpen.
 
 | Type | Sjekker | Oppe når |
 |---|---|---|
@@ -627,9 +627,9 @@ Monitor-fanen viser overvåking som kjøres **fra serveren** av `linkportal-mon.
   - Lenken «Monitor →» i Sikkerhet → Nettverksskann og på en enhet går rett til den verten.
 - **Egne sjekker** med vert, type, port, sti og intervall (30 s, 1, 2 eller 5 min).
 
-**I Monitor-fanen:** sjekkene er gruppert per lenkegruppe (UniFi-enheter per site), med det som er nede eller har advarsel øverst i hver gruppe. Hver sjekk viser status, svartid og sparkline, oppetidsstolper og hvor lenge statusen har vart. Klikk på en gruppe (eller Enter) for å klappe den sammen – da viser overskriften bare antall oppe/nede og vertene – eller bruk **Collapse all / Expand all**. Valget huskes i nettleseren; med søk eller filter vises alt.
+**I Monitor & Map:** sjekkene er gruppert per lenkegruppe (UniFi-enheter per site), med det som er nede eller har advarsel øverst i hver gruppe. Hver sjekk viser status, svartid og sparkline, oppetidsstolper og hvor lenge statusen har vart. Klikk på en gruppe (eller Enter) for å klappe den sammen – da viser overskriften bare antall oppe/nede og vertene – eller bruk **Collapse all / Expand all**. Valget huskes i nettleseren; med søk eller filter vises alt.
 
-**✦ Starlink** (underfane i Monitor, vises når en FortiGate har Starlink): ett fullt panel per parabol – tilgjengelighet, ping, blokkert andel, ned/opp, GPS og firmware, grafer for trafikk, ping og pakketap/hindringer, og himmelkartet med Rotation og Tilt. Velg periode (1 t–7 d); siden oppdaterer seg hvert minutt, og himmelkartet hentes høyst hvert 10. minutt. **FortiGate details** åpner hele brannmurvisningen. Direktelenke: `#monitor/starlink`, eller søk «Starlink» med Ctrl+K.
+**Starlink** (eget valg i sidemenyen, vises når en FortiGate har Starlink): ett fullt panel per parabol – tilgjengelighet, ping, blokkert andel, ned/opp, GPS og firmware, grafer for trafikk, ping og pakketap/hindringer, og himmelkartet med Rotation og Tilt. Velg periode (1 t–7 d); siden oppdaterer seg hvert minutt, og himmelkartet hentes høyst hvert 10. minutt. **FortiGate details** åpner hele brannmurvisningen. Direktelenke: `#monitor/starlink`, eller søk «Starlink» med Ctrl+K.
 
 **Oppetidsstolper:** én stolpe per halvtime siste 24 timer, eller per 6 timer siste 14 dager (velg med **24 h / 14 d** i kolonneoverskriften – valget huskes i nettleseren). Stolpen viser det verste som skjedde i perioden: grønn = oppe, gul = feilede sjekker eller advarsel, rød = nede, grå = unreachable, skravert = vedlikehold. Hold musa over en stolpe for tid og oppetid. Prosenten ved siden av regner ikke med feil i vedlikeholdsvinduer. Mønstre som «faller ut hver natt kl. 03» blir synlige med en gang. Klikk en rad for graf over svartid og tilgjengelighet (1 t, 6 t, 24 t eller 7 d) og hendelsene.
 
@@ -654,7 +654,7 @@ Monitor-fanen viser overvåking som kjøres **fra serveren** av `linkportal-mon.
 
 ## Sikkerhet-siden
 
-`security.php` (Portal · **Security** · Admin i toppmenyen) samler alt om sårbarheter på ett sted og krever admin-innlogging. Forsiden viser bare antall og karakter.
+`security.php` (**Security & EOL** i sidemenyen) samler alt om sårbarheter på ett sted og krever admin-innlogging. Forsiden viser bare antall og karakter.
 
 | Fane | Innhold |
 |---|---|

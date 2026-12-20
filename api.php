@@ -14,7 +14,10 @@ function fail(int $code, string $msg): never {
     exit;
 }
 function out(array $data): never {
-    echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+    // Delvis utdata heller enn et tomt svar (f.eks. NaN fra en enhet), men si fra i systemloggen så feilen ikke skjules
+    $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+    if (json_last_error() !== JSON_ERROR_NONE) json_partial_log('api ' . (string)($_GET['a'] ?? '?'));
+    echo $json;
     exit;
 }
 
