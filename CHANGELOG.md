@@ -2,6 +2,12 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.25.0 – 2026-12-20
+
+- **Incidents with root cause:** new **Monitor → Incidents** view (also in the side menu, with a red dot while something is down). Outages that start together, depend on each other or hit the same group are grouped into one incident, with the root cause (the check with no parent in the incident), a per-check Gantt chart, related FortiGate events (SD-WAN, Starlink, VPN, interfaces, HA) and the full timeline. Flapping within 5 minutes reopens the incident instead of creating a new one. The header shows count, ongoing, total downtime, MTTR (median), longest incident, the most unstable groups and most common root causes, plus a per-day strip (24 h / 7 d / 30 d / 90 d). Ongoing incidents also show as a banner at the top of Monitor.
+- **Starlink calendar:** each dish panel now has an hour × day heatmap for the last 30 or 90 days – **Outages**, **Obstruction** or **Ping** – with minutes out per day and an hour-of-day profile that calls out repeating patterns (for example an obstruction every evening at the same time). Backed by a compact hourly summary kept for 90 days, filled from existing history the first time.
+- **WAN failover timeline:** Starlink panels and FortiGate details show the share of WAN traffic per interface, link health per SD-WAN member (up / degraded / down) and dashed markers where traffic moved to another link, with a failover count and traffic share per link.
+
 ## 1.24.1 – 2026-12-20
 
 - **No silent data loss in JSON:** when a value cannot be sent as JSON (for example NaN from a Starlink dish), the portal still answers, but now writes a warning to the System log (at most once an hour per place), so the problem does not go unnoticed.

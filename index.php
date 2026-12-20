@@ -175,9 +175,11 @@ page_head('Overview', '', $right, [
 <section id="v-monitor" hidden>
   <nav class="seg mon-tabs" data-subnav="monitor" aria-label="Monitor">
     <button type="button" data-sub="checks" class="on"><?= icon('pulse') ?> Checks</button>
+    <button type="button" data-sub="incidents"><?= icon('warn') ?> Incidents</button>
     <button type="button" data-sub="starlink" id="mon-tab-sl" hidden>✦ Starlink</button>
   </nav>
   <div data-pane="monitor-checks">
+  <a class="inc-banner" id="inc-banner" href="#monitor/incidents" hidden></a>
   <p class="flash warn small" id="mon-stale" hidden>Monitoring has not run in the last 10 minutes. Check that <code>linkportal-mon.timer</code> is running (<code>sudo ./install.sh</code> sets it up).</p>
   <div class="card mon-topo-card" id="mon-topo-card" hidden>
     <div class="topo-head">
@@ -213,6 +215,21 @@ page_head('Overview', '', $right, [
       </table>
     </div>
   </div>
+  </div>
+  <div data-pane="monitor-incidents" hidden>
+    <div class="sl-top-bar">
+      <div class="mon-sum" id="inc-sum">…</div>
+      <div class="inc-tools">
+        <div class="seg" id="inc-filter"><button type="button" data-f="all" class="on">All</button><button type="button" data-f="major">Major</button><button type="button" data-f="maint">Incl. maintenance</button></div>
+        <div class="seg" id="inc-range"><button type="button" data-r="24h">24 h</button><button type="button" data-r="7d">7 d</button><button type="button" data-r="30d" class="on">30 d</button><button type="button" data-r="90d">90 d</button></div>
+      </div>
+    </div>
+    <div class="inc-grid">
+      <div class="card inc-kpis" id="inc-kpis"></div>
+      <div class="card inc-side" id="inc-side"></div>
+    </div>
+    <div class="card inc-strip-card"><div class="inc-strip-head"><b>Incidents per day</b><span class="muted small" id="inc-strip-meta"></span></div><div id="inc-strip" class="inc-strip"></div></div>
+    <div id="inc-list"></div>
   </div>
   <div data-pane="monitor-starlink" hidden>
     <div class="sl-top-bar">
