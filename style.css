@@ -1958,3 +1958,54 @@ body:not(.locked) .lmeta .lms:empty { display:none; }
 .fab-ports i.u.poe { background:var(--up); box-shadow:inset 0 0 0 2px color-mix(in srgb, var(--wn) 70%, transparent); }
 .fd-sec .fab-mon { margin-left:8px; vertical-align:middle; text-transform:none; letter-spacing:0; }
 @media (max-width:640px) { .fab-t th:nth-child(3), .fab-t td:nth-child(3), .fab-t th:nth-last-child(2), .fab-t td:nth-last-child(2) { display:none; } }
+/* Fleet: alt utstyr i én liste */
+.fl-head { display:flex; flex-direction:column; gap:8px; margin-bottom:12px; }
+.fl-kpis { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:10px; }
+.fl-kpi { display:flex; flex-direction:column; gap:2px; align-items:flex-start; text-align:left; padding:12px 14px; border-radius:14px; background:var(--card); border:1px solid var(--line); color:var(--fg); cursor:pointer; font:inherit; }
+.fl-kpi b { font-size:24px; line-height:1.1; font-variant-numeric:tabular-nums; }
+.fl-kpi span { font-size:12.5px; }
+.fl-kpi small { color:var(--up); font-size:11.5px; }
+.fl-kpi.wn small { color:var(--wn); } .fl-kpi.dn small { color:var(--dn); } .fl-kpi.dn { border-color:color-mix(in srgb, var(--dn) 45%, var(--line)); }
+.fl-kpi.on { outline:2px solid var(--blue); outline-offset:-2px; }
+.fl-kpi.pin { cursor:default; } .fl-kpi.pin small { color:var(--mut); }
+.fl-hint { margin:0; }
+.fl-tools { flex-wrap:wrap; gap:8px; }
+.fl-card { padding:0; overflow-x:auto; }
+.fl-tbl { width:100%; }
+.fl-tbl td { vertical-align:top; }
+.fl-row { cursor:pointer; }
+.fl-row:hover td { background:var(--hov); }
+.fl-row.lv-dn td:first-child { box-shadow:inset 3px 0 0 var(--dn); } .fl-row.lv-wn td:first-child { box-shadow:inset 3px 0 0 var(--wn); }
+.fl-star { width:34px; text-align:center; }
+.fl-pin { background:none; border:0; padding:2px 6px; font-size:17px; line-height:1; color:var(--line); cursor:pointer; border-radius:6px; }
+.fl-pin:hover { color:var(--mut); background:var(--hov); }
+.fl-pin.on { color:#f5b301; }
+.fl-name { font-weight:600; }
+.fl-m { display:flex; flex-wrap:wrap; gap:4px 12px; font-size:12.5px; font-variant-numeric:tabular-nums; }
+.fl-m small { color:var(--mut); margin-right:2px; }
+.fl-m .lv-dn { color:var(--dn); } .fl-m .lv-wn { color:var(--wn); } .fl-m .lv-ok { color:var(--up); }
+.fl-sl { font-size:11px; } .fl-sl.lv-dn { color:var(--dn); } .fl-sl.lv-wn { color:var(--wn); } .fl-sl.lv-ok { color:var(--up); }
+.fl-tbl .tag.sev-critical, .fl-tbl .tag.sev-high, .fl-tbl .tag.sev-medium, .fl-tbl .tag.sev-low { color:var(--sev); background:var(--sevb); }
+.fl-tbl .tag .i { width:12px; height:12px; vertical-align:-2px; }
+.fl-more { display:block; margin-top:8px; color:var(--blue); text-decoration:none; }
+.fl-more:hover { text-decoration:underline; }
+@media (max-width:760px) {
+  .fl-tbl thead { display:none; }
+  .fl-tbl tr { display:grid; grid-template-columns:34px 1fr; padding:8px 4px; border-bottom:1px solid var(--line); }
+  .fl-tbl td { border:0; padding:2px 6px; }
+  .fl-tbl td.fl-star { grid-row:span 6; }
+  .fl-tbl td.r { text-align:left; }
+}
+/* Synology / Proxmox */
+.sh-main { grid-template-columns:minmax(0, 1.2fr) minmax(0, 1fr); }
+.sh-vols { display:flex; flex-direction:column; gap:8px; justify-content:center; }
+.sh-vol { display:grid; grid-template-columns:minmax(60px, auto) 1fr auto; gap:8px; align-items:center; }
+.sh-vol .uf-bar { margin:0; }
+.fw-mini span.muted { display:block; font-size:11px; }
+.sh-probs { margin:4px 0 8px; }
+.fd-grid > .fd-wide2 { grid-column:1 / -1; }
+.fl-pin { color:var(--mut); opacity:.4; }
+.fl-pin:hover { opacity:1; }
+.fl-pin.on { opacity:1; }
+.fl-tools .seg { max-width:100%; overflow-x:auto; scrollbar-width:none; }
+.fl-tools .seg button { white-space:nowrap; }

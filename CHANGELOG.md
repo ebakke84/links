@@ -2,6 +2,12 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.29.0 – 2026-12-21
+
+- **Fleet:** a new view (side menu, `#fleet`, Ctrl+K) that lists everything across platforms – each FortiGate (with Starlink status, FortiSwitch and FortiAP), UniFi site, Meraki network, Synology NAS and Proxmox host – with status, the first problem in plain text, key figures, open security findings (count and worst severity only) and age of the data. Search by name, site, IP, model or problem; filter by platform, **✦ Starlink**, **Issues** or **On Overview**; click a row for the usual detail modal. Built only from the collectors' caches, so it scales to hundreds of sites.
+- **★ choose what is on the Overview:** star items in Fleet to put them on the front page. UniFi and Meraki are chosen per site/network (the fleet cards show only starred sites, with “+ N more in Fleet”), FortiGate and Synology/Proxmox per device. Only starred FortiGates are polled live every 10 s. First run: all FortiGates and Synology/Proxmox, and UniFi/Meraki only when there are 12 or fewer sites in total.
+- **Synology NAS and Proxmox VE over SNMP** (`Admin → Synology & Proxmox`, SNMPv3 or v2c, `linkportal-snmp.timer` every minute): CPU, memory, volumes, network, uptime; Synology model, DSM version and pending update, system/power/fan status, temperature, disks and storage pools; Proxmox host over SNMP plus an optional read-only API token (PVEAuditor) for Proxmox VE version, nodes, VMs/containers, pending package updates and ZFS health. Front-page cards, a detail modal with history and events, Monitoring checks (hosts, optionally VMs that depend on their host) and a Security source with assets and findings (DSM update, degraded/crashed storage, failed disks, hardware faults, Proxmox updates, ZFS health, Proxmox VE end of life from endoflife.date).
+
 ## 1.28.0 – 2026-12-21
 
 - **FortiSwitch and FortiAP via FortiGate:** switches and access points managed by a FortiGate (FortiLink / wireless controller) are now read over the existing SNMPv3 user once a minute (`fgSwDeviceTable`, `fgSwPortTable`, `fgWcWtpConfigWtpTable`, `fgWcWtpSessionTable`) – no extra key or FortiGate configuration. The FortiGate card shows `FortiSwitch n/n · FortiAP n/n · clients`, and the detail modal lists switches (platform, IP, firmware, port map with PoE, CPU/memory) and APs (model, IP, firmware, Wi-Fi clients, uptime). Offline/online, new, removed and firmware changes are logged as FortiGate events (and show as network context in Incidents).

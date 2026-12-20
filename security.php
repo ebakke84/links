@@ -233,7 +233,7 @@ if ($a !== '') {
             case 'vendor_save':
                 require_once __DIR__ . '/fgt_vulns.php';
                 $nh = (int)($_POST['nvd_hours'] ?? 24);
-                sec_save_settings(['feeds' => ['fortios' => isset($_POST['fortios']), 'unifi' => isset($_POST['unifi']), 'meraki' => isset($_POST['meraki']), 'eol' => isset($_POST['eol']), 'nvd_hours' => in_array($nh, FGTV_TTLS, true) ? $nh : 24] + sec_settings()['feeds']]);
+                sec_save_settings(['feeds' => ['fortios' => isset($_POST['fortios']), 'unifi' => isset($_POST['unifi']), 'meraki' => isset($_POST['meraki']), 'snmp' => isset($_POST['snmp']), 'eol' => isset($_POST['eol']), 'nvd_hours' => in_array($nh, FGTV_TTLS, true) ? $nh : 24] + sec_settings()['feeds']]);
                 if (isset($_POST['nvd_clear'])) nvd_key_save('');
                 elseif (trim((string)($_POST['nvd_key'] ?? '')) !== '') nvd_key_save(trim((string)$_POST['nvd_key']));
                 lplog('sikkerhet', 'info', 'Vendor vulnerability settings saved');
@@ -1049,6 +1049,7 @@ elseif ($t === 'innst'):
         <span class="muted small">Status: <?= unifi_vendor_status() ?></span></span></label>
       <label class="check wide"><input type="checkbox" name="meraki" <?= ($ss['feeds']['meraki'] ?? true) ? 'checked' : '' ?>> <span><strong>Cisco Meraki</strong> – devices alerting or out of sync with configured firmware, from the accounts under <a href="admin.php?p=meraki">Admin → Meraki</a>.
         <span class="muted small">Status: <?= meraki_vendor_status() ?></span></span></label>
+      <label class="check wide"><input type="checkbox" name="snmp" <?= ($ss['feeds']['snmp'] ?? true) ? 'checked' : '' ?>> <span><strong>Synology &amp; Proxmox</strong> – DSM updates, failed disks, degraded RAID, power/fan faults, Proxmox package updates, ZFS pool health and Proxmox VE end of life, from the hosts under <a href="admin.php?p=snmp">Admin → Synology &amp; Proxmox</a>.</span></label>
       <label>Check FortiOS against NVD every<select name="nvd_hours"><?php foreach (FGTV_TTLS as $hh): ?><option value="<?= $hh ?>" <?= (int)($ss['feeds']['nvd_hours'] ?? 24) === $hh ? 'selected' : '' ?>><?= $hh ?> hours</option><?php endforeach; ?></select></label>
       <label>NVD API key (optional)<input name="nvd_key" class="mono" autocomplete="off" placeholder="<?= nvd_key() !== '' ? 'Saved – leave blank to keep it' : 'Not set – works without, just slower' ?>"></label>
       <?php if (nvd_key() !== ''): ?><label class="check wide"><input type="checkbox" name="nvd_clear"> Remove the saved API key</label><?php endif; ?>

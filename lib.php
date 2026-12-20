@@ -155,7 +155,7 @@ function dash_clean($in): ?array {
     foreach (array_slice($in['items'], 0, 300) as $it) {
         if (!is_array($it) || !is_string($it['id'] ?? null)) continue;
         $id = str_cut(trim($it['id']), 160);
-        if ($id === '' || isset($seen[$id]) || !preg_match('/^(fgt|unifi|meraki|grp|status|vuln|vpn)(:|$)/', $id)) continue;
+        if ($id === '' || isset($seen[$id]) || !preg_match('/^(fgt|unifi|meraki|snmp|grp|status|vuln|vpn)(:|$)/', $id)) continue;
         $seen[$id] = true;
         $w = (int)($it['w'] ?? 6);
         $hgt = isset($it['hgt']) && $it['hgt'] !== null ? max(80, min(2000, (int)$it['hgt'])) : null;
@@ -340,7 +340,7 @@ function flash(?string $msg = null, string $type = 'ok') {
 // ---------------------------------------------------------------------
 const LOG_KEEP_DAYS = 30;
 const LOG_SOURCES = ['admin' => 'Admin', 'sikkerhet' => 'Security', 'skann' => 'Network scan', 'agent' => 'Agents',
-                     'fortigate' => 'FortiGate', 'unifi' => 'UniFi', 'meraki' => 'Meraki', 'monitor' => 'Monitoring', 'dns' => 'DNS', 'system' => 'System'];
+                     'fortigate' => 'FortiGate', 'unifi' => 'UniFi', 'meraki' => 'Meraki', 'snmp' => 'Synology & Proxmox', 'monitor' => 'Monitoring', 'dns' => 'DNS', 'system' => 'System'];
 const LOG_LEVELS = ['info' => 'Info', 'ok' => 'OK', 'warn' => 'Warning', 'err' => 'Error'];
 
 /**
@@ -681,12 +681,14 @@ function page_head(string $title, string $nav = '', string $right = '', array $o
         <div class="rail-lbl">Workspace</div>
         <?php if ($page === 'portal'): ?>
         <button type="button" class="rail-item on" data-view="links" title="Overview"><?= icon('grid') ?><span class="rail-txt">Overview</span></button>
+        <button type="button" class="rail-item" data-view="fleet" title="Fleet – all devices and sites"><?= icon('site') ?><span class="rail-txt">Fleet</span><span class="nb-dot dn" id="rail-fleet-dot" hidden title="Something is down"></span></button>
         <button type="button" class="rail-item" data-view="monitor" data-vsub="checks" title="Monitor &amp; Map"><?= icon('pulse') ?><span class="rail-txt">Monitor &amp; Map</span></button>
         <button type="button" class="rail-item" data-view="monitor" data-vsub="incidents" title="Incidents"><?= icon('warn') ?><span class="rail-txt">Incidents</span><span class="nb-dot dn" id="rail-inc-dot" hidden title="Ongoing incident"></span></button>
         <button type="button" class="rail-item" id="rail-starlink" data-view="monitor" data-vsub="starlink" title="Starlink"<?= $railStarlink ? '' : ' hidden' ?>><?= icon('dish') ?><span class="rail-txt">Starlink</span></button>
         <button type="button" class="rail-item" data-view="tools" title="NetOps &amp; Tools"><?= icon('term') ?><span class="rail-txt">NetOps &amp; Tools</span></button>
         <?php else: ?>
         <a class="rail-item" href="index.php#links" title="Overview"><?= icon('grid') ?><span class="rail-txt">Overview</span></a>
+        <a class="rail-item" href="index.php#fleet" title="Fleet – all devices and sites"><?= icon('site') ?><span class="rail-txt">Fleet</span></a>
         <a class="rail-item" href="index.php#monitor/checks" title="Monitor &amp; Map"><?= icon('pulse') ?><span class="rail-txt">Monitor &amp; Map</span></a>
         <a class="rail-item" href="index.php#monitor/incidents" title="Incidents"><?= icon('warn') ?><span class="rail-txt">Incidents</span></a>
         <?php if ($railStarlink): ?><a class="rail-item" href="index.php#monitor/starlink" title="Starlink"><?= icon('dish') ?><span class="rail-txt">Starlink</span></a><?php endif; ?>

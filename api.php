@@ -187,7 +187,7 @@ if ($api === 'mon_mute') {
         out(['status' => 'ok', 'muted' => false]);
     }
     $mins = max(15, min(1440, (int)($in['minutes'] ?? 60)));
-    $scope = in_array($m['src'] ?? '', ['unifi', 'meraki', 'fortinet'], true) && $m['name'] !== '' ? $m['name'] : ($m['host'] !== '' ? $m['host'] : $m['name']);
+    $scope = in_array($m['src'] ?? '', ['unifi', 'meraki', 'fortinet', 'snmp'], true) && $m['name'] !== '' ? $m['name'] : ($m['host'] !== '' ? $m['host'] : $m['name']);
     $label = $m['name'] !== '' ? $m['name'] : mon_target($m);
     $from = date('Y-m-d H:i', time() - 30);
     $to = date('Y-m-d H:i', time() + $mins * 60);
@@ -249,9 +249,48 @@ if ($api === 'meraki_net') {
     out($d);
 }
 
+// ---------------------------------------------------------------------
+//  Fleet: alt utstyr fra alle plattformer (fra bufferne), og stjerner til forsiden
+// ---------------------------------------------------------------------
+if ($api === 'fleet') {
+    require_once __DIR__ . '/sec_core.php';
+    require __DIR__ . '/fleet.php';
+    out(['rows' => fleet_rows(), 'ts' => time()]);
+}
+if ($api === 'pin') {
+    if ($method !== 'POST') fail(405, 'Only POST');
+    require __DIR__ . '/fleet.php';
+    $in = json_decode((string)file_get_contents('php://input'), true);
+    if (!is_array($in) || !is_string($in['id'] ?? null)) fail(400, 'Invalid format');
+    try { $p = pins_set($in['id'], !empty($in['on'])); } catch (InvalidArgumentException $e) { fail(400, $e->getMessage()); }
+    out(['status' => 'ok', 'pinned' => isset($p[$in['id']]), 'count' => count($p)]);
+}
+
+// ---------------------------------------------------------------------
+//  Synology / Proxmox – fra bufferen til linkportal-snmp.timer (ingen SNMP herfra)
+// ---------------------------------------------------------------------
+if ($api === 'snmphosts') {
+    require __DIR__ . '/fleet.php';
+    $pins = pins_all();
+    out(['hosts' => array_values(array_map('snmph_view', array_filter(snmph_hosts(), fn($h) => isset($pins['snmp:' . $h['id']]))))]);
+}
+if ($api === 'snmp_detail') {
+    require __DIR__ . '/snmphost.php';
+    $h = snmph_hosts()[(string)($_GET['id'] ?? '')] ?? null;
+    if (!$h) fail(404, 'Unknown host');
+    $ranges = ['1h' => 3600, '6h' => 21600, '24h' => 86400, '7d' => 7 * 86400];
+    $sec = $ranges[$_GET['range'] ?? '24h'] ?? 86400;
+    out(['host' => snmph_view($h), 'hist' => snmph_history($h['id'], $sec), 'events' => snmph_events($h['id'], time() - $sec), 'range' => $sec]);
+}
+
 if ($api === 'fgt') {
     require __DIR__ . '/fortigate.php';
-    $devs = fgt_devices();
+    require __DIR__ . '/fleet.php';
+    // Forsiden: bare stjernemerkede (hver av dem spørres over SNMP). Starlink-visningen: alle med Starlink.
+    $pins = pins_all();
+    $devs = ($_GET['scope'] ?? '') === 'starlink'
+        ? array_values(array_filter(fgt_devices(), fn($d) => (bool)fgt_starlink($d)))
+        : array_values(array_filter(fgt_devices(), fn($d) => isset($pins['fgt:' . $d['id']])));
     out(['devices' => array_map('fgt_status', $devs), 'interval' => max(5, (int)setting('fgt_interval', 10))]);
 }
 
