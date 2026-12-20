@@ -2,6 +2,10 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.26.0 – 2026-12-20
+
+- **UniFi Site Manager Cloud API (`unifi.ui.com`):** under **Admin → UniFi** you can now add a **UniFi Site Manager (`api.ui.com`)** API key in addition to direct local controllers. One read-only key from `unifi.ui.com` automatically discovers all UniFi OS consoles, sites and devices attached to your Ubiquiti account (even remote sites behind Starlink/CGNAT without VPN or port forwarding) and feeds Overview **UniFi Fleet**, **VPN Map** site linking, **Monitoring** (with gateway dependencies), **UniFi history** and **Security** firmware findings. Sites named `Default` automatically use their console name so multiple locations stay distinct.
+
 ## 1.25.0 – 2026-12-20
 
 - **Incidents with root cause:** new **Monitor → Incidents** view (also in the side menu, with a red dot while something is down). Outages that start together, depend on each other or hit the same group are grouped into one incident, with the root cause (the check with no parent in the incident), a per-check Gantt chart, related FortiGate events (SD-WAN, Starlink, VPN, interfaces, HA) and the full timeline. Flapping within 5 minutes reopens the incident instead of creating a new one. The header shows count, ongoing, total downtime, MTTR (median), longest incident, the most unstable groups and most common root causes, plus a per-day strip (24 h / 7 d / 30 d / 90 d). Ongoing incidents also show as a banner at the top of Monitor.

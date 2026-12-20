@@ -8,6 +8,14 @@
 document.getElementById('maint-kind')?.addEventListener('change', (ev) => {
   ev.target.form.querySelectorAll('[data-kind]').forEach((el) => { el.hidden = el.dataset.kind !== ev.target.value; });
 });
+document.getElementById('unifi-type')?.addEventListener('change', (ev) => {
+  const t = ev.target.value;
+  ev.target.form.querySelectorAll('[data-utype]').forEach((el) => { el.hidden = el.dataset.utype !== t; });
+  const u = document.getElementById('unifi-url');
+  if (u) u.required = t === 'local';
+  const k = document.getElementById('unifi-key');
+  if (k && k.required) k.placeholder = t === 'cloud' ? (k.dataset.phCloud || '') : (k.dataset.phLocal || '');
+});
 // Stolper med bredde fra data-w (prosent) – CSP tillater ikke style="" i HTML
 document.querySelectorAll('.src-track i[data-w]').forEach((el) => { el.style.width = el.dataset.w + '%'; });
 document.getElementById('theme')?.addEventListener('click', () => {

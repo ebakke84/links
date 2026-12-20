@@ -985,19 +985,21 @@ end</pre>
 <?php elseif ($p === 'unifi'):
     $ucs = unifi_controllers();
     $uedit = $ucs[(string)($_GET['id'] ?? '')] ?? null;
+    $utype = ($uedit['type'] ?? 'local') === 'cloud' ? 'cloud' : 'local';
     $us = unifi_settings();
     $upub = array_column(unifi_public(), null, 'id'); ?>
 <div class="card">
-  <h2>UniFi controllers <span class="muted">– status on the front page, devices in monitoring</span> <?= help("The portal reads the controllers every " . ($us['interval'] / 60) . " min (linkportal-unifi.timer) through the official UniFi Network Integration API. It only reads: sites, devices (name, model, IP, state, firmware) and the number of clients.\nThe devices are added to Monitoring, so you get notifications when something goes offline – with dependencies (an AP behind a gateway that is down is “unreachable”) and maintenance windows.\nDevices with a firmware update also show up as findings in Security.") ?></h2>
+  <h2>UniFi controllers <span class="muted">– status on the front page, devices in monitoring</span> <?= help("The portal reads the controllers every " . ($us['interval'] / 60) . " min (linkportal-unifi.timer) through either the local UniFi Network Integration API or the UniFi Site Manager Cloud API (api.ui.com). It only reads: sites, devices (name, model, IP, state, firmware) and the number of clients.\nThe devices are added to Monitoring, so you get notifications when something goes offline – with dependencies (an AP behind a gateway that is down is “unreachable”) and maintenance windows.\nDevices with a firmware update also show up as findings in Security.") ?></h2>
   <?php if (!$ucs): ?><p class="muted small">No controllers yet. Add one below.</p><?php else: ?>
   <table class="list admin">
-    <thead><tr><th>Name</th><th>Address</th><th class="r">Sites</th><th class="r">Online</th><th class="r">Clients</th><th>Status</th><th></th></tr></thead>
+    <thead><tr><th>Name</th><th>Source / Address</th><th class="r">Sites</th><th class="r">Online</th><th class="r">Clients</th><th>Status</th><th></th></tr></thead>
     <tbody>
     <?php foreach ($ucs as $id => $c): $x = $upub[$id] ?? ['sites' => [], 'fetched' => 0, 'error' => '', 'stale' => true];
+        $isCloud = unifi_is_cloud($c);
         $tot = array_sum(array_column($x['sites'], 'devices')); $on = array_sum(array_column($x['sites'], 'online'));
         $cl = array_filter(array_column($x['sites'], 'clients'), fn($v) => $v !== null); ?>
       <tr><td><strong><?= h($c['name']) ?></strong></td>
-        <td class="mono small"><?= h($c['url']) ?><?= empty($c['verify']) ? ' <span class="tag" title="The certificate is not verified">no TLS check</span>' : '' ?></td>
+        <td class="mono small"><?php if ($isCloud): ?><span class="tag">Site Manager</span> <?= h($c['url'] ?: UNIFI_CLOUD_URL) ?><?php else: ?><?= h($c['url']) ?><?= empty($c['verify']) ? ' <span class="tag" title="The certificate is not verified">no TLS check</span>' : '' ?><?php endif; ?></td>
         <td class="r small"><?= $x['fetched'] ? count($x['sites']) : '–' ?></td>
         <td class="r small"><?= $x['fetched'] ? "$on / $tot" : '–' ?></td>
         <td class="r small"><?= $cl ? array_sum($cl) : '–' ?></td>
@@ -1020,10 +1022,16 @@ end</pre>
   <form method="post" class="grid c4" autocomplete="off">
     <?= csrf_field() ?><input type="hidden" name="a" value="unifi_save"><input type="hidden" name="p" value="unifi">
     <?php if ($uedit): ?><input type="hidden" name="id" value="<?= h($uedit['id']) ?>"><?php endif; ?>
-    <label>Name<input name="name" required maxlength="60" value="<?= h($uedit['name'] ?? '') ?>" placeholder="E.g. HostiFi or Office UDM"></label>
-    <label>Address<input name="url" required class="mono" value="<?= h($uedit['url'] ?? '') ?>" placeholder="https://unifi.example.com"></label>
-    <label class="s2">API key<input name="key" class="mono" autocomplete="off" <?= $uedit ? '' : 'required' ?> placeholder="<?= $uedit ? 'Saved – leave blank to keep it' : 'X-API-KEY from UniFi Network' ?>"></label>
-    <label class="check wide"><input type="checkbox" name="verify" <?= !$uedit || !empty($uedit['verify']) ? 'checked' : '' ?>> Verify the certificate <span class="muted">(untick for a console with a self-signed certificate on the local network)</span></label>
+    <label>Type<select name="type" id="unifi-type">
+      <option value="local" <?= $utype === 'local' ? 'selected' : '' ?>>Local controller (Integration API)</option>
+      <option value="cloud" <?= $utype === 'cloud' ? 'selected' : '' ?>>UniFi Site Manager (unifi.ui.com)</option>
+    </select></label>
+    <label>Name<input name="name" required maxlength="60" value="<?= h($uedit['name'] ?? '') ?>" placeholder="E.g. Home UDM or UniFi Cloud"></label>
+    <label class="s2" data-utype="local"<?= $utype === 'cloud' ? ' hidden' : '' ?>>Address<input name="url" id="unifi-url" <?= $utype === 'local' ? 'required ' : '' ?>class="mono" value="<?= h($utype === 'local' ? ($uedit['url'] ?? '') : '') ?>" placeholder="https://unifi.example.com"></label>
+    <label class="s2" data-utype="cloud"<?= $utype === 'local' ? ' hidden' : '' ?>>Endpoint<input class="mono" value="https://api.ui.com" disabled></label>
+    <label class="wide">API key<input name="key" id="unifi-key" class="mono" autocomplete="off" <?= $uedit ? '' : 'required' ?> data-ph-local="X-API-KEY from UniFi Network" data-ph-cloud="API key from unifi.ui.com" placeholder="<?= $uedit ? 'Saved – leave blank to keep it' : ($utype === 'cloud' ? 'API key from unifi.ui.com' : 'X-API-KEY from UniFi Network') ?>"></label>
+    <label class="check wide" data-utype="local"<?= $utype === 'cloud' ? ' hidden' : '' ?>><input type="checkbox" name="verify" <?= !$uedit || !empty($uedit['verify']) ? 'checked' : '' ?>> Verify the certificate <span class="muted">(untick for a console with a self-signed certificate on the local network)</span></label>
+    <p class="muted small wide" data-utype="cloud"<?= $utype === 'local' ? ' hidden' : '' ?>>Reads all consoles, sites and devices attached to the Ubiquiti account via <code>api.ui.com</code> (TLS verified, read-only). Works across remote sites even behind CGNAT/Starlink without VPN.</p>
     <div class="wide form-actions"><button class="btn primary"><?= $uedit ? 'Save' : 'Add and read' ?></button><?php if ($uedit): ?> <a class="btn ghost" href="?p=unifi">Cancel</a><?php endif; ?></div>
   </form>
   <p class="muted small">The API key is stored only on the server (in <code>unifi.json</code> in the data directory) and is never sent to the browser.</p>
@@ -1049,13 +1057,19 @@ end</pre>
 <div class="sec-col">
   <div class="card">
     <h2>Create an API key</h2>
+    <p class="small"><strong>UniFi Site Manager (unifi.ui.com – recommended for multi-site / remote):</strong></p>
     <ol class="small steps">
-      <li>UniFi OS console (UDM, UCG, Cloud Key, UniFi OS Server): <strong>UniFi Network → Settings → Control Plane → Integrations</strong>.</li>
-      <li>Self-hosted Network Application / HostiFi: <strong>Settings → Integrations</strong>.</li>
-      <li><strong>Create API Key</strong>, give it a name (e.g. <em>Link Portal</em>) and copy it – it is shown only once.</li>
-      <li>Paste it above. The address is the one you open UniFi with, without a path – the portal finds the API itself.</li>
+      <li>Sign in at <strong>unifi.ui.com</strong> with the Console Owner account.</li>
+      <li>Open <strong>API</strong> in the left menu (or <strong>Settings → API Keys</strong>) and click <strong>Create API Key</strong>.</li>
+      <li>Copy the key (shown only once), choose <em>UniFi Site Manager</em> above and paste it.</li>
     </ol>
-    <p class="muted small">Needs UniFi Network 9.0 or newer. The key has the rights of the admin who created it; the portal only reads.</p>
+    <p class="small"><strong>Local controller (Integration API – UniFi Network 9.0+):</strong></p>
+    <ol class="small steps">
+      <li>UniFi OS console (UDM, UCG, Cloud Key): <strong>UniFi Network → Settings → Control Plane → Integrations</strong>.</li>
+      <li>Self-hosted Network Application / HostiFi: <strong>Settings → Integrations</strong>.</li>
+      <li>Create an API key, enter the controller address without a path and paste the key above.</li>
+    </ol>
+    <p class="muted small">The key has the rights of the account/admin who created it; the portal only reads.</p>
   </div>
 </div>
 </div>
