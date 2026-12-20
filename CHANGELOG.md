@@ -2,6 +2,13 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.28.0 – 2026-12-21
+
+- **FortiSwitch and FortiAP via FortiGate:** switches and access points managed by a FortiGate (FortiLink / wireless controller) are now read over the existing SNMPv3 user once a minute (`fgSwDeviceTable`, `fgSwPortTable`, `fgWcWtpConfigWtpTable`, `fgWcWtpSessionTable`) – no extra key or FortiGate configuration. The FortiGate card shows `FortiSwitch n/n · FortiAP n/n · clients`, and the detail modal lists switches (platform, IP, firmware, port map with PoE, CPU/memory) and APs (model, IP, firmware, Wi-Fi clients, uptime). Offline/online, new, removed and firmware changes are logged as FortiGate events (and show as network context in Incidents).
+- **Monitoring with the FortiGate as parent:** the FortiGate itself becomes a check (answering SNMP), and every authorized FortiSwitch and every FortiAP that has been connected becomes a check depending on it, so a FortiGate outage shows switches and APs as *Unreachable* instead of an alarm storm. Choose under **Admin → FortiGate → Add to Monitoring** (all / FortiGate and FortiSwitch only / nothing); maintenance windows match `fortinet` or the FortiGate's name.
+- **Security:** FortiSwitches and FortiAPs are registered as assets with model, serial and firmware.
+- **Fix:** turning single Meraki devices off in Monitoring was not remembered (the setting was dropped when monitors.json was saved).
+
 ## 1.27.0 – 2026-12-20
 
 - **Cisco Meraki monitoring (`Admin → Meraki`):** monitor all Meraki organizations your Dashboard API key has access to (or an optional list of organization IDs) via the official **Meraki Dashboard API v1** (`https://api.meraki.com/api/v1`, with automatic regional `n*.meraki.com` shard redirects, `Link`-header pagination and `429 Retry-After` handling). Adds **Meraki Fleet** cards on Overview (with per-network health bars, WAN uplink pills and click-through device/uplink detail modals), automatic **Monitoring** checks with MX/Z/MG gateway dependencies and maintenance windows, a **Security & EOL** source (`sources/meraki.php`) for alerting devices and out-of-sync firmware, and `linkportal-meraki.timer` in `install.sh`.

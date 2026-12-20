@@ -362,6 +362,19 @@ Klikk på et brannmurkort for detaljvinduet:
 
 Historikken samles av `linkportal-fgt.timer` (systemd, hvert minutt, kjører som portalens bruker) uavhengig av om noen har siden åpen. Hver brannmur hentes i sin egen prosess, parallelt (inntil 8 samtidig), så noen få som ikke svarer ikke forsinker de andre. En brannmur som ikke er ferdig etter 48 sekunder, stoppes og logges. Den lagres i 7 dager i `/var/lib/linkportal/fgt-hist/` (rundt 1–2 MB per brannmur).
 
+### FortiSwitch og FortiAP
+
+Svitsjer og aksesspunkter som FortiGate styrer (FortiLink og den innebygde trådløskontrolleren), leses over **den samme SNMPv3-brukeren** – ingen ekstra nøkkel eller oppsett på brannmuren. `linkportal-fgt.timer` henter dem én gang i minuttet sammen med resten og lagrer dem i `fgt-hist/<id>/fabric.json`; forsiden leser bare filen, så oppdateringen hvert 10. sekund gir ingen ekstra SNMP-trafikk.
+
+- **Hva som leses:** FortiSwitch fra `fgSwDeviceTable` (navn, serienummer, plattform og fastvare, IP, status, autorisert, CPU og minne – FortiOS 6.4+) og porttabellen `fgSwPortTable` (oppe/nede, hastighet og PoE-effekt per port – FortiOS 7.0.1+). FortiAP fra `fgWcWtpConfigWtpTable` (navn og plassering) og `fgWcWtpSessionTable` (modell, IP, fastvare, CAPWAP-status, antall Wi-Fi-klienter, oppetid, CPU og minne).
+- **Brannmurkortet:** en rad med `FortiSwitch 2/2 · FortiAP 3/3 · 29 clients` når noe er tilkoblet (rød når noe er nede).
+- **Detaljvinduet:** tabeller for svitsjer (med et lite portkart – grønn = oppe, gul kant = PoE) og AP-er, og **Open in Monitor**.
+- **Hendelser:** «FortiSwitch … went offline / is online again», «FortiAP …», ny enhet, ny fastvare og «was removed from the FortiGate» – i hendelseslisten, systemloggen og som nettverkshendelser i **Incidents**.
+- **Overvåking:** FortiGate-en (svarer på SNMP) blir en egen sjekk, og hver autoriserte svitsj og hver AP som har vært tilkoblet, blir sjekker med FortiGate-en som forelder – svarer ikke FortiGate-en, blir de *Unreachable* i stedet for å sende hvert sitt varsel. Velg under **Admin → FortiGate → Display → Add to Monitoring** (alt / bare FortiGate og FortiSwitch / ingenting). Enkeltenheter slås av i Monitoring som andre automatiske sjekker. I et vedlikeholdsvindu dekker `fortinet` eller FortiGate-ens navn dem.
+- **Sikkerhet:** svitsjene og AP-ene registreres i enhetsoversikten med modell, serienummer og fastvare (kilden FortiOS, som krever at FortiOS-feeden eller EOL er slått på).
+- **Robusthet:** en tom tabell (for eksempel et tidsavbrudd midt i en SNMP-walk) godtas først etter 5 målinger på rad; frem til da beholdes forrige liste og Monitoring hopper over enhetene, så det kommer ikke falske «fjernet»-varsler. AP-er som bare er konfigurert, men aldri har vært tilkoblet, vises som *not connected* og overvåkes ikke.
+- **Merk:** plattformen for FortiSwitch er koden fra fastvarestrengen (f.eks. `S124FP`), fordi tabellen ikke oppgir modellnavnet direkte. Navnet er switch-ID-en slik den står i FortiGate (som standard serienummeret).
+
 ### SD-WAN-helsesjekker
 
 Bruker brannmuren SD-WAN med helsesjekker (Performance SLA), hentes forsinkelse, jitter, pakketap og status per WAN-medlem over den samme SNMPv3-tilkoblingen (`fgVWLHealthCheckLinkTable`). Det trengs ingen ekstra oppsett.

@@ -276,7 +276,9 @@ if ($a !== '') {
                 throw new RuntimeException('Device not found, or Starlink is not enabled.');
 
             case 'fgt_settings':
-                save_settings(['fgt_front' => isset($_POST['fgt_front']), 'fgt_interval' => max(5, min(300, (int)($_POST['fgt_interval'] ?? 10)))]);
+                require_once __DIR__ . '/monitor.php';
+                save_settings(['fgt_front' => isset($_POST['fgt_front']), 'fgt_interval' => max(5, min(300, (int)($_POST['fgt_interval'] ?? 10))),
+                               'fgt_mon' => array_key_exists((string)($_POST['fgt_mon'] ?? ''), FGT_MON_MODES) ? (string)$_POST['fgt_mon'] : 'all']);
                 flash('Saved.');
                 break;
 
@@ -797,12 +799,12 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
       <tr class="<?= empty($m['enabled']) ? 'off' : '' ?>"><td><span class="badge <?= ['up' => 'up', 'down' => 'down', 'warn' => 'warn', 'unreach' => 'unreach'][$st] ?? '' ?>" title="<?= h((string)($s['err'] ?? '')) ?>"><?= h(MON_STATE_EN[$st] ?? $st) ?></span><?= mon_in_maint($m, $mc, time()) ? ' <span class="tag maint">MAINT</span>' : '' ?></td>
         <td><?= h($m['name'] !== '' ? $m['name'] : mon_group($m)) ?><?php if (($s['st'] ?? '') === 'down' && !empty($s['err'])): ?><div class="small bad"><?= h((string)$s['err']) ?></div><?php endif; ?></td>
         <td class="mono small"><?= h(mon_target($m)) ?></td>
-        <td class="small"><?= ['link' => 'Link', 'scan' => 'Scan', 'manual' => 'Manual', 'unifi' => 'UniFi', 'meraki' => 'Meraki'][$m['src']] ?? h($m['src']) ?></td>
+        <td class="small"><?= ['link' => 'Link', 'scan' => 'Scan', 'manual' => 'Manual', 'unifi' => 'UniFi', 'meraki' => 'Meraki', 'fortinet' => 'FortiGate'][$m['src']] ?? h($m['src']) ?></td>
         <td class="small" data-v="<?= (int)$m['interval'] ?>"><?= h(MON_INTERVALS[(int)$m['interval']] ?? '') ?></td>
         <td class="acts"><span class="acts-in">
           <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="mon_toggle"><input type="hidden" name="p" value="mon"><input type="hidden" name="id" value="<?= h((string)$id) ?>"><button class="btn small ghost"><?= empty($m['enabled']) ? 'Turn on' : 'Turn off' ?></button></form>
-          <?php if (!in_array($m['src'], ['link', 'unifi', 'meraki'], true)): ?><a class="btn small ghost" href="?p=mon&amp;edit=<?= h((string)$id) ?>#ny">Edit</a><?php endif; ?>
-          <?php if (!in_array($m['src'], ['link', 'unifi', 'meraki'], true)): ?><form method="post" class="inline" data-confirm="Delete the check and its history?"><?= csrf_field() ?><input type="hidden" name="a" value="mon_delete"><input type="hidden" name="p" value="mon"><input type="hidden" name="id" value="<?= h((string)$id) ?>"><button class="btn small ghost danger-t">Delete</button></form><?php endif; ?>
+          <?php if (!in_array($m['src'], ['link', 'unifi', 'meraki', 'fortinet'], true)): ?><a class="btn small ghost" href="?p=mon&amp;edit=<?= h((string)$id) ?>#ny">Edit</a><?php endif; ?>
+          <?php if (!in_array($m['src'], ['link', 'unifi', 'meraki', 'fortinet'], true)): ?><form method="post" class="inline" data-confirm="Delete the check and its history?"><?= csrf_field() ?><input type="hidden" name="a" value="mon_delete"><input type="hidden" name="p" value="mon"><input type="hidden" name="id" value="<?= h((string)$id) ?>"><button class="btn small ghost danger-t">Delete</button></form><?php endif; ?>
         </span></td></tr>
     <?php endforeach; ?>
     </tbody>
@@ -1003,8 +1005,10 @@ end</pre>
     <?= csrf_field() ?><input type="hidden" name="a" value="fgt_settings"><input type="hidden" name="p" value="fgt">
     <label>Update every (sec)<input type="number" name="fgt_interval" min="5" max="300" value="<?= (int)setting('fgt_interval', 10) ?>"></label>
     <label class="check s3"><input type="checkbox" name="fgt_front" <?= setting('fgt_front', true) ? 'checked' : '' ?>> Show the firewalls on the front page</label>
+    <label class="s2">Add to Monitoring<select name="fgt_mon"><?php require_once __DIR__ . '/monitor.php'; foreach (FGT_MON_MODES as $k => $v): ?><option value="<?= h($k) ?>" <?= setting('fgt_mon', 'all') === $k ? 'selected' : '' ?>><?= h($v) ?></option><?php endforeach; ?></select></label>
     <div class="wide"><button class="btn primary">Save</button></div>
   </form>
+  <p class="muted small"><b>FortiSwitch and FortiAP</b> managed by a FortiGate (FortiLink / wireless controller) are read over the same SNMPv3 user once a minute by <code>linkportal-fgt.timer</code> – nothing extra to configure. They show on the FortiGate card and in its details, and become checks under Monitoring with the FortiGate as parent (if the FortiGate stops answering, switches and APs are <em>Unreachable</em> instead of each raising an alarm). FortiSwitch needs FortiOS 6.4 or newer (ports 7.0.1+). In a maintenance window, <code>fortinet</code> or the FortiGate's name in “Applies to” covers them.</p>
 </div>
 
 <?php elseif ($p === 'unifi'):

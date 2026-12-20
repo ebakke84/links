@@ -11,7 +11,7 @@ I dag finnes:
 |---|---|---|
 | `net.php` | `net` | Nettverksskann (nmap + Nuclei) |
 | `agents.php` | `agent` | Agenter på Linux og Windows: pakker (OSV.dev), oppdateringer, herding og livssyklus for OS-et (`eol.php`) |
-| `fortinet.php` | `fortinet` | Kjente CVE-er i FortiOS-versjonen på hver FortiGate (versjon fra SNMP, CVE-er fra NVD), og livssyklus for FortiOS-grenen (`eol.php`) |
+| `fortinet.php` | `fortinet` | Kjente CVE-er i FortiOS-versjonen på hver FortiGate (versjon fra SNMP, CVE-er fra NVD), og livssyklus for FortiOS-grenen (`eol.php`). Registrerer også FortiSwitch og FortiAP som FortiGate styrer (fra `fabric.json`) som enheter |
 | `unifi.php` | `unifi` | Enheter og tilgjengelige fastvareoppdateringer fra UniFi-kontrollere (Integration API) |
 
 ## En kilde

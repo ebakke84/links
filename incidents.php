@@ -179,7 +179,7 @@ function inc_fgt_context(int $since): array {
             foreach (fgt_events((string)$d['id'], $since, 2000) as $e) {
                 $m = (string)($e['m'] ?? '');
                 if (($e['l'] ?? '') === 'info' && !str_contains($m, 'restart')) continue;
-                if (!preg_match('/SD-WAN|Starlink|VPN|Interface|restarted|SNMP|HA /', $m)) continue;
+                if (!preg_match('/SD-WAN|Starlink|VPN|Interface|restarted|SNMP|HA |FortiSwitch|FortiAP/', $m)) continue;
                 $out[] = ['t' => (int)$e['t'], 'dev' => (string)$d['name'], 'l' => (string)($e['l'] ?? 'info'), 'm' => $m];
             }
         }
