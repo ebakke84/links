@@ -1298,8 +1298,12 @@ end</pre>
 <pre class="mono small">apt install snmpd
 systemctl stop snmpd
 net-snmp-create-v3-user -ro -a SHA -A '&lt;auth-pass&gt;' -x AES -X '&lt;priv-pass&gt;' linkportal
-# /etc/snmp/snmpd.conf: agentaddress udp:161  (instead of 127.0.0.1)
+# /etc/snmp/snmpd.conf:
+#   agentaddress udp:161          (instead of 127.0.0.1)
+#   view all included .1          (the default only shows "systemonly")
+#   rouser linkportal authpriv -V all
 systemctl restart snmpd</pre>
+    <p class="muted small">If the host only shows uptime and no CPU, memory, disks or network, the SNMP user is limited to the <code>systemonly</code> view – add the two lines above (for v2c: <code>rocommunity &lt;community&gt; &lt;portal-ip&gt; -V all</code>).</p>
     <p class="small"><strong>Proxmox API token</strong> (read-only):</p>
 <pre class="mono small">pveum user add linkportal@pve
 pveum aclmod / -user linkportal@pve -role PVEAuditor

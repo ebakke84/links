@@ -213,6 +213,9 @@ function snmph_poll(array $h): array {
         }
     }
     $m['ifs'] = $ifs;
+    // Svarer bare på systemgruppen (navn, oppetid)? Da begrenser agenten hva brukeren får se – typisk
+    // «view systemonly» i Debians standard-snmpd.conf. Meld det tydelig i stedet for tomme grafer.
+    $m['limited'] = $m['cpu'] === null && $m['mem_mb'] === null && !$vols && !$ifs;
     if ($h['type'] === 'synology') $m += snmph_poll_synology($s);
     if ($h['type'] === 'proxmox' && preg_match('/(\d+\.\d+\.\d+-\d+-pve)/', $m['descr'], $k)) $m['kernel'] = $k[1];
     return $m;
@@ -357,6 +360,7 @@ function snmph_problems(array $v): array {
             if ($n['updates']) $p[] = ["{$n['updates']} package updates on {$n['name']}", 'wn'];
         }
     }
+    if (!empty($v['limited'])) $p[] = ['SNMP only shows the system group – CPU, memory, disks and network are hidden by the agent (snmpd view “systemonly”)', 'wn'];
     if (!empty($v['pve_error'])) $p[] = ['Proxmox API: ' . $v['pve_error'], 'wn'];
     foreach ($v['vols'] ?? [] as $x) if ($x['size'] > 0 && $x['used'] / $x['size'] >= 0.9) $p[] = [$x['name'] . ' is ' . (int)round(100 * $x['used'] / $x['size']) . ' % full', $x['used'] / $x['size'] >= 0.95 ? 'dn' : 'wn'];
     return $p;
@@ -510,6 +514,7 @@ function snmph_events(string $id, int $since, int $max = 200): array {
 function snmph_test(array $h): string {
     $m = snmph_poll($h);
     $txt = ($m['sysname'] ?: 'Unknown name') . ' · ' . ($m['syno']['model'] ?? '') . ' ' . ($m['syno']['dsm'] ?? ($m['kernel'] ?? '')) . ' · CPU ' . ($m['cpu'] ?? '–') . ' % · ' . count($m['vols']) . ' volumes';
+    if (!empty($m['limited'])) $txt .= ' · NOTE: the agent only answers for the system group (name and uptime). Give the SNMP user the full tree in snmpd.conf – see “Set up SNMP” below.';
     $isPve = (bool)preg_match('/-pve\b/', $m['descr'] ?? '');
     if ($h['type'] === 'synology' && $isPve) $txt .= ' · NOTE: this host runs a Proxmox kernel – change the type to Proxmox VE.';
     elseif ($h['type'] === 'synology' && empty($m['syno']['model'])) $txt .= ' · NOTE: no Synology MIB values – is this a Synology with SNMP enabled in DSM?';
