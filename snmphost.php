@@ -174,8 +174,11 @@ function snmph_poll(array $h): array {
     if (snmph_mock()) return snmph_mock_poll($h);
     $s = snmph_session($h);
     $num = 'snmph_num';
-    $g = fgt_get($s, [OIDH_SYSNAME, OIDH_SYSDESCR, OIDH_SYSUP]);   // standard-MIB: mangler disse, svarer ikke agenten
+    // Alt hentes OID for OID ved behov: en agent som skjuler noe (view i snmpd.conf), skal ikke stoppe resten.
+    $g = snmph_get($s, [OIDH_SYSNAME, OIDH_SYSDESCR, OIDH_SYSUP]);
     $o = snmph_get($s, [OIDH_HRUP, OIDH_CPUIDLE, OIDH_LOAD1, OIDH_LOAD5, OIDH_MEMTOT, OIDH_MEMAVAIL, OIDH_MEMBUF, OIDH_MEMCACHE]);
+    if (count(array_filter($g, fn($x) => $x !== null)) + count(array_filter($o, fn($x) => $x !== null)) === 0)
+        throw new RuntimeException('The agent answers, but shows nothing to this user – check the view (-V) for the user/community in snmpd.conf.');
     $memTot = $num($o[OIDH_MEMTOT]); $memAv = $num($o[OIDH_MEMAVAIL]);
     // «Brukt» minne = totalt − ledig − buffer − cache (som free/htop viser det)
     $memUsed = $memTot ? max(0, $memTot - (float)$memAv - (float)$num($o[OIDH_MEMBUF]) - (float)$num($o[OIDH_MEMCACHE])) : null;
