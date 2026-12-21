@@ -497,6 +497,7 @@ function portal(CFG) {
   //  Navigasjon (#visning/undervalg i adressen, så F5 beholder plassen)
   // -------------------------------------------------------------
   let view = 'links';
+  let pinDirty = false;   // stjerne endret i Fleet → forsiden lastes på nytt
   const subState = { tools: 'scan', monitor: 'checks' };
   const CALC_SUBS = ['vlsm', 'agg', 'mask', 'mac', 'pw'];
   let activeSite = '';
@@ -512,7 +513,7 @@ function portal(CFG) {
     if (h) {
       h.textContent = view === 'monitor'
         ? (subState.monitor === 'starlink' ? 'Starlink' : subState.monitor === 'incidents' ? 'Incidents' : 'Monitor & Map')
-        : view === 'tools' ? 'NetOps & Tools' : 'Overview';
+        : view === 'tools' ? 'NetOps & Tools' : view === 'fleet' ? 'Fleet' : view === 'library' ? 'Links' : 'Overview';
     }
     const sb = $('site-bar');
     if (sb) sb.hidden = (view !== 'links' && !(view === 'monitor' && subState.monitor === 'checks')) || siteList.length < 2;
@@ -524,6 +525,8 @@ function portal(CFG) {
     if (v === 'calc') v = 'tools';
     if (v === 'diff') { v = 'tools'; sub = 'diff'; }
     if (!$('v-' + v)) v = 'links';
+    // Stjerner endret i Fleet: forsiden bygges på serveren, så last den på nytt
+    if (v === 'links' && view !== 'links' && pinDirty) { history.replaceState(null, '', '#links'); location.reload(); return; }
     view = v;
     document.querySelectorAll('#nav [data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
     document.querySelectorAll('main > section').forEach((s) => { s.hidden = s.id !== 'v-' + v; });
@@ -572,6 +575,7 @@ function portal(CFG) {
   // -------------------------------------------------------------
   let links = [], loaded = false, rev = '';
   let statusFilter = 'all';
+  let libFav = false;   // Links: bare de som vises på forsiden
   const statusCache = {};
   const pingHistory = {};
   let gridQueue = [], monQueue = [];
@@ -626,6 +630,7 @@ function portal(CFG) {
       if (activeSite && grp !== activeSite) return false;
       if (q && !(has(l.title, q) || has(l.url, q) || has(l.category, q) || has(l.client, q))) return false;
       if (statusFilter !== 'all' && linkState(l.id) !== statusFilter) return false;
+      if (libFav && !l.fav) return false;
       return true;
     });
   }
@@ -653,6 +658,8 @@ function portal(CFG) {
       if (d) return d.name;
       const u = (CFG.unifi?.ctrls || []).find((x) => 'unifi:' + x.id === id);
       if (u) return 'UniFi Fleet · ' + u.name;
+      const sh = (CFG.snmp?.hosts || []).find((x) => 'snmp:' + x.id === id);
+      if (sh) return sh.name;
       const mk = (CFG.meraki?.accts || []).find((x) => 'meraki:' + x.id === id);
       return mk ? 'Meraki Fleet · ' + mk.name : id;
     }
@@ -660,7 +667,7 @@ function portal(CFG) {
     function defaults(ids) {
       const m = {}, fgt = ids.filter((i) => i.startsWith('fgt:'));
       fgt.forEach((i) => { m[i] = 6; });
-      ids.filter((i) => i.startsWith('unifi:') || i.startsWith('meraki:')).forEach((i) => { m[i] = 6; });
+      ids.filter((i) => i.startsWith('unifi:') || i.startsWith('meraki:') || i.startsWith('snmp:')).forEach((i) => { m[i] = 6; });
       if (ids.includes('vpn')) m.vpn = 12;
       const rest = fgt.length % 2 ? 6 : 12;
       const st = ids.includes('status') && present(grid.querySelector('[data-w="status"]')), vu = ids.includes('vuln');
@@ -676,10 +683,11 @@ function portal(CFG) {
       const def = defaults(ids);
       if (!state) return ids.map((id) => ({ id, w: def[id] || 6, c: false, h: false }));
       // Rydd bort det som ikke finnes lenger (slettet brannmur, kunde uten lenker), legg nye bakerst
-      const alive = (id) => (id.startsWith('grp:') ? (knownGroups ? knownGroups.has(id) : true)
+      const alive = (id) => (id.startsWith('grp:') ? false   // lenkegrupper ligger nå på Links-siden
         : id.startsWith('fgt:') ? (CFG.fgt?.devices || []).some((d) => 'fgt:' + d.id === id)
         : id.startsWith('unifi:') ? (CFG.unifi?.ctrls || []).some((d) => 'unifi:' + d.id === id)
-        : id.startsWith('meraki:') ? (CFG.meraki?.accts || []).some((d) => 'meraki:' + d.id === id) : ids.includes(id));
+        : id.startsWith('meraki:') ? (CFG.meraki?.accts || []).some((d) => 'meraki:' + d.id === id)
+        : id.startsWith('snmp:') ? (CFG.snmp?.hosts || []).some((d) => 'snmp:' + d.id === id) : ids.includes(id));
       state = state.filter((it) => alive(it.id));
       ids.forEach((id) => { if (!state.some((it) => it.id === id)) state.push({ id, w: def[id] || 6, c: false, h: false }); });
       return state;
@@ -900,11 +908,10 @@ function portal(CFG) {
   })();
 
   // Grupper og meldinger byttes ut uten å røre brannmur-, status- og sårbarhetswidgets
-  function setGroups(html, groupIds) {
-    const grid = $('groups');
-    grid.querySelectorAll(':scope > .w-grp, :scope > .w-msg').forEach((e) => e.remove());
-    grid.insertAdjacentHTML('beforeend', html);
-    Dash.apply(groupIds);
+  // Lenkegruppene ligger på sin egen side (Links); forsiden har bare Quick Launch (★)
+  function setGroups(html) {
+    const lib = $('lib-groups');
+    if (lib) lib.innerHTML = html;
   }
 
   // Én felles «LIVE»-indikator for lenkestatus og brannmurer
@@ -1011,18 +1018,20 @@ function portal(CFG) {
   function renderQuickLaunch() {
     const dock = $('quick-launch');
     if (!dock) return;
-    const q = $('q').value.trim().toLowerCase();
     const favs = links.filter((l) => {
       if (!l.fav) return false;
       const grp = (l.client || '').trim() || L('links.group');
       if (activeSite && grp !== activeSite) return false;
-      if (q && !(has(l.title, q) || has(l.url, q) || has(l.category, q) || has(l.client, q))) return false;
       return true;
     }).sort((a, b) => (a.title || '').localeCompare(b.title || '', 'no'));
-    if (!favs.length) { dock.hidden = true; dock.innerHTML = ''; return; }
+    if (!favs.length) {
+      dock.hidden = !links.length;
+      dock.innerHTML = links.length ? `<div class="ql-head"><span class="ql-lbl">${icon('star')} Quick Launch</span><a class="muted small" href="#library">Star links under Links to show them here →</a></div>` : '';
+      return;
+    }
     dock.hidden = false;
     const siteTag = activeSite ? ` <span class="muted">· ${esc(activeSite)}</span>` : '';
-    dock.innerHTML = `<div class="ql-head"><span class="ql-lbl">${icon('star')} Quick Launch Favorites${siteTag}</span><span class="muted small">${favs.length} pinned</span></div><div class="ql-grid">${favs.map((l) => {
+    dock.innerHTML = `<div class="ql-head"><span class="ql-lbl">${icon('star')} Quick Launch Favorites${siteTag}</span><a class="muted small ql-all" href="#library">${favs.length} pinned · all ${links.length} links →</a></div><div class="ql-grid">${favs.map((l) => {
       const id = esc(l.id);
       const tgt = isHttp(l.url) ? ' target="_blank" rel="noopener noreferrer"' : '';
       const dot = liveStatus && isMonitored(l) ? `<span class="dot" id="ql-dot-${id}"></span>` : '';
@@ -1071,7 +1080,7 @@ function portal(CFG) {
   }
 
   function updateGroupHealth() {
-    document.querySelectorAll('#groups .lgroup').forEach((card) => {
+    document.querySelectorAll('#lib-groups .lgroup').forEach((card) => {
       let up = 0, warn = 0, down = 0;
       card.querySelectorAll('.lrow').forEach((r) => {
         const st = linkState(r.dataset.id);
@@ -1092,7 +1101,7 @@ function portal(CFG) {
     if (!b) return;
     if (!liveStatus) { toast('Turn on live status to filter by health', 'warn'); return; }
     statusFilter = statusFilter === b.dataset.kfilter ? 'all' : b.dataset.kfilter;
-    renderLinks();
+    if (view !== 'library' && statusFilter !== 'all') setView('library'); else renderLinks();
   });
   $('filter-clear')?.addEventListener('click', () => { statusFilter = 'all'; renderLinks(); });
 
@@ -1106,9 +1115,8 @@ function portal(CFG) {
     list.forEach((l) => { const c = (l.client || '').trim() || L('links.group'); (groups[c] ||= []).push(l); });
     $('link-count').textContent = list.length === links.length ? `${links.length}` : `${list.length} / ${links.length}`;
 
-    const allGroups = [...new Set(links.map((l) => 'grp:' + ((l.client || '').trim() || L('links.group'))))];
     if (!list.length) {
-      setGroups(`<div class="w-msg card"><p class="empty">${esc(links.length ? L('links.nohits') : L('links.empty'))}</p></div>`, allGroups);
+      setGroups(`<div class="w-msg card"><p class="empty">${esc(links.length ? L('links.nohits') : L('links.empty'))}</p></div>`);
     } else {
       setGroups(Object.keys(groups).sort((a, b) => a.localeCompare(b, 'no')).map((g) => {
         const rows = groups[g].sort((a, b) => (a.category || '').localeCompare(b.category || '', 'no') || (a.title || '').localeCompare(b.title || '', 'no')).map((l) => {
@@ -1117,7 +1125,7 @@ function portal(CFG) {
           const dot = liveStatus && isMonitored(l) ? `<span class="dot" id="dot-${id}"></span>` : '';
           const proto = checkBadge(l);
           const cat = l.category ? `<span class="tag ${catClass(l.category)}">${esc(l.category)}</span>` : '';
-          const favMark = l.fav ? `<span class="fav-pin" title="Pinned to Quick Launch">${icon('star')}</span>` : '';
+          const favMark = '';
           const host = (String(l.url || '').match(/^[a-z][a-z0-9+.\-]*:\/\/(?:[^@\/\s]*@)?(\[[^\]]+\]|[^\/:\s?#]+)/i) || [])[1] || '';
           return `<div class="lrow" data-id="${id}">
             <span class="lmain">${dot}<span class="lic">${icon(linkIcon(l.url))}</span><a class="ltitle" href="${esc(safeHref(l.url))}"${tgt} title="${esc(l.url)}">${esc(l.title)}</a>${favMark}${cat}</span>
@@ -1127,14 +1135,14 @@ function portal(CFG) {
               <span class="lhost mono" title="${esc(host)}">${esc(host)}</span>
             </span>
             <span class="lact">
-              <button type="button" data-act="fav" class="edit-only fav-btn${l.fav ? ' is-fav' : ''}" title="${l.fav ? 'Remove from Quick Launch' : 'Pin to Quick Launch'}">${icon('star')}</button>
+              <button type="button" data-act="fav" class="fav-btn${l.fav ? ' is-fav' : ''}" aria-pressed="${!!l.fav}" title="${l.fav ? 'On the Overview (Quick Launch) – click to remove' : 'Show in Quick Launch on the Overview'}">${icon('star')}</button>
               <button type="button" data-act="copy" title="${esc(L('links.copy'))}">${icon('copy')}</button>
               <button type="button" data-act="edit" class="edit-only" title="${esc(L('links.edit'))}">${icon('edit')}</button>
               <button type="button" data-act="del" class="edit-only danger" title="${esc(L('links.delete'))}">${icon('trash')}</button>
             </span></div>`;
         }).join('');
-        return `<div class="w w-grp lgroup" data-w="grp:${esc(g)}"><h2><span class="gh-dot"></span><span class="gh-k">Links ·</span> ${esc(g)}<span class="sc">${groups[g].length} ${groups[g].length === 1 ? 'service' : 'services'}</span></h2>${rows}</div>`;
-      }).join(''), allGroups);
+        return `<div class="w-grp lgroup card" data-g="${esc(g)}"><h2><span class="gh-dot"></span><span class="gh-k">Links ·</span> ${esc(g)}<span class="sc">${groups[g].length} ${groups[g].length === 1 ? 'service' : 'services'}</span></h2>${rows}</div>`;
+      }).join(''));
     }
 
     gridQueue = liveStatus ? links.filter(isMonitored).map((l) => ({ id: String(l.id), url: l.url, check: l.check || '', check_port: l.check_port || 0 })) : [];
@@ -1149,15 +1157,16 @@ function portal(CFG) {
     $('dl-cats').innerHTML = uniq('category').map((v) => `<option value="${esc(v)}">`).join('');
   }
 
-  $('q').addEventListener('input', () => { if (view === 'links') render(); });
-  $('groups').addEventListener('click', async (e) => {
+  $('q').addEventListener('input', () => { if (view === 'library') render(); });
+  $('lib-show')?.addEventListener('click', (e) => { const b = e.target.closest('[data-s]'); if (!b) return; libFav = b.dataset.s === 'fav'; segSet('lib-show', 's', b.dataset.s); renderLinks(); });
+  $('lib-groups').addEventListener('click', async (e) => {
     const b = e.target.closest('[data-act]');
     if (!b) return;
     const id = b.closest('.lrow').dataset.id;
     const l = links.find((x) => String(x.id) === id);
     if (!l) return;
     if (b.dataset.act === 'copy') flashBtn(b, await copyText(l.url || ''), 'Copied: ' + l.url);
-    if (body.classList.contains('locked')) return;   // rediger/slett/stjerne bare når ulåst
+    // Stjerne (Quick Launch på forsiden) virker som ★ i Fleet – også når siden er låst
     if (b.dataset.act === 'fav') {
       const nextFav = !l.fav;
       const next = links.map((x) => {
@@ -1166,8 +1175,10 @@ function portal(CFG) {
         if (nextFav) copy.fav = true; else delete copy.fav;
         return copy;
       });
-      saveLinks(next, nextFav ? 'Pinned to Quick Launch' : 'Removed from Quick Launch');
+      saveLinks(next, nextFav ? 'Added to Quick Launch on the Overview' : 'Removed from Quick Launch');
+      return;
     }
+    if (body.classList.contains('locked')) return;   // rediger/slett bare når ulåst
     if (b.dataset.act === 'edit') openDialog(l);
     if (b.dataset.act === 'del' && confirm(L('links.confirm').replace('{title}', l.title))) {
       saveLinks(links.filter((x) => String(x.id) !== id), 'Deleted: ' + l.title);
@@ -1879,11 +1890,11 @@ function portal(CFG) {
   // Vis Starlink-fanen bare når minst én FortiGate har Starlink
   async function slProbe() {
     if (slDevs !== null) return;
-    const cfgSl = (CFG.fgt?.devices || []).filter((x) => x && x.sl);
+    const cfgSl = CFG.starlink || (CFG.fgt?.devices || []).filter((x) => x && x.sl);
     if (cfgSl.length) {
       slDevs = cfgSl;
     } else {
-      try { const d = await api({ a: 'fgt' }); slDevs = (d.devices || []).filter((x) => x && x.starlink); }
+      try { const d = await api({ a: 'fgt', scope: 'starlink' }); slDevs = (d.devices || []).filter((x) => x && x.starlink); }
       catch (e) { slDevs = null; return; }
     }
     const t = $('mon-tab-sl'); if (t) t.hidden = !slDevs.length;
@@ -2036,8 +2047,9 @@ function portal(CFG) {
   window.addEventListener('themechange', () => { if (view === 'monitor') paintMonitor(); });
 
   function render() {
-    if (view === 'links') renderLinks();
+    if (view === 'links' || view === 'library') renderLinks();
     else if (view === 'monitor') renderMonitor();
+    else if (view === 'fleet') renderFleet();
   }
 
   // -------------------------------------------------------------
@@ -2573,6 +2585,8 @@ function portal(CFG) {
       { kind: 'nav', title: L('nav.links'), sub: 'Overview of all links', group: 'View', run: () => setView('links') },
       { kind: 'nav', title: L('nav.monitor'), sub: 'Monitoring from the server', group: 'View', run: () => setView('monitor', 'checks') },
       { kind: 'nav', title: 'Starlink', sub: 'Dish status, sky map and alignment', group: 'View', run: () => setView('monitor', 'starlink') },
+      { kind: 'nav', title: 'Links', sub: 'All links – ★ puts a link in Quick Launch on the Overview', group: 'View', run: () => setView('library') },
+      { kind: 'nav', title: 'Fleet', sub: 'All FortiGates, UniFi sites, Meraki networks, Synology and Proxmox', group: 'View', run: () => setView('fleet') },
       { kind: 'nav', title: L('calc.vlsm'), sub: 'Subnets and splitting', group: L('tools.g.calc'), run: () => setView('tools', 'vlsm') },
       { kind: 'nav', title: L('calc.agg'), sub: 'IP lookup and CIDR summarisation', group: L('tools.g.calc'), run: () => setView('tools', 'agg') },
       { kind: 'nav', title: L('calc.mask'), sub: 'Mask, wildcard, Cisco ACL and FortiGate', group: L('tools.g.calc'), run: () => setView('tools', 'mask') },
@@ -2821,7 +2835,12 @@ function portal(CFG) {
   }
   // ---- UniFi: ett kort per kontroller, én rad per site ----
   const UF_KIND = { gateway: 'Gateway', switch: 'Switch', ap: 'AP', other: 'Device' };
-  function ufCard(c) {
+  // Bare stjernemerkede sites/nettverk på forsiden – resten ligger i Fleet
+  const pinSet = new Set(CFG.pins || []);
+  const moreInFleet = (n, what) => (n ? `<a class="fl-more small" href="#fleet">+ ${n} more ${what}${n > 1 ? 's' : ''} in Fleet →</a>` : '');
+  function ufCard(c0) {
+    const c = { ...c0, sites: c0.sites.filter((s) => pinSet.has('uf:' + c0.id + ':' + s.id)) };
+    const hiddenN = c0.sites.length - c.sites.length;
     const tot = c.sites.reduce((a, s) => a + s.devices, 0), on = c.sites.reduce((a, s) => a + s.online, 0);
     const down = c.sites.reduce((a, s) => a + s.down_n, 0), upd = c.sites.reduce((a, s) => a + s.updates, 0);
     const cl = c.sites.some((s) => s.clients != null) ? c.sites.reduce((a, s) => a + (s.clients || 0), 0) : null;
@@ -2850,7 +2869,7 @@ function portal(CFG) {
           </div>
         </button>`
         + (s.down.length ? '<ul class="uf-down">' + s.down.map((d) => `<li><span class="tag gone">${esc(d.state)}</span> ${esc(d.name)} <span class="muted">${esc(d.model)}${d.ip ? ' · ' + esc(d.ip) : ''}</span></li>`).join('') + (s.down_n > s.down.length ? `<li class="muted">+ ${s.down_n - s.down.length} more</li>` : '') + '</ul>' : '');
-    }).join('') + '</div>';
+    }).join('') + '</div>' + moreInFleet(hiddenN, 'site');
     return h;
   }
   let ufBusy = false;
@@ -2960,7 +2979,7 @@ function portal(CFG) {
 
   // ---- Cisco Meraki: ett kort per konto, én rad per nettverk (med org-navn ved flere orgs) ----
   function mkCard(a) {
-    const nets = a.networks || [];
+    const allNets = a.networks || [], nets = allNets.filter((n) => pinSet.has('mk:' + a.id + ':' + n.id)), hiddenN = allNets.length - nets.length;
     const tot = nets.reduce((s, n) => s + n.devices, 0), on = nets.reduce((s, n) => s + n.online, 0);
     const down = nets.reduce((s, n) => s + n.down_n, 0), alert = nets.reduce((s, n) => s + n.alerting, 0);
     let h = '';
@@ -2989,7 +3008,7 @@ function portal(CFG) {
           </div>
         </button>`
         + (n.down.length ? '<ul class="uf-down">' + n.down.map((d) => `<li><span class="tag ${d.state === 'Alerting' ? 'warn' : 'gone'}">${esc(d.state)}</span> ${esc(d.name)} <span class="muted">${esc(d.model)}${d.ip ? ' · ' + esc(d.ip) : ''}</span></li>`).join('') + '</ul>' : '');
-    }).join('') + '</div>';
+    }).join('') + '</div>' + moreInFleet(hiddenN, 'network');
     return h;
   }
   let mkBusy = false;
@@ -3185,6 +3204,237 @@ function portal(CFG) {
     }
   });
 
+  // -------------------------------------------------------------
+  //  Fleet: alt utstyr fra alle plattformer i én liste. ★ = vises på forsiden.
+  // -------------------------------------------------------------
+  const FL_KIND = { fortigate: 'FortiGate', unifi: 'UniFi', meraki: 'Meraki', synology: 'Synology', proxmox: 'Proxmox' };
+  const FL_RANK = { dn: 0, wn: 1, unknown: 2, ok: 3 };
+  let flRows = null, flKind = 'all', flSt = 'all', flQ = '', flTimer = null, flBusy = false;
+  async function loadFleet() {
+    if (flBusy) return;
+    flBusy = true;
+    try {
+      const d = await api({ a: 'fleet' });
+      if (d.error) throw new Error(d.error);
+      flRows = d.rows || [];
+      paintFleet();
+      const dot = $('rail-fleet-dot'); if (dot) dot.hidden = !flRows.some((r) => r.level === 'dn');
+    } catch (e) {
+      if (!flRows) $('fl-body').innerHTML = `<tr><td colspan="7">${errBox('Could not load Fleet: ' + e.message)}</td></tr>`;
+    } finally { flBusy = false; }
+  }
+  function renderFleet() {
+    clearInterval(flTimer);
+    loadFleet();
+    flTimer = setInterval(() => { if (view === 'fleet' && !document.hidden) loadFleet(); else if (view !== 'fleet') clearInterval(flTimer); }, 30000);
+  }
+  const flMatch = (r) => {
+    if (flKind === 'starlink' ? !r.sl : flKind !== 'all' && r.kind !== flKind) return false;
+    if (flSt === 'issues' && r.level === 'ok') return false;
+    if (flSt === 'pinned' && !r.pinned) return false;
+    if (flQ) {
+      const hay = [r.name, r.sub, r.group, r.host, FL_KIND[r.kind], ...r.issues.map((i) => i.t), r.sl ? 'starlink' : ''].join(' ').toLowerCase();
+      if (!flQ.split(/\s+/).every((w) => hay.includes(w))) return false;
+    }
+    return true;
+  };
+  function paintFleet() {
+    if (!flRows) return;
+    // KPI-er per plattform (antall og hvor mange med problemer)
+    const kinds = Object.keys(FL_KIND).filter((k) => flRows.some((r) => r.kind === k));
+    const sl = flRows.filter((r) => r.sl);
+    const tile = (key, label, list) => {
+      const bad = list.filter((r) => r.level === 'dn').length, warn = list.filter((r) => r.level === 'wn').length;
+      return `<button type="button" class="fl-kpi${(flKind === key) ? ' on' : ''}${bad ? ' dn' : warn ? ' wn' : ''}" data-k="${esc(key)}"><b>${list.length}</b><span>${esc(label)}</span><small>${bad ? bad + ' down' : warn ? warn + ' warning' : 'all OK'}</small></button>`;
+    };
+    $('fl-kpis').innerHTML = kinds.map((k) => tile(k, FL_KIND[k] + (k === 'unifi' ? ' sites' : k === 'meraki' ? ' networks' : ''), flRows.filter((r) => r.kind === k))).join('')
+      + (sl.length ? tile('starlink', '✦ Starlink', sl.map((r) => ({ level: r.sl.level }))) : '')
+      + `<div class="fl-kpi pin"><b>${flRows.filter((r) => r.pinned).length}</b><span>★ on Overview</span><small>of ${flRows.length}</small></div>`;
+    document.querySelectorAll('#fl-kind [data-k]').forEach((b) => { b.hidden = b.dataset.k !== 'all' && !(b.dataset.k === 'starlink' ? sl.length : kinds.includes(b.dataset.k)); b.classList.toggle('on', b.dataset.k === flKind); });
+    const rows = flRows.filter(flMatch).sort((a, b) => (FL_RANK[a.level] ?? 2) - (FL_RANK[b.level] ?? 2) || a.kind.localeCompare(b.kind) || a.group.localeCompare(b.group) || a.name.localeCompare(b.name));
+    $('fl-count').textContent = `${rows.length} of ${flRows.length}`;
+    const lvDot = { ok: 'up', wn: 'warn', dn: 'down', unknown: '' };
+    $('fl-body').innerHTML = rows.length ? rows.slice(0, 1000).map((r) => {
+      const main = r.issues.find((i) => i.l === 'dn') || r.issues.find((i) => i.l === 'wn') || r.issues[0];
+      const more = r.issues.length - (main ? 1 : 0);
+      const sec = r.sec ? `<span class="tag sev-${esc(r.sec.sev)}" title="${esc(r.sec.n + ' open security finding' + (r.sec.n > 1 ? 's' : '') + ' – worst: ' + r.sec.sev)}">${icon('shield')} ${r.sec.n}</span>` : '';
+      return `<tr class="fl-row lv-${esc(r.level)}" data-pin-id="${esc(r.pin)}" tabindex="0">
+        <td class="fl-star"><button type="button" class="fl-pin${r.pinned ? ' on' : ''}" data-pin="${esc(r.pin)}" aria-pressed="${r.pinned}" title="${r.pinned ? 'Shown on the Overview – click to remove' : 'Show on the Overview'}">★</button></td>
+        <td><b class="fl-name">${esc(r.name)}</b>${r.sub ? `<div class="muted small">${esc(r.sub)}</div>` : ''}</td>
+        <td><span class="tag fl-k-${esc(r.kind)}">${esc(FL_KIND[r.kind] || r.kind)}</span>${r.sl ? ` <span class="tag fl-sl lv-${esc(r.sl.level)}" title="${esc(r.sl.text)}">✦</span>` : ''}</td>
+        <td class="small">${esc(r.group || '–')}${r.host ? `<div class="muted mono small">${esc(r.host)}</div>` : ''}</td>
+        <td><span class="dot ${lvDot[r.level] || ''}"></span> ${main ? `<span class="small ${main.l === 'dn' ? 'bad' : main.l === 'wn' ? 'warn-t' : 'muted'}">${esc(main.t)}</span>${more > 0 ? ` <span class="muted small" title="${esc(r.issues.map((i) => i.t).join('\n'))}">+${more}</span>` : ''}` : `<span class="small muted">${r.level === 'unknown' ? 'No data yet' : 'OK'}</span>`} ${sec}</td>
+        <td><span class="fl-m">${r.metrics.map((m) => `<span><small>${esc(m.l)}</small> ${esc(m.v)}</span>`).join('')}${r.sl ? `<span class="lv-${esc(r.sl.level)}">${esc(r.sl.text)}</span>` : ''}</span></td>
+        <td class="r small muted">${esc(fmtAgo(r.ts))}</td></tr>`;
+    }).join('') : '<tr><td colspan="7" class="muted small">Nothing matches the filter.</td></tr>';
+  }
+  function openFleetItem(r) {
+    const o = r.open || {};
+    if (o.t === 'fgt') openFw(o.id);
+    else if (o.t === 'uf') openUfSite(o.ctrl, o.site, o.name);
+    else if (o.t === 'mk') openMkNet(o.acct, o.net, o.name);
+    else if (o.t === 'snmp') openSh(o.id);
+  }
+  $('fl-q')?.addEventListener('input', (e) => { flQ = e.target.value.trim().toLowerCase(); paintFleet(); });
+  $('fl-kind')?.addEventListener('click', (e) => { const b = e.target.closest('[data-k]'); if (!b) return; flKind = b.dataset.k; paintFleet(); });
+  $('fl-st')?.addEventListener('click', (e) => { const b = e.target.closest('[data-s]'); if (!b) return; flSt = b.dataset.s; segSet('fl-st', 's', flSt); paintFleet(); });
+  $('fl-kpis')?.addEventListener('click', (e) => { const b = e.target.closest('[data-k]'); if (!b) return; flKind = flKind === b.dataset.k ? 'all' : b.dataset.k; paintFleet(); });
+  $('fl-body')?.addEventListener('click', async (e) => {
+    const pb = e.target.closest('[data-pin]');
+    if (pb) {
+      e.stopPropagation();
+      const id = pb.dataset.pin, on = !pb.classList.contains('on');
+      pb.disabled = true;
+      try {
+        const d = await api({ a: 'pin' }, { method: 'POST', body: JSON.stringify({ id, on }) });
+        if (d.error) throw new Error(d.error);
+        const r = flRows.find((x) => x.pin === id); if (r) r.pinned = d.pinned;
+        if (d.pinned) pinSet.add(id); else pinSet.delete(id);
+        pinDirty = true;
+        paintFleet();
+        toast(d.pinned ? 'Added to the Overview' : 'Removed from the Overview', 'ok', 1600);
+      } catch (err) { toast(err.message, 'err'); pb.disabled = false; }
+      return;
+    }
+    const tr = e.target.closest('tr[data-pin-id]');
+    if (tr) { const r = flRows.find((x) => x.pin === tr.dataset.pinId); if (r) openFleetItem(r); }
+  });
+  $('fl-body')?.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.target.closest('button')) return;
+    const tr = e.target.closest('tr[data-pin-id]');
+    if (tr) { const r = flRows.find((x) => x.pin === tr.dataset.pinId); if (r) openFleetItem(r); }
+  });
+
+  // -------------------------------------------------------------
+  //  Synology / Proxmox: kort på forsiden og detaljvindu (data fra linkportal-snmp.timer)
+  // -------------------------------------------------------------
+  const fmtBytes = (b) => { if (b == null) return '–'; const u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']; let i = 0; let v = b; while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; } return (v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)) + ' ' + u[i]; };
+  const SH_LV = { ok: 'up', wn: 'warn', dn: 'down', unknown: '' };
+  function volBars(vols) {
+    return (vols || []).slice(0, 4).map((x) => { const p = x.size ? Math.round((100 * x.used) / x.size) : 0; return `<div class="sh-vol" title="${esc(`${x.name}: ${fmtBytes(x.used)} of ${fmtBytes(x.size)}`)}"><span class="mono small">${esc(x.name)}</span><span class="uf-bar"><i class="${p >= 95 ? 'dn' : p >= 90 ? 'wn' : 'ok'}" data-pct="${p}"></i></span><span class="small mono">${p} %</span></div>`; }).join('');
+  }
+  function shCard(v) {
+    const typ = v.type === 'synology' ? 'Synology' : 'Proxmox VE';
+    if (!v.ts) return `<header class="fw-top"><span class="dot"></span><div class="fw-id"><b>${esc(v.name)}</b><span class="muted small">${typ} · waiting for the first read (linkportal-snmp.timer)</span></div></header>`;
+    if (!v.ok) return `<header class="fw-top"><span class="dot down"></span><div class="fw-id"><b>${esc(v.name)}</b><span class="muted small mono">${esc(v.host)}</span></div><span class="tag gone">No answer</span></header><p class="fw-err small">${esc(v.error || '')}</p>`;
+    const pill = v.level === 'dn' ? '<span class="fw-pill dn">Problem</span>' : v.level === 'wn' ? '<span class="fw-pill wn">Attention</span>' : '<span class="fw-pill ok">Healthy</span>';
+    const tot = (v.vols || []).reduce((a, x) => a + x.size, 0), used = (v.vols || []).reduce((a, x) => a + x.used, 0);
+    const mini = [
+      ['Storage', tot ? Math.round((100 * used) / tot) + ' %' : '–', tot ? fmtBytes(tot - used) + ' free' : ''],
+      v.type === 'proxmox' ? ['VMs / CT', v.vm_n != null ? `${v.vm_run}/${v.vm_n}` : '–', v.vm_n != null ? 'running' : (v.api ? 'API pending' : 'add API token')] : ['Temp', v.temp != null ? v.temp + ' °C' : '–', 'system'],
+      [v.type === 'proxmox' ? 'Updates' : 'Disks', v.type === 'proxmox' ? (v.updates != null && v.vm_n != null ? String(v.updates) : '–') : `${(v.disks || []).filter((d) => d.ok).length}/${(v.disks || []).length}`, v.type === 'proxmox' ? 'packages' : 'healthy'],
+    ];
+    const probs = (v.problems || []).slice(0, 4).map((p) => `<span class="fab-chip ${p.l === 'dn' ? 'dn' : 'wn'}">${esc(p.t)}</span>`).join('');
+    return `<header class="fw-top">
+        <div class="fw-id"><div class="fw-name"><b>${esc(v.name)}</b>${pill}</div><span class="muted small">${esc([v.model, v.version].filter(Boolean).join(' · ') || typ)}</span></div>
+        <span class="fw-upt">${icon('pulse')} ${esc(fmtUptime(v.uptime))}</span></header>
+      <div class="fw-main2 sh-main">
+        <div class="fw-gauges"><div class="fw-rings">${ring(v.cpu, 'CPU', 'cpu')}${ring(v.mem, 'RAM', 'mem')}</div>
+          <div class="fw-mini">${mini.map(([l, b, sm]) => `<div><small>${esc(l)}</small><b>${esc(b)}</b><span class="muted small">${esc(sm)}</span></div>`).join('')}</div></div>
+        <div class="sh-vols">${volBars(v.vols) || '<span class="muted small">No volumes reported</span>'}</div>
+      </div>
+      ${probs ? `<div class="fw-fab">${probs}</div>` : ''}`;
+  }
+  let shBusy = false;
+  async function pollSh() {
+    if (!CFG.snmp || shBusy || document.hidden) return;
+    shBusy = true;
+    try {
+      const d = await api({ a: 'snmphosts' });
+      for (const v of d.hosts || []) {
+        const el = document.querySelector(`.sh-card[data-sh="${CSS.escape(v.id)}"]`);
+        if (!el) continue;
+        el.classList.remove('loading', 'st-ok', 'st-wn', 'st-dn', 'st-down');
+        el.classList.add(!v.ok && v.ts ? 'st-down' : 'st-' + (v.level === 'unknown' ? 'ok' : v.level));
+        el.querySelector('.sh-body').innerHTML = shCard(v);
+        el.querySelectorAll('.uf-bar i[data-pct]').forEach((i) => { i.style.width = i.dataset.pct + '%'; });
+        placeY(el);
+      }
+    } catch (e) { /* prøver igjen */ } finally { shBusy = false; }
+  }
+  if (CFG.snmp) {
+    pollSh();
+    setInterval(pollSh, CFG.snmp.interval * 1000);
+    document.querySelector('#groups')?.addEventListener('click', (e) => {
+      const c = e.target.closest('.sh-card');
+      if (c && !document.body.classList.contains('dash-edit') && !e.target.closest('a,button')) openSh(c.dataset.sh);
+    });
+  }
+  const shDlg = $('sh-dlg');
+  let shId = null, shRange = '24h', shTimer = null;
+  function openSh(id) {
+    if (!shDlg) return;
+    shId = id;
+    $('sh-name').textContent = '…'; $('sh-sub').textContent = ''; $('sh-body').innerHTML = '<div class="fw-skel"></div>';
+    if (!shDlg.open) shDlg.showModal();
+    loadSh();
+    clearInterval(shTimer);
+    shTimer = setInterval(() => { if (shDlg.open && !document.hidden) loadSh(); }, 60000);
+  }
+  async function loadSh() {
+    let d;
+    try { d = await api({ a: 'snmp_detail', id: shId, range: shRange }); if (d.error) throw new Error(d.error); }
+    catch (e) { $('sh-body').innerHTML = errBox(e.message); return; }
+    const v = d.host, s = d.hist.series;
+    $('sh-name').textContent = v.name;
+    $('sh-dot').className = 'dot ' + (SH_LV[v.ok ? v.level : 'dn'] || '');
+    $('sh-sub').textContent = [v.model, v.version, v.sysname, v.serial, v.host].filter(Boolean).join(' · ');
+    const bw = $('sh-body').clientWidth - 36, narrow = bw < 860;
+    const hw = { w: narrow ? bw - 26 : (bw - 12) / 2 - 26, range: shRange };
+    const avg = (a) => { const f = a.filter((x) => x != null); return f.length ? f.reduce((p, c) => p + c, 0) / f.length : null; };
+    const availArr = s.ok.filter((o) => o != null), up = availArr.length ? (100 * availArr.filter((o) => o === 1).length) / availArr.length : null;
+    const tot = (v.vols || []).reduce((a, x) => a + x.size, 0), used = (v.vols || []).reduce((a, x) => a + x.used, 0);
+    const evIco = { ok: '✓', dn: '✕', wn: '!', info: 'i' };
+    const tbl = (head, rows) => `<table class="fd-table"><thead><tr>${head.map((h) => `<th${h.startsWith('>') ? ' class="r"' : ''}>${esc(h.replace(/^>/, ''))}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>`;
+    const probs = (v.problems || []).length ? `<div class="fw-fab sh-probs">${v.problems.map((p) => `<span class="fab-chip ${p.l === 'dn' ? 'dn' : 'wn'}">${esc(p.t)}</span>`).join('')}</div>` : '';
+    let extra = '';
+    if (v.type === 'synology') {
+      extra += `<section class="fd-card"><h3>Storage pools <span class="muted">– ${(v.raids || []).filter((r) => r.ok).length} of ${(v.raids || []).length} normal</span></h3>${(v.raids || []).length ? tbl(['Pool / volume', 'Status', '>Used', '>Free'], v.raids.map((r) => `<tr class="${r.ok ? '' : 'off'}"><td><span class="dot ${r.ok ? 'up' : r.st === 'degraded' || r.st === 'crashed' ? 'down' : 'warn'}"></span> <b>${esc(r.name)}</b></td><td>${esc(r.st)}</td><td class="r">${r.total ? Math.round((100 * (r.total - r.free)) / r.total) + ' %' : '–'}</td><td class="r">${fmtBytes(r.free)}</td></tr>`)) : '<p class="muted small">No RAID data over SNMP.</p>'}</section>`;
+      extra += `<section class="fd-card"><h3>Disks <span class="muted">– ${(v.disks || []).filter((x) => x.ok).length} of ${(v.disks || []).length} healthy</span></h3>${(v.disks || []).length ? tbl(['Disk', 'Model', 'Status', '>Temp'], v.disks.map((x) => `<tr class="${x.ok ? '' : 'off'}"><td><span class="dot ${x.ok ? 'up' : 'down'}"></span> <b>${esc(x.id)}</b></td><td class="muted">${esc(x.model)}</td><td>${esc(x.st)}</td><td class="r">${x.temp != null ? x.temp + ' °C' : '–'}</td></tr>`)) : '<p class="muted small">No disk data over SNMP.</p>'}</section>`;
+    }
+    if (v.type === 'proxmox') {
+      if (v.nodes) {
+        extra += `<section class="fd-card"><h3>Nodes <span class="muted">– ${v.nodes.filter((n) => n.online).length} of ${v.nodes.length} online</span></h3>${tbl(['Node', '>CPU', '>RAM', 'ZFS', '>Updates'], v.nodes.map((n) => `<tr class="${n.online ? '' : 'off'}"><td><span class="dot ${n.online ? 'up' : 'down'}"></span> <b>${esc(n.name)}</b><div class="muted small mono">${esc(n.pve || '')}</div></td><td class="r">${n.cpu ?? '–'} %</td><td class="r">${n.mem ?? '–'} %</td><td class="small">${n.zfs.length ? n.zfs.map((z) => `<span class="tag ${z.health === 'ONLINE' ? 'new' : 'gone'}">${esc(z.name)} ${esc(z.health)}</span>`).join(' ') : '–'}</td><td class="r ${n.updates ? 'wn' : ''}">${n.updates ?? '–'}</td></tr>`))}</section>`;
+        extra += `<section class="fd-card fd-wide2"><h3>VMs and containers <span class="muted">– ${v.vm_run} of ${v.vm_n} running</span></h3>${tbl(['ID', 'Name', 'Type', 'Node', 'Status', '>CPU', '>RAM', 'Uptime'], v.vms.map((x) => `<tr class="${x.status === 'running' ? '' : 'off'}"><td class="mono">${x.id}</td><td><b>${esc(x.name)}</b></td><td>${x.type === 'lxc' ? 'LXC' : 'VM'}</td><td class="muted">${esc(x.node)}</td><td><span class="dot ${x.status === 'running' ? 'up' : ''}"></span> ${esc(x.status)}</td><td class="r">${x.cpu != null ? x.cpu + ' %' : '–'}</td><td class="r">${x.mem != null ? x.mem + ' %' : '–'}</td><td class="small">${x.uptime ? esc(fmtUptime(x.uptime)) : '–'}</td></tr>`))}</section>`;
+      } else extra += `<section class="fd-card fd-wide2"><h3>VMs and containers</h3><p class="muted small">${v.api ? 'Waiting for the Proxmox API (read every 5 minutes).' : 'SNMP only shows the host. Add a read-only API token (PVEAuditor) under Admin → Synology &amp; Proxmox to see VMs, containers, Proxmox VE version, pending updates and ZFS health.'}</p></section>`;
+    }
+    $('sh-body').innerHTML = `
+      <div class="fd-kpis">
+        <div><span>Availability</span><b class="${up != null && up < 99.5 ? 'wn' : ''}">${up == null ? '–' : up.toFixed(up >= 99.95 ? 0 : 2) + ' %'}</b><small>SNMP answers in the period</small>${kpiSpark(s.ok, 'c-up')}</div>
+        <div><span>CPU</span><b>${v.cpu ?? '–'} %</b><small>avg ${fmtNum(avg(s.cpu), '%')}${v.load != null ? ' · load ' + v.load : ''}</small>${kpiSpark(s.cpu, 'c-in')}</div>
+        <div><span>Memory</span><b>${v.mem ?? '–'} %</b><small>${v.mem_mb ? Math.round(v.mem_mb / 1024) + ' GB' : ''}</small>${kpiSpark(s.mem, 'c-out')}</div>
+        <div><span>Storage</span><b>${tot ? Math.round((100 * used) / tot) + ' %' : '–'}</b><small>${tot ? fmtBytes(tot - used) + ' free of ' + fmtBytes(tot) : ''}</small></div>
+        <div><span>Network</span><b>${fmtBps(v.in)}</b><small>in · out ${fmtBps(v.out)}</small>${kpiSpark(s.in, 'c-in')}</div>
+        <div><span>Uptime</span><b>${fmtUptime(v.uptime)}</b><small>${v.temp != null ? v.temp + ' °C' : v.vm_n != null ? v.vm_run + ' of ' + v.vm_n + ' running' : ''}</small></div>
+      </div>
+      ${probs}
+      ${!d.hist.samples ? '<p class="fd-note muted small">No history yet. The collector stores one point per minute (linkportal-snmp.timer).</p>' : ''}
+      <div class="fd-charts">
+        ${lineChart('CPU and memory', s.t, [{ name: 'CPU', cls: 'c-cpu', v: s.cpu }, { name: 'Memory', cls: 'c-mem', v: s.mem }], '%', { max: 100, ok: s.ok, ...hw })}
+        ${lineChart('Network (physical interfaces)', s.t, [{ name: 'In', cls: 'c-in', v: s.in }, { name: 'Out', cls: 'c-out', v: s.out }], 'bps', { area: true, ok: s.ok, ...hw })}
+        ${s.temp.some((x) => x != null) ? lineChart('Temperature (°C)', s.t, [{ name: 'System', cls: 'c-s2', v: s.temp }], 'n', { ok: s.ok, ...hw }) : ''}
+        ${s.vr.some((x) => x != null) ? lineChart('VMs / containers running', s.t, [{ name: 'Running', cls: 'c-vpn', v: s.vr }], 'n', { ok: s.ok, ...hw }) : lineChart('Load (1 min)', s.t, [{ name: 'Load', cls: 'c-s3', v: s.load }], 'n', { ok: s.ok, ...hw })}
+      </div>
+      <div class="fd-grid">
+        ${extra}
+        <section class="fd-card"><h3>Volumes <span class="muted">– ${(v.vols || []).length}</span></h3>${(v.vols || []).length ? tbl(['Mount', '>Used', '>Size'], v.vols.map((x) => { const p = x.size ? Math.round((100 * x.used) / x.size) : 0; return `<tr><td class="mono">${esc(x.name)}</td><td class="r ${p >= 90 ? 'wn' : ''}">${p} %</td><td class="r">${fmtBytes(x.size)}</td></tr>`; })) : '<p class="muted small">No volumes reported.</p>'}</section>
+        <section class="fd-card"><h3>Events <span class="muted">– ${d.events.length}</span></h3>${d.events.length ? `<ul class="fd-events">${d.events.map((e) => `<li class="ev-${esc(e.l)}"><span class="ev-ico">${evIco[e.l] || 'i'}</span><span class="ev-m">${esc(e.m)}</span><time>${esc(new Date(e.t * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}</time></li>`).join('')}</ul>` : '<p class="muted small">No events in the period.</p>'}</section>
+      </div>
+      <p class="fd-foot muted small"><span class="dot ${v.ok ? 'up' : 'down'}"></span>Read ${esc(fmtAgo(v.ts))} ago over SNMP${v.api ? ' and the Proxmox API' : ''} · <a href="#monitor/checks" data-shmon="${esc(v.name)}">Open in Monitor</a></p>`;
+  }
+  if (shDlg) {
+    $('sh-close').addEventListener('click', () => shDlg.close());
+    shDlg.addEventListener('close', () => { clearInterval(shTimer); shId = null; });
+    shDlg.addEventListener('click', (e) => {
+      if (e.target === shDlg) { shDlg.close(); return; }
+      const a = e.target.closest('[data-shmon]');
+      if (a) { e.preventDefault(); shDlg.close(); setView('monitor'); const q = $('mon-q'); if (q) { q.value = a.dataset.shmon; monQ = a.dataset.shmon; } setTimeout(() => { if (monData.length) paintMonitor(); }, 50); }
+    });
+    $('sh-range').addEventListener('click', (e) => { const b = e.target.closest('[data-r]'); if (!b) return; shRange = b.dataset.r; segSet('sh-range', 'r', shRange); loadSh(); });
+    shDlg.addEventListener('mousemove', chartHover);
+    shDlg.addEventListener('mouseleave', chartLeave);
+  }
+
   let fwBusy = false;
   async function pollFw() {
     if (!CFG.fgt || fwBusy || document.hidden) return;
@@ -3210,7 +3460,7 @@ function portal(CFG) {
       fwState = 'ok';
     } catch (e) {
       fwState = 'err';
-      document.querySelectorAll('.fw-card.loading').forEach((el) => {
+      document.querySelectorAll('.fw-card.loading[data-fw]').forEach((el) => {
         el.classList.remove('loading');
         el.classList.add('st-down');
         const nm = el.querySelector('.fw-id b')?.textContent || el.dataset.fw || 'FortiGate';
@@ -3796,7 +4046,7 @@ function portal(CFG) {
   }
   if (fwDlg) {
     $('groups').addEventListener('click', (e) => {
-      const card = e.target.closest('.fw-card');
+      const card = e.target.closest('.fw-card[data-fw]');
       if (!card || body.classList.contains('dash-edit') || e.target.closest('a,button,.w-ctl')) return;
       openFw(card.dataset.fw);
     });

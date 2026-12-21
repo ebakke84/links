@@ -19,6 +19,7 @@ const STATUS_UNITS = [
     'linkportal-fgt'       => ['FortiGate collector', 'Logs CPU, memory, traffic, SD-WAN, VPN and Starlink (SNMPv3)', 'fortigate'],
     'linkportal-unifi'     => ['UniFi collector', 'Reads the UniFi controllers (Integration API / Site Manager)', 'unifi'],
     'linkportal-meraki'    => ['Meraki collector', 'Reads Cisco Meraki organizations (Dashboard API v1)', 'meraki'],
+    'linkportal-snmp'      => ['Synology & Proxmox collector', 'Reads Synology NAS and Proxmox VE over SNMP (and the Proxmox API)', 'snmp'],
     'linkportal-sec'       => ['Security maintenance', 'Syncs findings, CISA KEV/EPSS, deadlines and alerts', 'sikkerhet'],
     'linkportal-scan'      => ['Network scan', 'nmap + Nuclei on the schedule in Security → Settings, or Scan now', 'skann'],
     'linkportal-scan-stop' => ['Stop scan', 'Stops a running scan (Stop in Security)', 'skann'],

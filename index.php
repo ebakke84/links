@@ -5,6 +5,7 @@ require __DIR__ . '/fortigate.php';
 require __DIR__ . '/scanner.php';
 require __DIR__ . '/agents.php';
 require __DIR__ . '/sec_core.php';
+require __DIR__ . '/fleet.php';
 
 $right = '<button type="button" id="cmd-open" class="cmd-btn" title="Quick search (Ctrl+K / ⌘K)">' . icon('search') . '<span class="cmd-lbl">Search everything …</span><kbd>⌘K</kbd></button>'
        . '<button type="button" id="lock" class="icon" title="' . h(t('top.locked')) . '">'
@@ -21,18 +22,30 @@ $jsCfg = [
     'monInterval'   => max(3, (int)setting('monitor_interval', 5)),
     'isAdmin'       => $isAdmin,
     'csrf'          => $isAdmin ? csrf_token() : '',
-    'fgt'           => setting('fgt_front', true) && fgt_devices()
-                       ? ['interval' => max(5, (int)setting('fgt_interval', 10)), 'devices' => array_map(fn($d) => ['id' => $d['id'], 'name' => $d['name'], 'site' => (string)($d['site'] ?? ''), 'sl' => (bool)fgt_starlink($d)], fgt_devices())]
-                       : null,
+    'fgt'           => null,
 ];
+// Forsiden viser bare det som er stjernemerket i Fleet (alt annet finnes i Fleet)
+$pins = pins_all();
+$jsCfg['pins'] = array_keys($pins);
+$fgtFront = array_values(array_filter(fgt_devices(), fn($d) => isset($pins['fgt:' . $d['id']])));
+if (setting('fgt_front', true) && $fgtFront) {
+    $jsCfg['fgt'] = ['interval' => max(5, (int)setting('fgt_interval', 10)), 'devices' => array_map(fn($d) => ['id' => $d['id'], 'name' => $d['name'], 'site' => (string)($d['site'] ?? ''), 'sl' => (bool)fgt_starlink($d)], $fgtFront)];
+}
+// Alle med Starlink (Monitor → Starlink viser alle, uansett stjerne)
+$jsCfg['starlink'] = array_values(array_map(fn($d) => ['id' => $d['id'], 'name' => $d['name'], 'site' => (string)($d['site'] ?? ''), 'sl' => true], array_filter(fgt_devices(), fn($d) => (bool)fgt_starlink($d))));
+$jsCfg['fleet'] = ['total' => count(fgt_devices()) + count(snmph_hosts()) + array_sum(array_map(fn($c) => count($c['sites']), unifi_public())) + array_sum(array_map(fn($a) => count($a['networks']), meraki_public()))];
 require_once __DIR__ . '/unifi.php';
-$jsCfg['unifi'] = unifi_settings()['front'] && unifi_controllers()
-    ? ['interval' => 30, 'ctrls' => array_values(array_map(fn($c) => ['id' => $c['id'], 'name' => $c['name']], unifi_controllers()))]
+$ufFront = array_filter(unifi_controllers(), function ($c) use ($pins) { foreach (array_keys($pins) as $p) if (str_starts_with($p, 'uf:' . $c['id'] . ':')) return true; return false; });
+$jsCfg['unifi'] = unifi_settings()['front'] && $ufFront
+    ? ['interval' => 30, 'ctrls' => array_values(array_map(fn($c) => ['id' => $c['id'], 'name' => $c['name']], $ufFront))]
     : null;
 require_once __DIR__ . '/meraki.php';
-$jsCfg['meraki'] = meraki_settings()['front'] && meraki_accounts()
-    ? ['interval' => 60, 'accts' => array_values(array_map(fn($a) => ['id' => $a['id'], 'name' => $a['name']], meraki_accounts()))]
+$mkFront = array_filter(meraki_accounts(), function ($a) use ($pins) { foreach (array_keys($pins) as $p) if (str_starts_with($p, 'mk:' . $a['id'] . ':')) return true; return false; });
+$jsCfg['meraki'] = meraki_settings()['front'] && $mkFront
+    ? ['interval' => 60, 'accts' => array_values(array_map(fn($a) => ['id' => $a['id'], 'name' => $a['name']], $mkFront))]
     : null;
+$snmpFront = array_values(array_filter(snmph_hosts(), fn($h) => isset($pins['snmp:' . $h['id']])));
+$jsCfg['snmp'] = $snmpFront ? ['interval' => 30, 'hosts' => array_map(fn($h) => ['id' => $h['id'], 'name' => $h['name'], 'type' => $h['type'], 'site' => (string)($h['site'] ?? '')], $snmpFront)] : null;
 $vuln = vuln_summary();
 $sec = null;
 $naCounts = ['fortinet' => 0, 'unifi' => 0, 'meraki' => 0, 'eol' => 0];
@@ -76,10 +89,6 @@ page_head('Overview', '', $right, [
   </div>
   <div id="quick-launch" class="ql-dock" hidden></div>
   <div class="toolbar">
-    <div class="search"><?= icon('search') ?><input type="search" id="q" placeholder="Filter links …" autocomplete="off"></div>
-    <button type="button" id="add-link" class="primary edit-only"><?= icon('plus') ?> <?= h(t('links.add')) ?></button>
-    <button type="button" id="filter-clear" class="filter-chip" hidden></button>
-    <span id="link-count" class="muted small"></span>
     <span class="tb-right">
       <span id="live-pill" class="live-pill" hidden><span class="lp-dot"></span><span id="live-pill-txt">LIVE</span></span>
       <button type="button" id="dash-edit" class="edit-only" title="<?= h(t('dash.hint')) ?>"><?= icon('grid') ?> <?= h(t('dash.edit')) ?></button>
@@ -105,6 +114,11 @@ page_head('Overview', '', $right, [
       <div class="w-head"><span class="w-title"><?= icon('wifi') ?> UniFi Fleet · <?= h($uc['name']) ?></span><span class="muted small uf-age">…</span></div>
       <div class="uf-body"><div class="fw-skel"></div></div>
     </div>
+    <?php endforeach; ?>
+    <?php foreach ($jsCfg['snmp']['hosts'] ?? [] as $sh): ?>
+    <article class="w fw-card sh-card loading" data-w="snmp:<?= h($sh['id']) ?>" data-sh="<?= h($sh['id']) ?>" data-site="<?= h($sh['site']) ?>">
+      <div class="sh-body"><header class="fw-top"><span class="dot"></span><div class="fw-id"><b><?= h($sh['name']) ?></b><span class="muted small"><?= h(SNMPH_TYPES[$sh['type']]) ?></span></div></header><div class="fw-skel"></div></div>
+    </article>
     <?php endforeach; ?>
     <?php foreach ($jsCfg['meraki']['accts'] ?? [] as $mk): ?>
     <div class="w w-unifi w-meraki loading" data-w="meraki:<?= h($mk['id']) ?>" data-mk="<?= h($mk['id']) ?>">
@@ -181,6 +195,38 @@ page_head('Overview', '', $right, [
     </div>
     <?php endif; ?>
   </div>
+</section>
+
+<!-- ============ Links ============ -->
+<section id="v-library" hidden>
+  <p class="muted small fl-hint">All links grouped by customer/site. <b>★</b> puts a link in <b>Quick Launch</b> on the Overview – the rest stays here, so the Overview stays tidy.</p>
+  <div class="toolbar">
+    <div class="search"><?= icon('search') ?><input type="search" id="q" placeholder="Filter links by name, URL, category or group …" autocomplete="off"></div>
+    <div class="seg" id="lib-show"><button type="button" data-s="all" class="on">All</button><button type="button" data-s="fav">★ On Overview</button></div>
+    <button type="button" id="add-link" class="primary edit-only"><?= icon('plus') ?> <?= h(t('links.add')) ?></button>
+    <button type="button" id="filter-clear" class="filter-chip" hidden></button>
+    <span id="link-count" class="muted small"></span>
+  </div>
+  <div id="lib-groups" class="lib-grid"></div>
+</section>
+
+<!-- ============ Fleet ============ -->
+<section id="v-fleet" hidden>
+  <div class="fl-head">
+    <div class="fl-kpis" id="fl-kpis"></div>
+    <p class="muted small fl-hint">Everything from FortiGate (incl. Starlink, FortiSwitch and FortiAP), UniFi, Meraki, Synology and Proxmox in one list. <b>★</b> puts an item on the Overview – the rest is only here, so the Overview stays tidy however many sites you have.</p>
+  </div>
+  <div class="toolbar fl-tools">
+    <div class="search"><?= icon('search') ?><input type="search" id="fl-q" placeholder="Filter by name, site, IP, model …" autocomplete="off"></div>
+    <div class="seg" id="fl-kind">
+      <button type="button" data-k="all" class="on">All</button><button type="button" data-k="fortigate">FortiGate</button><button type="button" data-k="starlink">✦ Starlink</button>
+      <button type="button" data-k="unifi">UniFi</button><button type="button" data-k="meraki">Meraki</button><button type="button" data-k="synology">Synology</button><button type="button" data-k="proxmox">Proxmox</button>
+    </div>
+    <div class="seg" id="fl-st"><button type="button" data-s="all" class="on">All</button><button type="button" data-s="issues">Issues</button><button type="button" data-s="pinned">★ On Overview</button></div>
+    <span id="fl-count" class="muted small"></span>
+  </div>
+  <div class="card fl-card"><table class="tbl fl-tbl"><thead><tr><th class="fl-star" aria-label="On Overview">★</th><th>Name</th><th>Platform</th><th>Site / group</th><th>Status</th><th>Key figures</th><th class="r">Updated</th></tr></thead>
+    <tbody id="fl-body"><tr><td colspan="7"><div class="fw-skel"></div></td></tr></tbody></table></div>
 </section>
 
 <!-- ============ Monitor ============ -->
@@ -499,6 +545,16 @@ page_head('Overview', '', $right, [
     <button type="button" class="ghost fd-close" id="uf-close" aria-label="Close"><?= icon('x') ?></button>
   </div>
   <div class="fd-body" id="uf-body"><div class="fw-skel"></div></div>
+</dialog>
+<dialog id="sh-dlg" class="fw-dlg" aria-label="Synology / Proxmox">
+  <div class="fd-head">
+    <div class="fd-title"><span class="dot" id="sh-dot"></span><div><h2 id="sh-name">…</h2><span class="muted small" id="sh-sub"></span></div></div>
+    <div class="seg fd-range" id="sh-range">
+      <button type="button" data-r="1h">1 h</button><button type="button" data-r="6h">6 h</button><button type="button" data-r="24h" class="on">24 h</button><button type="button" data-r="7d">7 d</button>
+    </div>
+    <button type="button" class="ghost fd-close" id="sh-close" aria-label="Close"><?= icon('x') ?></button>
+  </div>
+  <div class="fd-body" id="sh-body"><div class="fw-skel"></div></div>
 </dialog>
 <dialog id="cmd-dlg" class="cmd-dlg">
   <div class="cmd-head">

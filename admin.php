@@ -8,6 +8,7 @@ require_once __DIR__ . '/vuln.php';
 require_once __DIR__ . '/monitor.php';
 require_once __DIR__ . '/unifi.php';
 require_once __DIR__ . '/meraki.php';
+require_once __DIR__ . '/snmphost.php';
 require_once __DIR__ . '/status.php';
 admin_session_start();
 $GLOBALS['LP_LANG'] = 'en';   // admin er kun på engelsk
@@ -305,6 +306,33 @@ if ($a !== '') {
                 flash('Saved.');
                 break;
 
+            // ---------- Synology / Proxmox ----------
+            case 'snmp_save':
+                @set_time_limit(60);
+                $sid = snmph_save($_POST);
+                if (!empty($_POST['test'])) {
+                    try { flash('Saved. Test: ' . snmph_test(snmph_hosts()[$sid])); }
+                    catch (Throwable $e) { flash('Saved, but the test failed: ' . $e->getMessage(), 'err'); }
+                } else flash('Saved. The first reading comes within a minute (linkportal-snmp.timer).');
+                lplog('admin', 'info', 'Synology/Proxmox host saved: ' . (snmph_hosts()[$sid]['name'] ?? $sid));
+                break;
+            case 'snmp_test':
+                @set_time_limit(60);
+                $sh = snmph_hosts()[(string)($_POST['id'] ?? '')] ?? null;
+                if ($sh) {
+                    try { flash('Test: ' . snmph_test($sh)); }
+                    catch (Throwable $e) { flash('Test failed: ' . $e->getMessage(), 'err'); }
+                }
+                break;
+            case 'snmp_delete':
+                $sh = snmph_hosts()[(string)($_POST['id'] ?? '')] ?? null;
+                if ($sh) { snmph_delete($sh['id']); flash('Removed ' . $sh['name'] . '.'); lplog('admin', 'info', 'Synology/Proxmox host removed: ' . $sh['name']); }
+                break;
+            case 'snmp_settings':
+                snmph_save_settings($_POST);
+                flash('Saved.');
+                break;
+
             // ---------- Meraki ----------
             case 'meraki_save':
                 @set_time_limit(120);
@@ -429,6 +457,7 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     <a href="?p=fgt" class="<?= $p === 'fgt' ? 'on' : '' ?>">FortiGate</a>
     <a href="?p=unifi" class="<?= $p === 'unifi' ? 'on' : '' ?>">UniFi</a>
     <a href="?p=meraki" class="<?= $p === 'meraki' ? 'on' : '' ?>">Meraki</a>
+    <a href="?p=snmp" class="<?= $p === 'snmp' ? 'on' : '' ?>">Synology &amp; Proxmox</a>
     <a href="?p=mon" class="<?= $p === 'mon' ? 'on' : '' ?>">Monitoring</a>
     <?php $stb = status_badge(); ?><a href="?p=status" class="<?= $p === 'status' ? 'on' : '' ?>">Status<?= $stb ? ' <span class="nb-dot ' . ($stb === 'fail' ? 'dn' : 'wn') . '" title="' . ($stb === 'fail' ? 'A job or service has failed' : 'Something needs a look') . '"></span>' : '' ?></a>
     <a href="?p=log" class="<?= $p === 'log' ? 'on' : '' ?>">System log</a>
@@ -799,12 +828,12 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
       <tr class="<?= empty($m['enabled']) ? 'off' : '' ?>"><td><span class="badge <?= ['up' => 'up', 'down' => 'down', 'warn' => 'warn', 'unreach' => 'unreach'][$st] ?? '' ?>" title="<?= h((string)($s['err'] ?? '')) ?>"><?= h(MON_STATE_EN[$st] ?? $st) ?></span><?= mon_in_maint($m, $mc, time()) ? ' <span class="tag maint">MAINT</span>' : '' ?></td>
         <td><?= h($m['name'] !== '' ? $m['name'] : mon_group($m)) ?><?php if (($s['st'] ?? '') === 'down' && !empty($s['err'])): ?><div class="small bad"><?= h((string)$s['err']) ?></div><?php endif; ?></td>
         <td class="mono small"><?= h(mon_target($m)) ?></td>
-        <td class="small"><?= ['link' => 'Link', 'scan' => 'Scan', 'manual' => 'Manual', 'unifi' => 'UniFi', 'meraki' => 'Meraki', 'fortinet' => 'FortiGate'][$m['src']] ?? h($m['src']) ?></td>
+        <td class="small"><?= ['link' => 'Link', 'scan' => 'Scan', 'manual' => 'Manual', 'unifi' => 'UniFi', 'meraki' => 'Meraki', 'fortinet' => 'FortiGate', 'snmp' => 'SNMP host'][$m['src']] ?? h($m['src']) ?></td>
         <td class="small" data-v="<?= (int)$m['interval'] ?>"><?= h(MON_INTERVALS[(int)$m['interval']] ?? '') ?></td>
         <td class="acts"><span class="acts-in">
           <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="mon_toggle"><input type="hidden" name="p" value="mon"><input type="hidden" name="id" value="<?= h((string)$id) ?>"><button class="btn small ghost"><?= empty($m['enabled']) ? 'Turn on' : 'Turn off' ?></button></form>
-          <?php if (!in_array($m['src'], ['link', 'unifi', 'meraki', 'fortinet'], true)): ?><a class="btn small ghost" href="?p=mon&amp;edit=<?= h((string)$id) ?>#ny">Edit</a><?php endif; ?>
-          <?php if (!in_array($m['src'], ['link', 'unifi', 'meraki', 'fortinet'], true)): ?><form method="post" class="inline" data-confirm="Delete the check and its history?"><?= csrf_field() ?><input type="hidden" name="a" value="mon_delete"><input type="hidden" name="p" value="mon"><input type="hidden" name="id" value="<?= h((string)$id) ?>"><button class="btn small ghost danger-t">Delete</button></form><?php endif; ?>
+          <?php if (!in_array($m['src'], ['link', 'unifi', 'meraki', 'fortinet', 'snmp'], true)): ?><a class="btn small ghost" href="?p=mon&amp;edit=<?= h((string)$id) ?>#ny">Edit</a><?php endif; ?>
+          <?php if (!in_array($m['src'], ['link', 'unifi', 'meraki', 'fortinet', 'snmp'], true)): ?><form method="post" class="inline" data-confirm="Delete the check and its history?"><?= csrf_field() ?><input type="hidden" name="a" value="mon_delete"><input type="hidden" name="p" value="mon"><input type="hidden" name="id" value="<?= h((string)$id) ?>"><button class="btn small ghost danger-t">Delete</button></form><?php endif; ?>
         </span></td></tr>
     <?php endforeach; ?>
     </tbody>
@@ -1177,6 +1206,109 @@ end</pre>
       <li>Leave <em>Org IDs</em> blank to monitor every organization your account has access to, or list specific org IDs separated by commas.</li>
     </ol>
     <p class="muted small">A Read-only organization admin account is sufficient – Link Portal only performs read requests.</p>
+  </div>
+</div>
+</div>
+
+<?php elseif ($p === 'snmp'):
+    $shs = snmph_hosts();
+    $sedit = $shs[(string)($_GET['id'] ?? '')] ?? null;
+    $sst = snmph_settings();
+    $stype = $sedit['type'] ?? (($_GET['type'] ?? '') === 'proxmox' ? 'proxmox' : 'synology'); ?>
+<div class="card">
+  <h2>Synology &amp; Proxmox <span class="muted">– over SNMP, read every minute</span> <?= help('linkportal-snmp.timer reads every host once a minute as the portal user (v3 recommended, v2c supported). The pages only read the stored result – nothing is polled from the browser. Proxmox can additionally use a read-only API token for VMs, Proxmox VE version, pending updates and ZFS health.') ?></h2>
+  <?php if (!$shs): ?><p class="muted small">No hosts yet. Add one below.</p><?php else: ?>
+  <table class="list admin">
+    <thead><tr><th>Name</th><th>Type</th><th>Address</th><th>SNMP</th><th>Status</th><th></th></tr></thead>
+    <tbody>
+    <?php foreach ($shs as $id => $hh): $vv = snmph_view($hh); ?>
+      <tr><td><strong><?= h($hh['name']) ?></strong><?= $hh['site'] !== '' ? ' <span class="muted small">' . h($hh['site']) . '</span>' : '' ?></td>
+        <td class="small"><?= h(SNMPH_TYPES[$hh['type']]) ?><?= $hh['type'] === 'proxmox' ? ($hh['api_id'] !== '' ? ' <span class="tag new">API</span>' : ' <span class="tag">SNMP only</span>') : '' ?></td>
+        <td class="mono small"><?= h($hh['host']) ?>:<?= (int)$hh['port'] ?></td>
+        <td class="small"><?= $hh['ver'] === 'v3' ? 'v3 · ' . h($hh['user']) : 'v2c' ?></td>
+        <td class="small"><?php if (!$vv['ts']): ?><span class="muted">not read yet</span>
+          <?php elseif (!$vv['ok']): ?><span class="dot down"></span> <span class="txt-err" title="<?= h($vv['error']) ?>"><?= h(str_cut($vv['error'], 70)) ?></span>
+          <?php else: ?><span class="dot <?= $vv['stale'] ? 'warn' : ['ok' => 'up', 'wn' => 'warn', 'dn' => 'down'][$vv['level']] ?? 'up' ?>"></span> <?= h(trim(($vv['model'] ?? '') . ' ' . ($vv['version'] ?? ''))) ?: 'answering' ?> · <?= h(date('d.m H:i', $vv['ts'])) ?><?php endif; ?></td>
+        <td class="acts"><span class="acts-in">
+          <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="snmp_test"><input type="hidden" name="p" value="snmp"><input type="hidden" name="id" value="<?= h($id) ?>"><button class="btn small">Test</button></form>
+          <a class="btn small" href="?p=snmp&amp;id=<?= h($id) ?>#sh-form">Edit</a>
+          <form method="post" class="inline" data-confirm="Remove <?= h($hh['name']) ?>? Its history is deleted, its checks leave Monitoring and its findings are marked resolved."><?= csrf_field() ?><input type="hidden" name="a" value="snmp_delete"><input type="hidden" name="p" value="snmp"><input type="hidden" name="id" value="<?= h($id) ?>"><button class="btn small danger">Remove</button></form>
+        </span></td></tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+  <?php endif; ?>
+</div>
+
+<div class="card" id="sh-form">
+  <h2><?= $sedit ? 'Edit ' . h($sedit['name']) : 'Add Synology NAS or Proxmox VE host' ?></h2>
+  <form method="post" class="grid c4" autocomplete="off">
+    <?= csrf_field() ?><input type="hidden" name="a" value="snmp_save"><input type="hidden" name="p" value="snmp"><input type="hidden" name="id" value="<?= h($sedit['id'] ?? '') ?>">
+    <label>Type<select name="type"><?php foreach (SNMPH_TYPES as $k => $v): ?><option value="<?= h($k) ?>" <?= $stype === $k ? 'selected' : '' ?>><?= h($v) ?></option><?php endforeach; ?></select></label>
+    <label>Name<input name="name" maxlength="60" value="<?= h($sedit['name'] ?? '') ?>" placeholder="NAS-01 / pve1"></label>
+    <label>Site <span class="muted">(optional)</span><input name="site" maxlength="60" value="<?= h($sedit['site'] ?? '') ?>" placeholder="Home, Cabin …"></label>
+    <label>Address (IP or FQDN)<input name="host" required class="mono" value="<?= h($sedit['host'] ?? '') ?>" placeholder="192.168.10.20"></label>
+    <label>UDP port<input type="number" name="port" min="1" max="65535" value="<?= (int)($sedit['port'] ?? 161) ?>"></label>
+    <label>SNMP version<select name="ver"><option value="v3" <?= ($sedit['ver'] ?? 'v3') === 'v3' ? 'selected' : '' ?>>v3 (authPriv – recommended)</option><option value="v2c" <?= ($sedit['ver'] ?? '') === 'v2c' ? 'selected' : '' ?>>v2c (community)</option></select></label>
+    <label>SNMPv3 user<input name="user" class="mono" value="<?= h($sedit['user'] ?? '') ?>" placeholder="linkportal"></label>
+    <label>Community <span class="muted">(v2c only)</span><input type="password" name="community" class="mono" autocomplete="new-password" placeholder="<?= !empty($sedit['community']) ? 'unchanged' : 'read-only community' ?>"></label>
+    <label>Authentication<select name="auth_proto"><?php foreach (FGT_AUTH_PROTOS as $x): ?><option <?= ($sedit['auth_proto'] ?? 'SHA') === $x ? 'selected' : '' ?>><?= $x ?></option><?php endforeach; ?></select></label>
+    <label>Authentication password<input type="password" name="auth_pass" autocomplete="new-password" placeholder="<?= !empty($sedit['auth_pass']) ? 'unchanged' : 'at least 8 characters' ?>"></label>
+    <label>Encryption<select name="priv_proto"><?php foreach (FGT_PRIV_PROTOS as $x): ?><option <?= ($sedit['priv_proto'] ?? 'AES128') === $x ? 'selected' : '' ?>><?= $x ?></option><?php endforeach; ?></select></label>
+    <label>Encryption password<input type="password" name="priv_pass" autocomplete="new-password" placeholder="<?= !empty($sedit['priv_pass']) ? 'unchanged' : 'at least 8 characters' ?>"></label>
+    <fieldset class="wide sl-fields">
+      <legend>Proxmox API <span class="muted">(optional, Proxmox only – VMs, version, updates, ZFS)</span></legend>
+      <div class="grid c4">
+        <label class="s2">Token ID<input name="api_id" class="mono" value="<?= h($sedit['api_id'] ?? '') ?>" placeholder="linkportal@pve!monitor"></label>
+        <label>Token secret<input type="password" name="api_secret" class="mono" autocomplete="new-password" placeholder="<?= !empty($sedit['api_secret']) ? 'unchanged' : 'UUID' ?>"></label>
+        <label>API port<input type="number" name="api_port" min="1" max="65535" value="<?= (int)($sedit['api_port'] ?? 8006) ?>"></label>
+        <label class="check s2"><input type="checkbox" name="api_verify" <?= !empty($sedit['api_verify']) ? 'checked' : '' ?>> Verify the TLS certificate <span class="muted">(off for the default self-signed certificate)</span></label>
+        <?php if (!empty($sedit['api_id'])): ?><label class="check s2"><input type="checkbox" name="api_clear"> Remove the API token</label><?php endif; ?>
+      </div>
+    </fieldset>
+    <div class="wide row">
+      <button class="btn primary">Save</button>
+      <button class="btn" name="test" value="1">Save and test</button>
+      <?php if ($sedit): ?><a class="btn ghost" href="?p=snmp">Cancel</a><?php endif; ?>
+    </div>
+  </form>
+  <p class="muted small">Passwords, community and the API token are stored only on the server (<code>snmphosts.json</code>, mode 0600) and are never sent to the browser or written to the log. Leave a password field empty to keep the saved one.</p>
+</div>
+
+<div class="sec-cols stretch">
+<div class="sec-col">
+  <div class="card">
+    <h2>Monitoring</h2>
+    <form method="post" class="grid c2">
+      <?= csrf_field() ?><input type="hidden" name="a" value="snmp_settings"><input type="hidden" name="p" value="snmp">
+      <label class="wide">Add to Monitoring<select name="monitor">
+        <option value="hosts" <?= $sst['monitor'] === 'hosts' ? 'selected' : '' ?>>Hosts (answering SNMP)</option>
+        <option value="all" <?= $sst['monitor'] === 'all' ? 'selected' : '' ?>>Hosts and Proxmox VMs/containers that have been running</option>
+        <option value="off" <?= $sst['monitor'] === 'off' ? 'selected' : '' ?>>Nothing</option></select></label>
+      <div class="wide form-actions"><button class="btn primary">Save</button></div>
+    </form>
+    <p class="muted small">Each host becomes a check under Monitoring; VMs and containers depend on their host, so a host outage shows them as <em>Unreachable</em>. A VM that was never running is not monitored. In a maintenance window, <code>synology</code>, <code>proxmox</code> or the host name covers them. Use <a href="index.php#fleet">Fleet</a> (★) to put a host on the Overview. Findings (DSM updates, failed disks, degraded RAID, Proxmox updates, ZFS health, Proxmox VE end of life) appear under Security &amp; EOL.</p>
+  </div>
+</div>
+<div class="sec-col">
+  <div class="card">
+    <h2>Set up SNMP</h2>
+    <p class="small"><strong>Synology (DSM 7):</strong> Control Panel → Terminal &amp; SNMP → SNMP → enable SNMPv3 service (user, SHA + AES). Allow UDP 161 from this server in the DSM firewall.</p>
+    <p class="small"><strong>Proxmox VE</strong> (on each node):</p>
+<pre class="mono small">apt install snmpd
+systemctl stop snmpd
+net-snmp-create-v3-user -ro -a SHA -A '&lt;auth-pass&gt;' -x AES -X '&lt;priv-pass&gt;' linkportal
+# /etc/snmp/snmpd.conf:
+#   agentaddress udp:161          (instead of 127.0.0.1)
+#   view all included .1          (the default only shows "systemonly")
+#   rouser linkportal authpriv -V all
+systemctl restart snmpd</pre>
+    <p class="muted small">If the host only shows uptime and no CPU, memory, disks or network, the SNMP user is limited to the <code>systemonly</code> view – add the two lines above (for v2c: <code>rocommunity &lt;community&gt; &lt;portal-ip&gt; -V all</code>).</p>
+    <p class="small"><strong>Proxmox API token</strong> (read-only):</p>
+<pre class="mono small">pveum user add linkportal@pve
+pveum aclmod / -user linkportal@pve -role PVEAuditor
+pveum user token add linkportal@pve monitor --privsep 0</pre>
+    <p class="muted small">Copy the token ID (<code>linkportal@pve!monitor</code>) and the secret (UUID) above. PVEAuditor can only read.</p>
   </div>
 </div>
 </div>

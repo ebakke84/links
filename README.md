@@ -20,15 +20,17 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 |---|---|
 | `install.sh` | Installerer og oppdaterer alt på Ubuntu/Debian med nginx |
 | `CHANGELOG.md` | Hva er nytt – oppdateres for hver versjon og vises i Admin → What's new (på engelsk) |
-| `index.php` | Portalen: Overview, Monitor & Map, Starlink og NetOps & Tools |
+| `index.php` | Portalen: Overview, Links, Fleet, Monitor & Map, Starlink og NetOps & Tools |
 | `api.php` | JSON-API for lenker, statussjekk og nettverksverktøy |
-| `admin.php` | Admin-panel: tekster, innstillinger, data, DNS, FortiGate, UniFi, overvåking, status, systemlogg og Hva er nytt |
+| `admin.php` | Admin-panel: tekster, innstillinger, data, DNS, FortiGate, UniFi, Meraki, Synology & Proxmox, overvåking, status, systemlogg og Hva er nytt |
 | `status.php`, `bin/status-collect.php`, `views/adm-status.php` | Admin → Status: jobber og tjenester under panseret (systemd: `linkportal-status.timer`, hvert minutt) |
 | `security.php` | Sikkerhet: samlet sårbarhetsoversikt – funn, enheter, nettverksskann, agenter, rapport og innstillinger |
 | `sec_core.php`, `sources/` | Rammeverket bak Sikkerhet (funndatabase, enheter, frister, KEV/EPSS, varsler) og kildene som fyller det – se `sources/README.md` |
 | `views/` | Fanene Network scan (`sec-net.php`) og Agents (`sec-agents.php`) i Security |
 | `bin/sec-maint.php` | Vedlikehold av Sikkerhet hver time (systemd: `linkportal-sec.timer`) |
 | `monitor.php`, `bin/mon-check.php` | Overvåking fra serveren: ping, TCP, HTTP/HTTPS, avhengigheter og vedlikeholdsvinduer (systemd: `linkportal-mon.timer`, hvert minutt) |
+| `fleet.php` | Fleet: alt utstyr fra alle plattformer i én liste, og hva som er stjernemerket (★) til forsiden |
+| `snmphost.php`, `bin/snmp-collect.php` | Synology NAS og Proxmox VE over SNMP (og valgfritt Proxmox-API) hvert minutt (systemd: `linkportal-snmp.timer`) |
 | `incidents.php` | Monitor → Incidents: grupperer samtidige og avhengige utfall til hendelser med rotårsak og MTTR (bygges fra monitorloggen, mellomlagres 30 s) |
 | `store.php` | SQLite-databasen `linkportal.db`: funn, enheter, hendelser og overvåkingshistorikk |
 | `backup.php`, `bin/backup.php` | Full backup av datamappen – nedlasting i Admin → Data og daglig kopi (systemd: `linkportal-backup.timer`) |
@@ -59,7 +61,9 @@ Hele portalen – forsiden (Links, Monitor, Tools), Admin og Security – er **b
 
 | Fane | Innhold |
 |---|---|
-| **Overview** (forsiden) | Widgets i et rutenett: **Quick Launch** øverst i et 6-kolonners bento-rutenett for stjernemerkede favorittlenker (med live prikk og svartid), **Locations & Site-to-Site VPN Map** i full bredde med horisontale hub-/peer-kort, stiplede IPsec-linjer og automatisk UniFi-klienttall/enhetshelse når FortiGate er koblet til et site (også speilet i topplinja og sidemenyen), ett kort per FortiGate (CPU- og minneringer, IPsec, SD-WAN, sesjoner, HA og synk, oppetid, WAN-trafikkgraf og én brikke per WAN-grensesnitt, og Starlink-telemetri med et lite himmelkart når det finnes – oppdateres hvert 10. sekund), **UniFi Fleet** med helsestolper per site, **Services** (oppe / tjeneste nede / helt nede / svartid – klikk for filter), **Needs Attention** (samlet oversikt over FortiOS NVD, UniFi-fastvare, EOL, CISA KEV og frakoblede agenter) og én widget per site/kunde med lenkene. Se [Tilpasse forsiden](#tilpasse-forsiden). Bruk site-velgeren i topplinja for å filtrere Quick Launch, VPN-kart, FortiGate, lenker og Monitor-topologi på ett sted (*Home / Cabin / Apartment*) eller se alt samlet. |
+| **Overview** (forsiden) | Widgets i et rutenett: **Quick Launch** øverst i et 6-kolonners bento-rutenett for lenkene som er stjernemerket under **Links** (med live prikk og svartid), **Locations & Site-to-Site VPN Map** i full bredde med horisontale hub-/peer-kort, stiplede IPsec-linjer og automatisk UniFi-klienttall/enhetshelse når FortiGate er koblet til et site (også speilet i topplinja og sidemenyen), ett kort per FortiGate (CPU- og minneringer, IPsec, SD-WAN, sesjoner, HA og synk, oppetid, WAN-trafikkgraf og én brikke per WAN-grensesnitt, og Starlink-telemetri med et lite himmelkart når det finnes – oppdateres hvert 10. sekund), **UniFi Fleet** med helsestolper per site, **Services** (oppe / tjeneste nede / helt nede / svartid – klikk for filter), **Needs Attention** (samlet oversikt over FortiOS NVD, UniFi-fastvare, EOL, CISA KEV og frakoblede agenter) – lenkene selv ligger under **Links**, og brannmurer, UniFi/Meraki-sites og Synology/Proxmox vises bare når de er stjernemerket i **Fleet**. Se [Tilpasse forsiden](#tilpasse-forsiden). Bruk site-velgeren i topplinja for å filtrere Quick Launch, VPN-kart, FortiGate, lenker (også på Links) og Monitor-topologi på ett sted (*Home / Cabin / Apartment*) eller se alt samlet. |
+| **Links** | Alle lenker gruppert per kunde/site, med søk, live status og redigering (når siden er ulåst). **★** på en lenke legger den i **Quick Launch** på forsiden – resten ligger bare her, så forsiden holdes ryddig. Stjernen virker også når siden er låst, som ★ i Fleet. Filtrer på **★ On Overview** for å se hva som vises på forsiden. Klikk på statusrutene (Up/Warning/Down) på forsiden for å åpne Links filtrert på den statusen. |
+| **Fleet** | Alt utstyr fra alle plattformene i én liste: FortiGate (med Starlink, FortiSwitch og FortiAP), UniFi-sites, Meraki-nettverk, Synology og Proxmox. Søk på navn, site, IP eller modell, filtrer på plattform (også **✦ Starlink**), **Issues** eller **On Overview**, og klikk en rad for detaljvinduet. **★** bestemmer hva som vises på forsiden. Se [Fleet og forsiden](#fleet-og-forsiden). |
 | **Monitor & Map** | Overvåking som kjøres fra serveren hvert minutt: alle lenker, tjenester valgt fra nettverksskannet og egne sjekker. **Live Dependency Topology** tegner et kompakt ovenfra-og-ned-avhengighetstre øverst med **All / Only issues**-bryter slik at den integrerte **Monitor Table** (med søk, filter og **Manage**) alltid er synlig under – klikk på en node eller rad for å åpne detaljvinduet med `Min / Avg / Max`-statistikk, klikkbar og fargekodet `Parent:`-brikke, 1-klikks **Mute 1h** (for innloggede) og **Activity & Events**. Tabellene er gruppert per lenkegruppe (UniFi per site) med status, svartid, oppetidsstolper (24 t / 14 d) og grafer. **Starlink** ligger som eget punkt i venstremenyen (med rammeløs topplinje, tidsvalg og **Recent Outages & Events**-logg) når minst én FortiGate har Starlink, med timeskalender for utfall og hindringer (30/90 d) og en **WAN failover**-tidslinje. **Incidents** samler samtidige og avhengige utfall til én hendelse med rotårsak, tidslinje og MTTR. Se [Overvåking](#overvåking-monitor). |
 | **NetOps & Tools** | Alle verktøyene samlet, med en gruppert meny til venstre og «Finn verktøy …»: **Nettverk** (portskanner for CIDR og område, ping med tap og jitter, DNS) · **Kalkulatorer** (VLSM, IP-oppslag og summering av nett, maske/wildcard/ACL for Cisco og FortiGate, MAC-formatering og produsent) · **E-post og sertifikater** (MX, SPF med telling av oppslag, DMARC, DKIM; SSL for én vert; SSL-oversikt over alle https-lenker) · **Annet** (passord/PSK, og config-diff side om side med markering av endrede ord – kan ignorere FortiOS-støy som header, `set uuid` og `ENC`-hemmeligheter, og kopiere som unified diff). Adressen viser verktøyet (`#tools/vlsm`), så du kan bokmerke det. |
 
@@ -70,6 +74,8 @@ Lagring er beskyttet mot samtidige endringer: har lista blitt endret i en annen 
 Kalkulatorene og verktøyene har hver sin undermeny, slik at bare ett verktøy vises om gangen. Valgt fane står i adressen (f.eks. `#tools/ping`), så den beholdes når du laster siden på nytt.
 
 ### Tilpasse forsiden
+
+**Hva** som vises styres med stjerner: lenker med **★ under Links** (Quick Launch), og brannmurer, UniFi/Meraki-sites og Synology/Proxmox med **★ i Fleet**. Lenkegrupper legges ikke lenger på forsiden (tidligere lagrede plasseringer for dem ignoreres). **Hvordan** det ser ut (rekkefølge, bredde, kompakt, skjult) tilpasses slik:
 
 Lås opp (hengelåsen) og trykk **Tilpass**:
 
@@ -625,6 +631,32 @@ Bruker du bare basic auth (ingen `--site-allow`), trenger du ikke `--agent-allow
 
 ---
 
+## Fleet og forsiden
+
+Med mange sites og brannmurer blir forsiden fort uoversiktlig. Derfor vises bare det som er **stjernemerket (★) i Fleet** på forsiden – alt annet finnes i **Fleet** (venstremenyen, `#fleet`, eller «Fleet» med Ctrl+K).
+
+- **Fleet** er én tabell over alt: hver FortiGate (CPU, RAM, VPN, FortiSwitch/FortiAP og Starlink-status), hver UniFi-site og hvert Meraki-nettverk (enheter online, klienter, fastvare), og hver Synology og Proxmox (CPU, RAM, lagring, temperatur, VM-er). Det som har problemer, står øverst, med første problem i klartekst og antall åpne sikkerhetsfunn (bare antall og verste alvorlighet – detaljene ligger i Security). Øverst er én rute per plattform med antall og hvor mange som har problemer; klikk for å filtrere.
+- **Søk** på navn, site, kontroller/organisasjon, IP, modell eller problemtekst (flere ord = alle må treffe). Filtrer på plattform, **✦ Starlink** (FortiGate-er med Starlink, med status og ping), **Issues** eller **★ On Overview**.
+- **Klikk en rad** for det vanlige detaljvinduet (FortiGate, UniFi-site, Meraki-nettverk, Synology/Proxmox).
+- **★** legger enheten/siten på forsiden eller tar den bort (lagres i `settings.json`, likt for alle som bruker portalen, som resten av forsideoppsettet). Gå tilbake til Overview, så bygges forsiden på nytt.
+  - FortiGate og Synology/Proxmox: ett kort per stjernemerket enhet. Bare stjernemerkede FortiGate-er spørres live hvert 10. sekund; resten vises i Fleet fra minuttmålingen til `linkportal-fgt.timer`, så 50 brannmurer gir ikke 50 SNMP-spørringer hvert 10. sekund.
+  - UniFi og Meraki stjernemerkes **per site/nettverk**. Kortet per kontroller/konto viser bare de stjernemerkede, med «+ N more sites in Fleet →» nederst; kontrollere uten stjernemerkede sites vises ikke.
+- **Første gang** (før noe er stjernemerket) står alle FortiGate-er og Synology/Proxmox på forsiden, og UniFi-sites og Meraki-nettverk bare hvis det til sammen er 12 eller færre.
+- **Monitor → Starlink** viser fortsatt alle FortiGate-er med Starlink, uansett stjerne.
+- Fleet leser bare bufferne som bakgrunnsjobbene skriver (ingen SNMP- eller API-kall fra siden), og oppdaterer seg hvert 30. sekund.
+
+## Synology og Proxmox
+
+Legg til verter under **Admin → Synology & Proxmox**. `linkportal-snmp.timer` leser dem hvert minutt som portalens bruker (hver vert i sin egen prosess, maks 8 samtidig); sidene leser bare resultatet i `snmp-hosts/<id>/`. SNMPv3 (authPriv) anbefales, v2c støttes. Passord, community og API-token ligger bare i `snmphosts.json` (0600) og sendes aldri til nettleseren eller loggen.
+
+- **Felles over SNMP:** CPU (`ssCpuIdle`), last, minne (UCD-SNMP), volumer/filsystemer (`hrStorageTable`, faste disker), nettverkstrafikk på fysiske grensesnitt (IF-MIB), oppetid. Historikk lagres i 7 dager (ett punkt i minuttet).
+- **Synology** (SYNOLOGY-SYSTEM/DISK/RAID-MIB): modell, serienummer, DSM-versjon, om en DSM-oppdatering er klar, systemstatus, strømforsyning, vifter, temperatur, hver disk (status og temperatur) og hvert lagringsområde (normal/degraded/crashed …). Slå på SNMP i DSM: *Control Panel → Terminal & SNMP → SNMP*.
+- **Proxmox VE** over SNMP gir bare verten (net-snmp på noden). Debians standard-`snmpd.conf` viser bare systemgruppen (`view systemonly`), så legg til `view all included .1` og `rouser <bruker> authpriv -V all` (v2c: `rocommunity <community> <portal-ip> -V all`) – ellers ser portalen bare navn og oppetid, og melder det som et problem. Med en **skrivebeskyttet API-token** (rollen PVEAuditor, oppskrift i admin) leses i tillegg – hvert 5. minutt – Proxmox VE-versjon, noder, alle VM-er og containere (status, CPU, RAM, oppetid), ventende pakkeoppdateringer per node og ZFS-helse. TLS-sertifikatet sjekkes bare hvis du huker av (Proxmox bruker selvsignert sertifikat som standard).
+- **Forsiden** (når stjernemerket): kort med CPU/RAM-ringer, lagring, temperatur/disker (Synology) eller VM-er/oppdateringer (Proxmox), volumstolper og problemer. **Detaljvinduet**: tilgjengelighet, grafer for CPU/minne, nettverk, temperatur og kjørende VM-er (1 t–7 d), lagringsområder og disker eller noder og VM-er, volumer og hendelser.
+- **Hendelser** (detaljvinduet og systemloggen, kilde «Synology & Proxmox»): svarer ikke/igjen, omstart, ny versjon, nye og løste problemer (degradert RAID, krasjet disk, DSM-oppdatering, ZFS, node offline, volum over 90 %), VM startet/stoppet.
+- **Overvåking:** hver vert blir en sjekk (svarer på SNMP). Velg «Hosts and Proxmox VMs» for også å overvåke VM-er og containere som har vært i gang – de avhenger av verten (*Unreachable* når verten er nede). Vedlikeholdsvindu: `synology`, `proxmox` eller vertsnavnet.
+- **Sikkerhet** (kilden «Synology & Proxmox», kan slås av i Security → Settings): vertene registreres som enheter med modell, serienummer og versjon. Funn: DSM-oppdatering klar (medium), degradert/krasjet lagringsområde og krasjet disk (high), strøm-/vifte-/systemfeil (medium), ventende Proxmox-pakkeoppdateringer (low, medium fra 25), ZFS-pool som ikke er ONLINE (high), og **Proxmox VE end of life** fra endoflife.date (`proxmox-ve`). Synology DSM finnes ikke på endoflife.date, så livssyklus for DSM vurderes ikke – DSM-oppdateringer fanges av «update available».
+
 ## Overvåking (Monitor)
 
 **Monitor & Map** viser overvåking som kjøres **fra serveren** av `linkportal-mon.timer`. Den kjører hvert minutt som brukeren `linkportal`, og går også når ingen har siden åpen.
@@ -903,6 +935,7 @@ Testdata uten utstyr (miljøvariabler, kan ikke slås på fra nett):
 | Variabel | Gir |
 |---|---|
 | `LINKPORTAL_FGT_MOCK=1` | Simulerte FortiGate-er med Starlink (telemetri og himmelkart) |
+| `LINKPORTAL_SNMP_MOCK=1` | Simulerte Synology- og Proxmox-verter (SNMP og Proxmox-API) |
 | `LINKPORTAL_UNIFI_MOCK=mappe` | UniFi-svar fra JSON-filer, én per API-sti |
 | `LINKPORTAL_NVD_MOCK=fil.json` | FortiOS-CVE-er fra en lagret NVD-respons |
 | `LINKPORTAL_EOL_MOCK=mappe` | endoflife.date-svar fra `<produkt>.json` |

@@ -10,7 +10,7 @@ declare(strict_types=1);
 const EOL_API      = 'https://endoflife.date/api/v1/products/';
 const EOL_FILE     = 'eol.json';
 const EOL_TTL      = 7 * 86400;
-const EOL_PRODUCTS = ['ubuntu', 'debian', 'rhel', 'rocky-linux', 'almalinux', 'windows', 'windows-server', 'fortios'];
+const EOL_PRODUCTS = ['ubuntu', 'debian', 'rhel', 'rocky-linux', 'almalinux', 'windows', 'windows-server', 'fortios', 'proxmox-ve'];
 // Funn: utløpt = høy, innen 90 dager = middels, innen 180 dager = lav
 const EOL_WARN = [[0, 'high'], [90, 'medium'], [180, 'low']];
 
