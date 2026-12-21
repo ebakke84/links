@@ -513,7 +513,7 @@ function portal(CFG) {
     if (h) {
       h.textContent = view === 'monitor'
         ? (subState.monitor === 'starlink' ? 'Starlink' : subState.monitor === 'incidents' ? 'Incidents' : 'Monitor & Map')
-        : view === 'tools' ? 'NetOps & Tools' : view === 'fleet' ? 'Fleet' : 'Overview';
+        : view === 'tools' ? 'NetOps & Tools' : view === 'fleet' ? 'Fleet' : view === 'library' ? 'Links' : 'Overview';
     }
     const sb = $('site-bar');
     if (sb) sb.hidden = (view !== 'links' && !(view === 'monitor' && subState.monitor === 'checks')) || siteList.length < 2;
@@ -575,6 +575,7 @@ function portal(CFG) {
   // -------------------------------------------------------------
   let links = [], loaded = false, rev = '';
   let statusFilter = 'all';
+  let libFav = false;   // Links: bare de som vises på forsiden
   const statusCache = {};
   const pingHistory = {};
   let gridQueue = [], monQueue = [];
@@ -629,6 +630,7 @@ function portal(CFG) {
       if (activeSite && grp !== activeSite) return false;
       if (q && !(has(l.title, q) || has(l.url, q) || has(l.category, q) || has(l.client, q))) return false;
       if (statusFilter !== 'all' && linkState(l.id) !== statusFilter) return false;
+      if (libFav && !l.fav) return false;
       return true;
     });
   }
@@ -681,7 +683,7 @@ function portal(CFG) {
       const def = defaults(ids);
       if (!state) return ids.map((id) => ({ id, w: def[id] || 6, c: false, h: false }));
       // Rydd bort det som ikke finnes lenger (slettet brannmur, kunde uten lenker), legg nye bakerst
-      const alive = (id) => (id.startsWith('grp:') ? (knownGroups ? knownGroups.has(id) : true)
+      const alive = (id) => (id.startsWith('grp:') ? false   // lenkegrupper ligger nå på Links-siden
         : id.startsWith('fgt:') ? (CFG.fgt?.devices || []).some((d) => 'fgt:' + d.id === id)
         : id.startsWith('unifi:') ? (CFG.unifi?.ctrls || []).some((d) => 'unifi:' + d.id === id)
         : id.startsWith('meraki:') ? (CFG.meraki?.accts || []).some((d) => 'meraki:' + d.id === id)
@@ -906,11 +908,10 @@ function portal(CFG) {
   })();
 
   // Grupper og meldinger byttes ut uten å røre brannmur-, status- og sårbarhetswidgets
-  function setGroups(html, groupIds) {
-    const grid = $('groups');
-    grid.querySelectorAll(':scope > .w-grp, :scope > .w-msg').forEach((e) => e.remove());
-    grid.insertAdjacentHTML('beforeend', html);
-    Dash.apply(groupIds);
+  // Lenkegruppene ligger på sin egen side (Links); forsiden har bare Quick Launch (★)
+  function setGroups(html) {
+    const lib = $('lib-groups');
+    if (lib) lib.innerHTML = html;
   }
 
   // Én felles «LIVE»-indikator for lenkestatus og brannmurer
@@ -1017,18 +1018,20 @@ function portal(CFG) {
   function renderQuickLaunch() {
     const dock = $('quick-launch');
     if (!dock) return;
-    const q = $('q').value.trim().toLowerCase();
     const favs = links.filter((l) => {
       if (!l.fav) return false;
       const grp = (l.client || '').trim() || L('links.group');
       if (activeSite && grp !== activeSite) return false;
-      if (q && !(has(l.title, q) || has(l.url, q) || has(l.category, q) || has(l.client, q))) return false;
       return true;
     }).sort((a, b) => (a.title || '').localeCompare(b.title || '', 'no'));
-    if (!favs.length) { dock.hidden = true; dock.innerHTML = ''; return; }
+    if (!favs.length) {
+      dock.hidden = !links.length;
+      dock.innerHTML = links.length ? `<div class="ql-head"><span class="ql-lbl">${icon('star')} Quick Launch</span><a class="muted small" href="#library">Star links under Links to show them here →</a></div>` : '';
+      return;
+    }
     dock.hidden = false;
     const siteTag = activeSite ? ` <span class="muted">· ${esc(activeSite)}</span>` : '';
-    dock.innerHTML = `<div class="ql-head"><span class="ql-lbl">${icon('star')} Quick Launch Favorites${siteTag}</span><span class="muted small">${favs.length} pinned</span></div><div class="ql-grid">${favs.map((l) => {
+    dock.innerHTML = `<div class="ql-head"><span class="ql-lbl">${icon('star')} Quick Launch Favorites${siteTag}</span><a class="muted small ql-all" href="#library">${favs.length} pinned · all ${links.length} links →</a></div><div class="ql-grid">${favs.map((l) => {
       const id = esc(l.id);
       const tgt = isHttp(l.url) ? ' target="_blank" rel="noopener noreferrer"' : '';
       const dot = liveStatus && isMonitored(l) ? `<span class="dot" id="ql-dot-${id}"></span>` : '';
@@ -1077,7 +1080,7 @@ function portal(CFG) {
   }
 
   function updateGroupHealth() {
-    document.querySelectorAll('#groups .lgroup').forEach((card) => {
+    document.querySelectorAll('#lib-groups .lgroup').forEach((card) => {
       let up = 0, warn = 0, down = 0;
       card.querySelectorAll('.lrow').forEach((r) => {
         const st = linkState(r.dataset.id);
@@ -1098,7 +1101,7 @@ function portal(CFG) {
     if (!b) return;
     if (!liveStatus) { toast('Turn on live status to filter by health', 'warn'); return; }
     statusFilter = statusFilter === b.dataset.kfilter ? 'all' : b.dataset.kfilter;
-    renderLinks();
+    if (view !== 'library' && statusFilter !== 'all') setView('library'); else renderLinks();
   });
   $('filter-clear')?.addEventListener('click', () => { statusFilter = 'all'; renderLinks(); });
 
@@ -1112,9 +1115,8 @@ function portal(CFG) {
     list.forEach((l) => { const c = (l.client || '').trim() || L('links.group'); (groups[c] ||= []).push(l); });
     $('link-count').textContent = list.length === links.length ? `${links.length}` : `${list.length} / ${links.length}`;
 
-    const allGroups = [...new Set(links.map((l) => 'grp:' + ((l.client || '').trim() || L('links.group'))))];
     if (!list.length) {
-      setGroups(`<div class="w-msg card"><p class="empty">${esc(links.length ? L('links.nohits') : L('links.empty'))}</p></div>`, allGroups);
+      setGroups(`<div class="w-msg card"><p class="empty">${esc(links.length ? L('links.nohits') : L('links.empty'))}</p></div>`);
     } else {
       setGroups(Object.keys(groups).sort((a, b) => a.localeCompare(b, 'no')).map((g) => {
         const rows = groups[g].sort((a, b) => (a.category || '').localeCompare(b.category || '', 'no') || (a.title || '').localeCompare(b.title || '', 'no')).map((l) => {
@@ -1123,7 +1125,7 @@ function portal(CFG) {
           const dot = liveStatus && isMonitored(l) ? `<span class="dot" id="dot-${id}"></span>` : '';
           const proto = checkBadge(l);
           const cat = l.category ? `<span class="tag ${catClass(l.category)}">${esc(l.category)}</span>` : '';
-          const favMark = l.fav ? `<span class="fav-pin" title="Pinned to Quick Launch">${icon('star')}</span>` : '';
+          const favMark = '';
           const host = (String(l.url || '').match(/^[a-z][a-z0-9+.\-]*:\/\/(?:[^@\/\s]*@)?(\[[^\]]+\]|[^\/:\s?#]+)/i) || [])[1] || '';
           return `<div class="lrow" data-id="${id}">
             <span class="lmain">${dot}<span class="lic">${icon(linkIcon(l.url))}</span><a class="ltitle" href="${esc(safeHref(l.url))}"${tgt} title="${esc(l.url)}">${esc(l.title)}</a>${favMark}${cat}</span>
@@ -1133,14 +1135,14 @@ function portal(CFG) {
               <span class="lhost mono" title="${esc(host)}">${esc(host)}</span>
             </span>
             <span class="lact">
-              <button type="button" data-act="fav" class="edit-only fav-btn${l.fav ? ' is-fav' : ''}" title="${l.fav ? 'Remove from Quick Launch' : 'Pin to Quick Launch'}">${icon('star')}</button>
+              <button type="button" data-act="fav" class="fav-btn${l.fav ? ' is-fav' : ''}" aria-pressed="${!!l.fav}" title="${l.fav ? 'On the Overview (Quick Launch) – click to remove' : 'Show in Quick Launch on the Overview'}">${icon('star')}</button>
               <button type="button" data-act="copy" title="${esc(L('links.copy'))}">${icon('copy')}</button>
               <button type="button" data-act="edit" class="edit-only" title="${esc(L('links.edit'))}">${icon('edit')}</button>
               <button type="button" data-act="del" class="edit-only danger" title="${esc(L('links.delete'))}">${icon('trash')}</button>
             </span></div>`;
         }).join('');
-        return `<div class="w w-grp lgroup" data-w="grp:${esc(g)}"><h2><span class="gh-dot"></span><span class="gh-k">Links ·</span> ${esc(g)}<span class="sc">${groups[g].length} ${groups[g].length === 1 ? 'service' : 'services'}</span></h2>${rows}</div>`;
-      }).join(''), allGroups);
+        return `<div class="w-grp lgroup card" data-g="${esc(g)}"><h2><span class="gh-dot"></span><span class="gh-k">Links ·</span> ${esc(g)}<span class="sc">${groups[g].length} ${groups[g].length === 1 ? 'service' : 'services'}</span></h2>${rows}</div>`;
+      }).join(''));
     }
 
     gridQueue = liveStatus ? links.filter(isMonitored).map((l) => ({ id: String(l.id), url: l.url, check: l.check || '', check_port: l.check_port || 0 })) : [];
@@ -1155,15 +1157,16 @@ function portal(CFG) {
     $('dl-cats').innerHTML = uniq('category').map((v) => `<option value="${esc(v)}">`).join('');
   }
 
-  $('q').addEventListener('input', () => { if (view === 'links') render(); });
-  $('groups').addEventListener('click', async (e) => {
+  $('q').addEventListener('input', () => { if (view === 'library') render(); });
+  $('lib-show')?.addEventListener('click', (e) => { const b = e.target.closest('[data-s]'); if (!b) return; libFav = b.dataset.s === 'fav'; segSet('lib-show', 's', b.dataset.s); renderLinks(); });
+  $('lib-groups').addEventListener('click', async (e) => {
     const b = e.target.closest('[data-act]');
     if (!b) return;
     const id = b.closest('.lrow').dataset.id;
     const l = links.find((x) => String(x.id) === id);
     if (!l) return;
     if (b.dataset.act === 'copy') flashBtn(b, await copyText(l.url || ''), 'Copied: ' + l.url);
-    if (body.classList.contains('locked')) return;   // rediger/slett/stjerne bare når ulåst
+    // Stjerne (Quick Launch på forsiden) virker som ★ i Fleet – også når siden er låst
     if (b.dataset.act === 'fav') {
       const nextFav = !l.fav;
       const next = links.map((x) => {
@@ -1172,8 +1175,10 @@ function portal(CFG) {
         if (nextFav) copy.fav = true; else delete copy.fav;
         return copy;
       });
-      saveLinks(next, nextFav ? 'Pinned to Quick Launch' : 'Removed from Quick Launch');
+      saveLinks(next, nextFav ? 'Added to Quick Launch on the Overview' : 'Removed from Quick Launch');
+      return;
     }
+    if (body.classList.contains('locked')) return;   // rediger/slett bare når ulåst
     if (b.dataset.act === 'edit') openDialog(l);
     if (b.dataset.act === 'del' && confirm(L('links.confirm').replace('{title}', l.title))) {
       saveLinks(links.filter((x) => String(x.id) !== id), 'Deleted: ' + l.title);
@@ -2042,7 +2047,7 @@ function portal(CFG) {
   window.addEventListener('themechange', () => { if (view === 'monitor') paintMonitor(); });
 
   function render() {
-    if (view === 'links') renderLinks();
+    if (view === 'links' || view === 'library') renderLinks();
     else if (view === 'monitor') renderMonitor();
     else if (view === 'fleet') renderFleet();
   }
@@ -2580,6 +2585,7 @@ function portal(CFG) {
       { kind: 'nav', title: L('nav.links'), sub: 'Overview of all links', group: 'View', run: () => setView('links') },
       { kind: 'nav', title: L('nav.monitor'), sub: 'Monitoring from the server', group: 'View', run: () => setView('monitor', 'checks') },
       { kind: 'nav', title: 'Starlink', sub: 'Dish status, sky map and alignment', group: 'View', run: () => setView('monitor', 'starlink') },
+      { kind: 'nav', title: 'Links', sub: 'All links – ★ puts a link in Quick Launch on the Overview', group: 'View', run: () => setView('library') },
       { kind: 'nav', title: 'Fleet', sub: 'All FortiGates, UniFi sites, Meraki networks, Synology and Proxmox', group: 'View', run: () => setView('fleet') },
       { kind: 'nav', title: L('calc.vlsm'), sub: 'Subnets and splitting', group: L('tools.g.calc'), run: () => setView('tools', 'vlsm') },
       { kind: 'nav', title: L('calc.agg'), sub: 'IP lookup and CIDR summarisation', group: L('tools.g.calc'), run: () => setView('tools', 'agg') },

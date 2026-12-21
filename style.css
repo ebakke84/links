@@ -2009,3 +2009,9 @@ body:not(.locked) .lmeta .lms:empty { display:none; }
 .fl-pin.on { opacity:1; }
 .fl-tools .seg { max-width:100%; overflow-x:auto; scrollbar-width:none; }
 .fl-tools .seg button { white-space:nowrap; }
+/* Links: egen side, forsiden har bare Quick Launch */
+.lib-grid { columns:2 440px; column-gap:16px; }
+.lib-grid > .lgroup { break-inside:avoid; margin:0 0 16px; display:block; }
+.lib-grid > .w-msg { column-span:all; }
+.lrow:has(.fav-btn.is-fav) .lact { opacity:1; }
+.ql-all { text-decoration:none; } .ql-all:hover { color:var(--blue); }

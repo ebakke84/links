@@ -681,6 +681,7 @@ function page_head(string $title, string $nav = '', string $right = '', array $o
         <div class="rail-lbl">Workspace</div>
         <?php if ($page === 'portal'): ?>
         <button type="button" class="rail-item on" data-view="links" title="Overview"><?= icon('grid') ?><span class="rail-txt">Overview</span></button>
+        <button type="button" class="rail-item" data-view="library" title="Links – all links, ★ for Quick Launch"><?= icon('link') ?><span class="rail-txt">Links</span></button>
         <button type="button" class="rail-item" data-view="fleet" title="Fleet – all devices and sites"><?= icon('site') ?><span class="rail-txt">Fleet</span><span class="nb-dot dn" id="rail-fleet-dot" hidden title="Something is down"></span></button>
         <button type="button" class="rail-item" data-view="monitor" data-vsub="checks" title="Monitor &amp; Map"><?= icon('pulse') ?><span class="rail-txt">Monitor &amp; Map</span></button>
         <button type="button" class="rail-item" data-view="monitor" data-vsub="incidents" title="Incidents"><?= icon('warn') ?><span class="rail-txt">Incidents</span><span class="nb-dot dn" id="rail-inc-dot" hidden title="Ongoing incident"></span></button>
@@ -688,6 +689,7 @@ function page_head(string $title, string $nav = '', string $right = '', array $o
         <button type="button" class="rail-item" data-view="tools" title="NetOps &amp; Tools"><?= icon('term') ?><span class="rail-txt">NetOps &amp; Tools</span></button>
         <?php else: ?>
         <a class="rail-item" href="index.php#links" title="Overview"><?= icon('grid') ?><span class="rail-txt">Overview</span></a>
+        <a class="rail-item" href="index.php#library" title="Links"><?= icon('link') ?><span class="rail-txt">Links</span></a>
         <a class="rail-item" href="index.php#fleet" title="Fleet – all devices and sites"><?= icon('site') ?><span class="rail-txt">Fleet</span></a>
         <a class="rail-item" href="index.php#monitor/checks" title="Monitor &amp; Map"><?= icon('pulse') ?><span class="rail-txt">Monitor &amp; Map</span></a>
         <a class="rail-item" href="index.php#monitor/incidents" title="Incidents"><?= icon('warn') ?><span class="rail-txt">Incidents</span></a>

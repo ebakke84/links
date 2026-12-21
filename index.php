@@ -89,10 +89,6 @@ page_head('Overview', '', $right, [
   </div>
   <div id="quick-launch" class="ql-dock" hidden></div>
   <div class="toolbar">
-    <div class="search"><?= icon('search') ?><input type="search" id="q" placeholder="Filter links …" autocomplete="off"></div>
-    <button type="button" id="add-link" class="primary edit-only"><?= icon('plus') ?> <?= h(t('links.add')) ?></button>
-    <button type="button" id="filter-clear" class="filter-chip" hidden></button>
-    <span id="link-count" class="muted small"></span>
     <span class="tb-right">
       <span id="live-pill" class="live-pill" hidden><span class="lp-dot"></span><span id="live-pill-txt">LIVE</span></span>
       <button type="button" id="dash-edit" class="edit-only" title="<?= h(t('dash.hint')) ?>"><?= icon('grid') ?> <?= h(t('dash.edit')) ?></button>
@@ -199,6 +195,19 @@ page_head('Overview', '', $right, [
     </div>
     <?php endif; ?>
   </div>
+</section>
+
+<!-- ============ Links ============ -->
+<section id="v-library" hidden>
+  <p class="muted small fl-hint">All links grouped by customer/site. <b>★</b> puts a link in <b>Quick Launch</b> on the Overview – the rest stays here, so the Overview stays tidy.</p>
+  <div class="toolbar">
+    <div class="search"><?= icon('search') ?><input type="search" id="q" placeholder="Filter links by name, URL, category or group …" autocomplete="off"></div>
+    <div class="seg" id="lib-show"><button type="button" data-s="all" class="on">All</button><button type="button" data-s="fav">★ On Overview</button></div>
+    <button type="button" id="add-link" class="primary edit-only"><?= icon('plus') ?> <?= h(t('links.add')) ?></button>
+    <button type="button" id="filter-clear" class="filter-chip" hidden></button>
+    <span id="link-count" class="muted small"></span>
+  </div>
+  <div id="lib-groups" class="lib-grid"></div>
 </section>
 
 <!-- ============ Fleet ============ -->
