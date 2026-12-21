@@ -144,6 +144,29 @@ function snmph_session(array $h) {
     $s->exceptions_enabled = 0;
     return $s;
 }
+/**
+ * Som fgt_get, men tåler OID-er som agenten ikke har. Når én OID i en samlet GET mangler
+ * (noSuchObject/noSuchInstance), avviser enkelte agenter hele pakken. Da spørres hver OID for seg,
+ * og de som mangler blir null. Feiler den første (sysName) også, svarer ikke verten i det hele tatt.
+ */
+function snmph_get($s, array $oids): array {
+    $r = @$s->get($oids);
+    if ($r !== false) {
+        $out = [];
+        foreach ((array)$r as $k => $v) $out[ltrim((string)$k, '.')] = $v;
+        $res = [];
+        foreach ($oids as $o) { $v = $out[$o] ?? null; $res[$o] = (is_string($v) && preg_match('/^No Such|^NULL/i', $v)) ? null : $v; }
+        return $res;
+    }
+    $err = (string)$s->getError();
+    if (!preg_match('/No Such (Object|Instance)|noSuch/i', $err)) throw new RuntimeException('No response: ' . ($err ?: 'check the address, the SNMP credentials and that UDP 161 is allowed'));
+    $res = [];
+    foreach ($oids as $o) {
+        $v = @$s->get($o);
+        $res[$o] = ($v === false || (is_string($v) && preg_match('/^No Such|^NULL/i', $v))) ? null : $v;
+    }
+    return $res;
+}
 function snmph_num($v): ?float { return is_numeric($v) ? (float)$v : null; }
 
 /** Én måling. Kaster unntak hvis verten ikke svarer. */
@@ -151,8 +174,8 @@ function snmph_poll(array $h): array {
     if (snmph_mock()) return snmph_mock_poll($h);
     $s = snmph_session($h);
     $num = 'snmph_num';
-    $g = fgt_get($s, [OIDH_SYSNAME, OIDH_SYSDESCR, OIDH_SYSUP]);
-    $o = fgt_get($s, [OIDH_HRUP, OIDH_CPUIDLE, OIDH_LOAD1, OIDH_LOAD5, OIDH_MEMTOT, OIDH_MEMAVAIL, OIDH_MEMBUF, OIDH_MEMCACHE]);
+    $g = fgt_get($s, [OIDH_SYSNAME, OIDH_SYSDESCR, OIDH_SYSUP]);   // standard-MIB: mangler disse, svarer ikke agenten
+    $o = snmph_get($s, [OIDH_HRUP, OIDH_CPUIDLE, OIDH_LOAD1, OIDH_LOAD5, OIDH_MEMTOT, OIDH_MEMAVAIL, OIDH_MEMBUF, OIDH_MEMCACHE]);
     $memTot = $num($o[OIDH_MEMTOT]); $memAv = $num($o[OIDH_MEMAVAIL]);
     // «Brukt» minne = totalt − ledig − buffer − cache (som free/htop viser det)
     $memUsed = $memTot ? max(0, $memTot - (float)$memAv - (float)$num($o[OIDH_MEMBUF]) - (float)$num($o[OIDH_MEMCACHE])) : null;
@@ -196,7 +219,7 @@ function snmph_poll(array $h): array {
 }
 
 function snmph_poll_synology($s): array {
-    $g = fgt_get($s, [OIDS_SYSSTATUS, OIDS_TEMP, OIDS_POWER, OIDS_FANSYS, OIDS_FANCPU, OIDS_MODEL, OIDS_SERIAL, OIDS_VERSION, OIDS_UPGRADE]);
+    $g = snmph_get($s, [OIDS_SYSSTATUS, OIDS_TEMP, OIDS_POWER, OIDS_FANSYS, OIDS_FANCPU, OIDS_MODEL, OIDS_SERIAL, OIDS_VERSION, OIDS_UPGRADE]);
     $ok = fn($v) => $v === null ? null : (int)$v === 1;
     $r = ['syno' => [
         'status' => $ok($g[OIDS_SYSSTATUS]), 'power' => $ok($g[OIDS_POWER]), 'fan_sys' => $ok($g[OIDS_FANSYS]), 'fan_cpu' => $ok($g[OIDS_FANCPU]),
@@ -487,7 +510,10 @@ function snmph_events(string $id, int $since, int $max = 200): array {
 function snmph_test(array $h): string {
     $m = snmph_poll($h);
     $txt = ($m['sysname'] ?: 'Unknown name') . ' · ' . ($m['syno']['model'] ?? '') . ' ' . ($m['syno']['dsm'] ?? ($m['kernel'] ?? '')) . ' · CPU ' . ($m['cpu'] ?? '–') . ' % · ' . count($m['vols']) . ' volumes';
-    if ($h['type'] === 'synology' && empty($m['syno']['model'])) $txt .= ' · NOTE: no Synology MIB values – is this a Synology with SNMP enabled in DSM?';
+    $isPve = (bool)preg_match('/-pve\b/', $m['descr'] ?? '');
+    if ($h['type'] === 'synology' && $isPve) $txt .= ' · NOTE: this host runs a Proxmox kernel – change the type to Proxmox VE.';
+    elseif ($h['type'] === 'synology' && empty($m['syno']['model'])) $txt .= ' · NOTE: no Synology MIB values – is this a Synology with SNMP enabled in DSM?';
+    if ($h['type'] === 'proxmox' && !$isPve && !empty($m['descr'])) $txt .= ' · NOTE: the kernel does not look like Proxmox (' . str_cut((string)$m['descr'], 60) . ').';
     if ($h['type'] === 'proxmox' && $h['api_id'] !== '') {
         try { $p = pve_poll($h); $txt .= ' · API: Proxmox VE ' . $p['version'] . ', ' . count($p['nodes']) . ' node(s), ' . count($p['vms']) . ' VMs/containers'; }
         catch (Throwable $e) { $txt .= ' · API failed: ' . $e->getMessage(); }
