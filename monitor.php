@@ -25,12 +25,12 @@ const MON_WEB_PORTS = [80 => 'http', 8080 => 'http', 8000 => 'http', 8008 => 'ht
 function mon_conf(): array {
     $c = (array)read_json('monitors.json', []);
     return ['monitors' => (array)($c['monitors'] ?? []), 'link_off' => (array)($c['link_off'] ?? []), 'unifi_off' => (array)($c['unifi_off'] ?? []),
-            'meraki_off' => (array)($c['meraki_off'] ?? []), 'fab_off' => (array)($c['fab_off'] ?? []), 'snmp_off' => (array)($c['snmp_off'] ?? []), 'maint' => (array)($c['maint'] ?? []),
+            'meraki_off' => (array)($c['meraki_off'] ?? []), 'fab_off' => (array)($c['fab_off'] ?? []), 'snmp_off' => (array)($c['snmp_off'] ?? []), 'ack' => (array)($c['ack'] ?? []), 'maint' => (array)($c['maint'] ?? []),
             'settings' => array_merge(['links' => true, 'fails' => 2, 'notify' => true, 'timeout' => 5, 'deps' => true], (array)($c['settings'] ?? []))];
 }
 function mon_update(callable $fn): void {
     update_json('monitors.json', fn($d) => $fn(['monitors' => (array)($d['monitors'] ?? []), 'link_off' => (array)($d['link_off'] ?? []), 'unifi_off' => (array)($d['unifi_off'] ?? []),
-        'meraki_off' => (array)($d['meraki_off'] ?? []), 'fab_off' => (array)($d['fab_off'] ?? []), 'snmp_off' => (array)($d['snmp_off'] ?? []), 'maint' => (array)($d['maint'] ?? []), 'settings' => (array)($d['settings'] ?? [])]));
+        'meraki_off' => (array)($d['meraki_off'] ?? []), 'fab_off' => (array)($d['fab_off'] ?? []), 'snmp_off' => (array)($d['snmp_off'] ?? []), 'ack' => (array)($d['ack'] ?? []), 'maint' => (array)($d['maint'] ?? []), 'settings' => (array)($d['settings'] ?? [])]));
 }
 
 function mon_valid_host(string $h): bool {
@@ -418,6 +418,7 @@ function mon_public(): array {
                   'cert_end' => $s['cert_end'] ?? null, 'up24' => mon_uptime($s, 1), 'up7' => mon_uptime($s, 7),
                   'hist' => array_values((array)($s['hist'] ?? [])), 'interval' => (int)$m['interval'],
                   'maint' => $mw ? (string)$mw['name'] : '', 'maint_id' => $mw ? (string)($mw['id'] ?? '') : '',
+                  'ack' => mon_ack_of((string)$id, $conf),
                   'parent_id' => $pid !== null ? (string)$pid : '', 'parent' => $pid !== null ? ($mons[$pid]['name'] !== '' ? $mons[$pid]['name'] : mon_target($mons[$pid])) : '',
                   'parent_st' => $pid !== null ? (empty($mons[$pid]['enabled']) ? 'off' : (string)($st[$pid]['st'] ?? 'unknown')) : '',
                   'kind' => (string)($m['kind'] ?? ''), 'model' => (string)($m['model'] ?? ''),
@@ -699,6 +700,7 @@ function mon_tick(bool $all = false): int {
             $s = &$all[$id];
             $st = (string)$s['st'];
             if (in_array($st, ['unknown', 'unreach'], true) || mon_in_maint($m, $conf, $now) !== null) { unset($s); continue; }
+            if ($st !== 'up' && mon_ack_of((string)$id, $conf) !== null) { unset($s); continue; }   // kjent feil: ikke varsle
             $ntf = $s['ntf'] ?? null;
             if ($ntf === null && $st === 'up') { $s['ntf'] = 'up'; unset($s); continue; }   // ny sjekk som er oppe: ikke noe å si
             if ($st !== $ntf && !($ntf === null && $st === 'up')) {
@@ -723,7 +725,58 @@ function mon_tick(bool $all = false): int {
         foreach ($events as $e) lplog('monitor', ['down' => 'err', 'up' => 'ok', 'warn' => 'warn'][$e['st']] ?? 'info', "{$e['name']} ({$e['target']}): {$e['msg']}" . (!empty($e['maint']) ? ' (maintenance)' : ''));
     }
     if ($notify && $conf['settings']['notify']) mon_notify($notify);
+    mon_ack_reconcile();
     return count($due);
+}
+
+// ---------------------------------------------------------------------
+//  Kjent feil (acknowledge): en sjekk som er nede og som du vet om. Den teller ikke som pågående hendelse,
+//  gir ikke banner/rød prikk og ingen nye varsler. Fjernes av seg selv når sjekken er oppe igjen
+//  («until it is back up») eller når tiden går ut – eller for hånd.
+// ---------------------------------------------------------------------
+function mon_ack_of(string $id, ?array $conf = null): ?array {
+    $a = ($conf ?? mon_conf())['ack'][$id] ?? null;
+    if (!is_array($a)) return null;
+    if (!empty($a['until']) && (int)$a['until'] < time()) return null;
+    return ['note' => (string)($a['note'] ?? ''), 'until' => (int)($a['until'] ?? 0), 't' => (int)($a['t'] ?? 0)];
+}
+/** $until: 0 = til den er oppe igjen, ellers Unix-tid */
+function mon_ack_set(array $ids, string $note, int $until): int {
+    $mons = mon_all(true); $n = 0;
+    mon_update(function ($c) use ($ids, $note, $until, $mons, &$n) {
+        foreach ($ids as $id) {
+            $id = (string)$id;
+            if (!isset($mons[$id])) continue;
+            $c['ack'][$id] = ['t' => time(), 'until' => $until, 'note' => str_cut(trim($note), 200)];
+            $n++;
+        }
+        return $c;
+    });
+    mon_ack_bust();
+    return $n;
+}
+function mon_ack_clear(array $ids): void {
+    mon_update(function ($c) use ($ids) { foreach ($ids as $id) unset($c['ack'][(string)$id]); return $c; });
+    mon_ack_bust();
+}
+function mon_ack_bust(): void { foreach (glob(data_file('tmp') . '/incidents-*.json') ?: [] as $f) @unlink($f); }
+/** Etter hver kjøring: fjern utløpte, og «til den er oppe igjen» for sjekker som er oppe eller borte */
+function mon_ack_reconcile(): void {
+    $conf = mon_conf();
+    if (!$conf['ack']) return;
+    $st = (array)read_json('mon-state.json', []); $mons = mon_all(true); $now = time(); $drop = [];
+    foreach ($conf['ack'] as $id => $a) {
+        $cur = (string)($st[$id]['st'] ?? '');
+        if (!isset($mons[$id])) $drop[$id] = 'the check no longer exists';
+        elseif (!empty($a['until']) && (int)$a['until'] < $now) $drop[$id] = 'the time ran out';
+        elseif (empty($a['until']) && $cur === 'up') $drop[$id] = 'it is up again';
+    }
+    if (!$drop) return;
+    mon_ack_clear(array_keys($drop));
+    foreach ($drop as $id => $why) {
+        $m = $mons[$id] ?? null;
+        lplog('monitor', 'info', 'Acknowledgement removed (' . $why . '): ' . ($m ? ($m['name'] !== '' ? $m['name'] : mon_target($m)) : $id));
+    }
 }
 
 /** Sjekken $m avhenger av (id), eller null. Valgt for hånd, ellers ping-sjekken for samme vert. */

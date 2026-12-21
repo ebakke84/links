@@ -196,6 +196,32 @@ if ($api === 'mon_mute') {
     out(['status' => 'ok', 'muted' => true, 'minutes' => $mins]);
 }
 
+// Kjent feil: kvitter ut sjekker som er nede (Incidents / Monitor). Krever admin, som rask demping.
+if ($api === 'mon_ack') {
+    if ($method !== 'POST') fail(405, 'Only POST');
+    admin_session_start();
+    if (empty($_SESSION['admin'])) fail(401, 'Admin login required');
+    $in = json_decode((string)file_get_contents('php://input'), true) ?: [];
+    if (!hash_equals($_SESSION['csrf'] ?? '', (string)($in['csrf'] ?? ''))) fail(403, 'Invalid CSRF token');
+    require_once __DIR__ . '/vuln.php';
+    require_once __DIR__ . '/monitor.php';
+    $ids = array_slice(array_values(array_filter((array)($in['ids'] ?? []), 'is_string')), 0, 200);
+    if (!$ids) fail(400, 'No checks');
+    $mons = mon_all(true);
+    $names = array_map(fn($id) => isset($mons[$id]) ? ($mons[$id]['name'] !== '' ? $mons[$id]['name'] : mon_target($mons[$id])) : $id, $ids);
+    if (!empty($in['clear'])) {
+        mon_ack_clear($ids);
+        lplog('monitor', 'info', 'Acknowledgement removed: ' . implode(', ', $names));
+        out(['status' => 'ok', 'acked' => 0]);
+    }
+    $days = (int)($in['days'] ?? 0);
+    if (!in_array($days, [0, 1, 7, 30, 90], true)) fail(400, 'Invalid duration');
+    $note = trim((string)($in['note'] ?? ''));
+    $n = mon_ack_set($ids, $note, $days ? time() + $days * 86400 : 0);
+    lplog('monitor', 'info', 'Acknowledged (' . ($days ? "$days day" . ($days > 1 ? 's' : '') : 'until back up') . '): ' . implode(', ', $names) . ($note !== '' ? " – $note" : ''));
+    out(['status' => 'ok', 'acked' => $n]);
+}
+
 if ($api === 'sl_calendar') {   // Starlink-kalender: utfall og hindringer per time, siste 30/90 dager
     require __DIR__ . '/fortigate.php';
     $id = (string)($_GET['id'] ?? '');

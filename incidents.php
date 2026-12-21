@@ -107,6 +107,7 @@ function inc_build(int $since): array {
     }
 
     $ctxAll = inc_fgt_context($since - 86400);
+    $conf = mon_conf();
     $out = [];
     foreach ($incs as $inc) {
         if (($inc['end'] ?? $now) < $since) continue;
@@ -129,16 +130,24 @@ function inc_build(int $since): array {
         // Kontekst fra FortiGate i samme tidsrom (litt før start til litt etter slutt)
         $ctx = array_values(array_filter($ctxAll, fn($c) => $c['t'] >= $inc['start'] - 300 && $c['t'] <= ($end ?? $now) + 120));
         usort($members, fn($a, $b) => [$a['id'] === $rootId ? 0 : 1, $a['down']] <=> [$b['id'] === $rootId ? 0 : 1, $b['down']]);
+        // Kjent feil: en pågående hendelse der alle som fortsatt er nede, er kvittert
+        $ack = null;
+        if ($end === null) {
+            $still = array_filter($members, fn($m) => $m['up'] === null);
+            $acks = array_map(fn($m) => mon_ack_of((string)$m['id'], $conf), $still);
+            if ($still && !in_array(null, $acks, true)) $ack = mon_ack_of($rootId, $conf) ?? reset($acks);
+            foreach ($members as &$mm) $mm['ack'] = $mm['up'] === null && mon_ack_of((string)$mm['id'], $conf) !== null; unset($mm);
+        }
         $out[] = [
             'id' => substr(sha1($inc['start'] . '|' . $rootId), 0, 10),
             'start' => $inc['start'], 'end' => $end, 'dur' => $dur, 'ongoing' => $end === null,
             'root' => $root, 'members' => array_values($members), 'count' => count($members), 'groups' => $groups,
             'severity' => (count($members) >= 3 || $root['deps'] > 0) ? 'major' : 'minor',
-            'maint' => $inc['maint_all'], 'reopened' => (int)($inc['reopened'] ?? 0),
+            'maint' => $inc['maint_all'], 'reopened' => (int)($inc['reopened'] ?? 0), 'ack' => $ack,
             'log' => array_slice($inc['log'], 0, 200), 'ctx' => array_slice($ctx, 0, 40),
         ];
     }
-    usort($out, fn($a, $b) => [$b['ongoing'] ? 1 : 0, $b['start']] <=> [$a['ongoing'] ? 1 : 0, $a['start']]);
+    usort($out, fn($a, $b) => [$b['ongoing'] && !$b['ack'] ? 1 : 0, $b['ongoing'] ? 1 : 0, $b['start']] <=> [$a['ongoing'] && !$a['ack'] ? 1 : 0, $a['ongoing'] ? 1 : 0, $a['start']]);
     return ['incidents' => $out, 'stats' => inc_stats($out, $since, $now)];
 }
 
@@ -160,7 +169,8 @@ function inc_stats(array $incs, int $since, int $now): array {
     usort($groups, fn($a, $b) => [$b['n'], $b['down']] <=> [$a['n'], $a['down']]);
     usort($roots, fn($a, $b) => [$b['n'], $b['down']] <=> [$a['n'], $a['down']]);
     return [
-        'count' => count($real), 'ongoing' => count(array_filter($real, fn($i) => $i['ongoing'])),
+        'count' => count($real), 'ongoing' => count(array_filter($real, fn($i) => $i['ongoing'] && !$i['ack'])),
+        'acked' => count(array_filter($real, fn($i) => $i['ongoing'] && $i['ack'])),
         'major' => count(array_filter($real, fn($i) => $i['severity'] === 'major')),
         'maint' => count($incs) - count($real),
         'downtime' => array_sum(array_map(fn($i) => max(0, ($i['end'] ?? $now) - max($i['start'], $since)), $real)),
