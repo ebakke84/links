@@ -2170,7 +2170,8 @@ PrivateTmp=yes
 PrivateDevices=yes
 CapabilityBoundingSet=
 ReadWritePaths=$DATA_DIR
-RestrictAddressFamilies=AF_UNIX
+# AF_INET*: varsel (webhook/e-post) når en bakgrunnsjobb har stoppet
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 Nice=10
 TimeoutStartSec=40
 UNIT

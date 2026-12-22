@@ -2,6 +2,18 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.31.0 – 2026-12-22
+
+- **Safer storage:** a value with invalid characters could empty a data file, and a damaged file was silently overwritten at the next save. Now the old file stays untouched if saving fails, a damaged file is kept as `<file>.broken-<time>` and the last valid backup is restored, and it is logged. Files with passwords, keys and tokens are always mode 0600 (the Synology/Proxmox file became group-readable when a host was removed).
+- **Monitoring – dependent devices:** when a FortiGate or Proxmox host is down, its FortiSwitches, FortiAPs and VMs now show as *Unreachable*. Before, switches and APs stayed *Up* and VMs disappeared from the list.
+- **Watchdog:** one notification when a background job (monitoring, a collector, security, backup) has been stopped, failing or overdue for 5 minutes, and one when it runs again.
+- **Fleet:** FortiGate data older than 5 minutes is flagged instead of shown as OK.
+- **Overview:** many or dead FortiGates no longer slow it down – live polling has a time budget of about 3 seconds, the rest comes from the one-minute readings. With more than 12 FortiGates none are starred by default.
+- **Synology:** a reading that times out no longer makes a degraded RAID or failed disk look resolved.
+- **Proxmox clusters:** adding several nodes of the same cluster no longer counts VMs, nodes and updates twice.
+- **Charts** without data say so instead of drawing a flat line.
+- **Automatic tests:** `php tests/run.php`, also run by GitHub on every pull request.
+
 ## 1.30.0 – 2026-12-21
 
 - **Acknowledge known issues:** an ongoing incident can be marked as a known issue (admin) from its card – with an optional note and a duration (until it is back up, 1 day, 1 week, 30 or 90 days) – or a single check from its detail modal. Acknowledged incidents show as **Known issue**, are not counted as ongoing, give no banner or red dot, and the checks send no new notifications (tagged KNOWN in Monitor). The acknowledgement is removed automatically when the check is up again or the time runs out (whichever comes first), and can be removed by hand; every change is logged.

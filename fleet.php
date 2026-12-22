@@ -12,7 +12,7 @@ require_once __DIR__ . '/meraki.php';
 require_once __DIR__ . '/snmphost.php';
 
 const PIN_RE = '/^(fgt|uf|mk|snmp):[A-Za-z0-9_.:\-]{1,200}$/';
-const PIN_AUTO_MAX = 12;   // ved første oppstart: UniFi-sites og Meraki-nettverk stjernemerkes bare hvis de er så få
+const PIN_AUTO_MAX = 12;   // ved første oppstart: UniFi-sites og Meraki-nettverk (og FortiGate-er) stjernemerkes bare hvis de er så få
 
 /** Stjernemerket til forsiden: [id => true]. Første gang (ingen lagret liste): alle brannmurer, NAS/Proxmox og små UniFi/Meraki-oppsett. */
 function pins_all(): array {
@@ -22,6 +22,7 @@ function pins_all(): array {
 }
 function pins_default(): array {
     $out = array_map(fn($d) => 'fgt:' . $d['id'], fgt_devices());
+    if (count($out) > PIN_AUTO_MAX) $out = [];
     foreach (snmph_hosts() as $h) $out[] = 'snmp:' . $h['id'];
     $sites = [];
     foreach (unifi_public() as $c) foreach ($c['sites'] as $s) $sites[] = 'uf:' . $c['id'] . ':' . $s['id'];
@@ -40,8 +41,7 @@ function pinned(string $id): bool { return isset(pins_all()[$id]); }
 
 /** Siste FortiGate-status fra bufferen (skrevet av forsiden eller fgt-collect hvert minutt) – uten å spørre enheten */
 function fgt_cached_view(array $d): array {
-    $c = (array)json_decode((string)@file_get_contents(data_file('fgt-cache-' . preg_replace('/[^a-z0-9]/', '', $d['id']) . '.json')), true);
-    return (array)($c['view'] ?? []) + ['id' => $d['id'], 'name' => $d['name'], 'ok' => false, 'ts' => 0];
+    return fgt_cache_view((string)$d['id']) + ['id' => $d['id'], 'name' => $d['name'], 'ok' => false, 'ts' => 0];
 }
 
 /** Antall åpne funn og verste alvorlighet per (kilde, ref) */
@@ -71,6 +71,7 @@ function fleet_rows(): array {
         $fab = fgt_fabric_summary(fgt_fabric($d['id']));
         $issues = [];
         if (!$v['ok']) $issues[] = ['Not answering SNMP', 'dn'];
+        if ($v['ts'] && $v['ts'] < $now - 300) array_unshift($issues, ['Data is old – is linkportal-fgt.timer running?', 'wn']);
         if (!empty($v['vpn_down'])) $issues[] = [count($v['vpn_down']) . ' VPN down', 'wn'];
         foreach ($v['sla'] ?? [] as $q) if (!$q['up']) $issues[] = ["SD-WAN {$q['if']} down", 'wn'];
         if (($v['ha_mode'] ?? 1) > 1 && array_filter($v['ha'] ?? [], fn($m) => !$m['sync'])) $issues[] = ['HA not in sync', 'wn'];

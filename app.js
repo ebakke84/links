@@ -1363,7 +1363,8 @@ function portal(CFG) {
   let gradSeq = 0;   // unike id-er for SVG-gradienter
   // Liten kurve i KPI-kort (bare form, ingen akser)
   function kpiSpark(arr, cls = 'c-in') {
-    const v = thin((arr || []).map((x) => [0, x]), 40).map((r) => r[1]).filter((x) => x != null);
+    // Hull i målingene tas bort først – ellers teller de som 0 og gir en flat strek der det ikke finnes data
+    const v = thin((arr || []).filter((x) => x != null).map((x) => [0, x]), 40).map((r) => r[1]);
     if (v.length < 3) return '';
     const W = 120, H = 28, lo = Math.min(...v), hi = Math.max(...v), span = hi - lo || 1;
     const pts = v.map((x, i) => [(i * W) / (v.length - 1), H - 3 - ((x - lo) / span) * (H - 6)]);
@@ -3560,7 +3561,7 @@ function portal(CFG) {
     const legend = series.map((s) => `<span class="ch-k ${s.cls}">${esc(s.name)}</span>`).join('');
     const data = esc(JSON.stringify({ t, s: series.map((s) => ({ n: s.name, c: s.cls, v: s.v })), unit, L, R, W, T, H, B, max }));
     return `<div class="chart"><div class="ch-head"><b>${esc(title)}</b><span class="ch-legend">${legend}</span></div>
-      <div class="ch-wrap" data-chart="${data}"><svg viewBox="0 0 ${W} ${H}" class="ch-svg">${defs}${gaps}${grid}${lines}<line class="ch-cursor" x1="0" x2="0" y1="${T}" y2="${H - B}" visibility="hidden"/>${dots}</svg><div class="ch-tip" hidden></div></div></div>`;
+      <div class="ch-wrap" data-chart="${data}"><svg viewBox="0 0 ${W} ${H}" class="ch-svg">${defs}${gaps}${grid}${lines}${vals.length ? '' : `<text class="ch-none" x="${L + (W - L - R) / 2}" y="${T + (H - T - B) / 2 + 4}">No data in this period</text>`}<line class="ch-cursor" x1="0" x2="0" y1="${T}" y2="${H - B}" visibility="hidden"/>${dots}</svg><div class="ch-tip" hidden></div></div></div>`;
   }
   // Hover: finn nærmeste punkt og vis verdiene
   fwDlg?.addEventListener('mousemove', chartHover);

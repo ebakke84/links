@@ -233,6 +233,35 @@ function fgt_rate(string $now, string $prev, float $dt): ?int {
 }
 
 /** Status for én enhet, med cache og trafikk-historikk */
+/** Siste status fra bufferen, uten å spørre enheten ([] når den aldri er lest) */
+function fgt_cache_view(string $id): array {
+    $c = (array)json_decode((string)@file_get_contents(data_file('fgt-cache-' . preg_replace('/[^a-z0-9]/', '', $id) . '.json')), true);
+    return (array)($c['view'] ?? []);
+}
+/**
+ * Status for flere FortiGate-er til en nettside: spørres live, eldste først, men bare innenfor et tidsbudsjett.
+ * Resten – og enheter som nettopp ikke svarte – vises fra bufferen (fgt-collect fornyer den hvert minutt),
+ * så én død enhet eller en lang liste ikke gjør forsiden treg.
+ */
+const FGT_FRONT_BUDGET = 3.0;   // sekunder
+const FGT_FRONT_RETRY  = 45;    // en enhet som ikke svarer, prøves ikke på nytt fra forsiden før det er gått så lenge
+function fgt_front_views(array $devs, ?callable $poll = null): array {
+    $poll ??= 'fgt_status';
+    $cached = []; $out = [];
+    foreach ($devs as $k => $d) $cached[$k] = fgt_cache_view((string)$d['id']);
+    $order = array_keys($devs);
+    usort($order, fn($a, $b) => ($cached[$a]['ts'] ?? 0) <=> ($cached[$b]['ts'] ?? 0));
+    $end = microtime(true) + FGT_FRONT_BUDGET;
+    foreach ($order as $k) {
+        $v = $cached[$k]; $d = $devs[$k];
+        $dead = $v && empty($v['ok']) && ($v['ts'] ?? 0) > time() - FGT_FRONT_RETRY;
+        if (!$dead && microtime(true) < $end) { $out[$k] = $poll($d); continue; }
+        $out[$k] = $v ?: ['id' => $d['id'], 'name' => $d['name'], 'site' => (string)($d['site'] ?? ''), 'host' => $d['host'], 'ok' => false, 'ts' => 0, 'error' => 'Waiting for the first reading'];
+    }
+    ksort($out);
+    return array_values($out);
+}
+
 function fgt_status(array $d): array {
     $file = data_file('fgt-cache-' . preg_replace('/[^a-z0-9]/', '', $d['id']) . '.json');
     $lock = @fopen($file . '.lock', 'c');

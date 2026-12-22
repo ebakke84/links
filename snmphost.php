@@ -61,7 +61,6 @@ function snmph_save_settings(array $in): void {
         $d['settings'] = ['monitor' => in_array($in['monitor'] ?? '', ['all', 'hosts', 'off'], true) ? $in['monitor'] : 'hosts'];
         return $d;
     });
-    @chmod(data_file(SNMPH_FILE), 0600);
 }
 
 /** Valider og lagre. Tomme passordfelt ved endring = behold de gamle. */
@@ -108,7 +107,6 @@ function snmph_save(array $in): string {
         $d['hosts'] = $list;
         return $d;
     });
-    @chmod(data_file(SNMPH_FILE), 0600);
     return $h['id'];
 }
 function snmph_delete(string $id): void {
@@ -231,7 +229,7 @@ function snmph_poll_synology($s): array {
         'status' => $ok($g[OIDS_SYSSTATUS]), 'power' => $ok($g[OIDS_POWER]), 'fan_sys' => $ok($g[OIDS_FANSYS]), 'fan_cpu' => $ok($g[OIDS_FANCPU]),
         'temp' => is_numeric($g[OIDS_TEMP]) ? (int)$g[OIDS_TEMP] : null,
         'model' => fgt_snmp_str($g[OIDS_MODEL] ?? ''), 'serial' => fgt_snmp_str($g[OIDS_SERIAL] ?? ''), 'dsm' => fgt_snmp_str($g[OIDS_VERSION] ?? ''),
-        'upgrade' => (int)($g[OIDS_UPGRADE] ?? 0) === 1,
+        'upgrade' => $ok($g[OIDS_UPGRADE]),
     ]];
     $disks = [];
     $id = fgt_walk($s, OIDS_DISK . '.2');
@@ -298,7 +296,15 @@ function pve_poll(array $h): array {
                   'maxmem' => (int)($v['maxmem'] ?? 0), 'uptime' => (int)($v['uptime'] ?? 0)];
     }
     usort($vms, fn($a, $b) => $a['id'] <=> $b['id']);
-    return ['version' => (string)($ver['version'] ?? ''), 'release' => (string)($ver['release'] ?? ''), 'nodes' => $nodes, 'vms' => array_slice($vms, 0, 500)];
+    // Hvilken klynge og hvilken node er dette? (brukes når flere noder i samme klynge er lagt til)
+    $cluster = ''; $local = '';
+    try {
+        foreach ((array)pve_get($h, '/cluster/status') as $c) {
+            if (($c['type'] ?? '') === 'cluster') $cluster = (string)($c['name'] ?? '');
+            if (($c['type'] ?? '') === 'node' && !empty($c['local'])) $local = (string)($c['name'] ?? '');
+        }
+    } catch (Throwable $e) { /* uten tilgang: behandles som en enkelt vert */ }
+    return ['cluster' => $cluster, 'local' => $local, 'version' => (string)($ver['version'] ?? ''), 'release' => (string)($ver['release'] ?? ''), 'nodes' => $nodes, 'vms' => array_slice($vms, 0, 500)];
 }
 
 // ---------------------------------------------------------------------
@@ -369,6 +375,58 @@ function snmph_problems(array $v): array {
     return $p;
 }
 
+/**
+ * En lesing som får tidsavbrudd midt i, gir tomme tabeller eller verdier. Det betyr ikke at en degradert RAID er
+ * i orden igjen. Mangler noe som fantes sist, beholdes forrige verdi i inntil SNMPH_HOLD målinger på rad.
+ */
+const SNMPH_HOLD = 5;
+function snmph_hold(array $new, array $old): array {
+    $was = (array)($old['hold'] ?? []); $hold = [];
+    $keep = function (string $k) use ($was, &$hold): bool { $hold[$k] = (int)($was[$k] ?? 0) + 1; return $hold[$k] < SNMPH_HOLD; };
+    if (!empty($old['vols']) && empty($new['vols']) && $keep('vols')) $new['vols'] = $old['vols'];
+    if (isset($new['syno'], $old['syno'])) {
+        $n = &$new['syno']; $o = $old['syno'];
+        foreach (['raids' => 'name', 'disks' => 'id'] as $k => $key) {
+            if (empty($o[$k])) continue;
+            $known = array_column($o[$k], 'st', $key);
+            // Tom tabell, eller en rad som har mistet statusen sin (statuskolonnen fikk tidsavbrudd)
+            $lost = empty($n[$k]) || array_filter($n[$k], fn($r) => $r['st'] === 0 && !empty($known[$r[$key]]));
+            if ($lost && $keep($k)) $n[$k] = $o[$k];
+        }
+        foreach (['status', 'power', 'fan_sys', 'fan_cpu', 'upgrade', 'temp'] as $k) if (($o[$k] ?? null) !== null && $n[$k] === null && $keep($k)) $n[$k] = $o[$k];
+        foreach (['model', 'serial', 'dsm'] as $k) if (($o[$k] ?? '') !== '' && $n[$k] === '') $n[$k] = $o[$k];
+        unset($n);
+    }
+    $new['hold'] = $hold;
+    return $new;
+}
+
+/**
+ * Proxmox-klynge der flere noder er lagt til: API-et på hver node viser hele klyngen, så hver vert her får bare
+ * sin egen node. Noder som ikke er lagt til, vises under den første verten («owner»). Ellers: alt.
+ */
+function snmph_scope(array $h, array $pve): array {
+    $nodes = (array)($pve['nodes'] ?? []); $vms = (array)($pve['vms'] ?? []);
+    $r = ['owner' => $h['id'], 'nodes' => $nodes, 'vms' => $vms];
+    $cl = (string)($pve['cluster'] ?? ''); $me = (string)($pve['local'] ?? '');
+    if ($cl === '' || $me === '') return $r;
+    $names = array_column($nodes, 'name'); $claimed = [$h['id'] => $me];
+    foreach (snmph_hosts() as $id => $x) {
+        if ($id === $h['id'] || $x['type'] !== 'proxmox') continue;
+        $p = snmph_state((string)$id)['pve'] ?? null;
+        // Samme klynge = samme navn og kjenner hverandres node (to klynger kan hete det samme)
+        if (!$p || ($p['cluster'] ?? '') !== $cl || !in_array($p['local'] ?? '', $names, true) || !in_array($me, array_column((array)$p['nodes'], 'name'), true)) continue;
+        $claimed[(string)$id] = (string)$p['local'];
+    }
+    if (count($claimed) < 2) return $r;
+    $first = [];   // node → verten som viser den (laveste id hvis samme node er lagt til to ganger)
+    ksort($claimed, SORT_STRING);
+    foreach ($claimed as $id => $n) $first[$n] ??= (string)$id;
+    $owner = (string)array_key_first($claimed);
+    $mine = fn(string $n) => ($first[$n] ?? $owner) === $h['id'];
+    return ['owner' => $owner, 'nodes' => array_values(array_filter($nodes, fn($n) => $mine($n['name']))), 'vms' => array_values(array_filter($vms, fn($v) => $mine($v['node'])))];
+}
+
 /** Hent én vert, skriv state/historikk/hendelser. Returnerer hendelsene. */
 function snmph_collect(array $h): array {
     $dir = snmph_dir($h['id']);
@@ -376,7 +434,7 @@ function snmph_collect(array $h): array {
     $now = time();
     $v = ['id' => $h['id'], 'ts' => $now, 'ok' => false];
     try {
-        $m = snmph_poll($h);
+        $m = snmph_hold(snmph_poll($h), $old);
         $dt = $now - (int)($old['ts'] ?? 0);
         $in = null; $out = null;
         if (!empty($old['raw']) && $dt > 0 && $dt < 600) {
@@ -400,6 +458,10 @@ function snmph_collect(array $h): array {
             catch (Throwable $e) { $v['pve_error'] = $e->getMessage(); if (!empty($old['pve'])) { $v['pve'] = $old['pve']; $v['pve_ts'] = (int)($old['pve_ts'] ?? 0); } }
         } else { $v['pve'] = $old['pve']; $v['pve_ts'] = $old['pve_ts']; }
     }
+    if (!$v['ok']) {   // svarer ikke: husk det som var kjent (VM-listen til overvåkingen, versjon og modell)
+        foreach (['syno', 'kernel', 'hold'] as $k) if (isset($old[$k])) $v[$k] = $old[$k];
+        if ($h['api_id'] !== '' && !empty($old['pve'])) { $v['pve'] = $old['pve']; $v['pve_ts'] = (int)($old['pve_ts'] ?? 0); }
+    }
     // VM-er som har vært i gang minst én gang (bare de overvåkes – maler og maskiner som alltid står av, gir ikke alarm)
     $v['vm_seen'] = (array)($old['vm_seen'] ?? []);
     if (isset($v['pve'])) {
@@ -420,14 +482,17 @@ function snmph_collect(array $h): array {
         if (($old['ok'] ?? null) !== $v['ok']) $log($v['ok'] ? 'ok' : 'dn', $v['ok'] ? 'Responding to SNMP again' : 'Not responding to SNMP: ' . ($v['error'] ?? ''));
         if ($v['ok'] && !empty($old['ok'])) {
             if (isset($old['uptime']) && $v['uptime'] + 120 < $old['uptime']) $log('wn', 'The host has restarted');
-            $was = array_column(snmph_problems($old), 1, 0); $is = array_column(snmph_problems($v), 1, 0);
+            $so = $old; $sv = $v;
+            foreach ([&$so, &$sv] as &$x) if (isset($x['pve'])) { $sc = snmph_scope($h, $x['pve']); $x['pve']['nodes'] = $sc['nodes']; $x['pve']['vms'] = $sc['vms']; }
+            unset($x);
+            $was = array_column(snmph_problems($so), 1, 0); $is = array_column(snmph_problems($sv), 1, 0);
             foreach ($is as $t => $l) if (!isset($was[$t]) && !str_starts_with($t, 'Proxmox API')) $log($l, $t);
             foreach ($was as $t => $l) if (!isset($is[$t]) && !str_starts_with($t, 'Proxmox API') && !preg_match('/ package updates on | % full$/', $t)) $log('ok', "Cleared: $t");
             $ov = $old['syno']['dsm'] ?? ($old['pve']['version'] ?? ''); $nv = $v['syno']['dsm'] ?? ($v['pve']['version'] ?? '');
             if ($ov !== '' && $nv !== '' && $ov !== $nv) $log('info', 'New version: ' . $nv);
             if (isset($old['pve'], $v['pve'])) {
-                $os = array_column($old['pve']['vms'], 'status', 'id'); $names = array_column($v['pve']['vms'], 'name', 'id');
-                foreach (array_column($v['pve']['vms'], 'status', 'id') as $vid => $st) if (isset($os[$vid]) && $os[$vid] !== $st) $log($st === 'running' ? 'ok' : 'wn', "VM $vid {$names[$vid]}: {$os[$vid]} → $st");
+                $os = array_column($so['pve']['vms'], 'status', 'id'); $names = array_column($sv['pve']['vms'], 'name', 'id');
+                foreach (array_column($sv['pve']['vms'], 'status', 'id') as $vid => $st) if (isset($os[$vid]) && $os[$vid] !== $st) $log($st === 'running' ? 'ok' : 'wn', "VM $vid {$names[$vid]}: {$os[$vid]} → $st");
             }
         }
     } else $log('info', 'History started');
@@ -450,6 +515,7 @@ function snmph_collect(array $h): array {
 /** Kort oversikt for forsiden og Fleet (ingen hemmeligheter, ingen rådata) */
 function snmph_view(array $h): array {
     $v = snmph_state($h['id']);
+    if (isset($v['pve'])) { $sc = snmph_scope($h, $v['pve']); $v['pve']['nodes'] = $sc['nodes']; $v['pve']['vms'] = $sc['vms']; }
     $probs = $v ? snmph_problems($v) : [];
     $lvl = !$v ? 'unknown' : (in_array('dn', array_column($probs, 1), true) ? 'dn' : ($probs ? 'wn' : 'ok'));
     $out = ['id' => $h['id'], 'type' => $h['type'], 'name' => $h['name'], 'site' => (string)($h['site'] ?? ''), 'host' => $h['host'],
@@ -464,13 +530,16 @@ function snmph_view(array $h): array {
     }
     if ($pv = $v['pve'] ?? null) {
         $out['version'] = $pv['version'] !== '' ? 'Proxmox VE ' . $pv['version'] : '';
-        $out['model'] = count($pv['nodes']) > 1 ? count($pv['nodes']) . '-node cluster' : '';
+        $out['model'] = count($pv['nodes']) > 1 ? count($pv['nodes']) . '-node cluster' : (($pv['cluster'] ?? '') !== '' ? 'Cluster ' . $pv['cluster'] : '');
+    }
+    if (($pv = $v['pve'] ?? null) && !empty($v['ok'])) {   // gamle VM-tall vises ikke som om de er ferske
         $out['nodes'] = $pv['nodes'];
         $out['vms'] = $pv['vms'];
         $out['vm_run'] = count(array_filter($pv['vms'], fn($x) => $x['status'] === 'running'));
         $out['vm_n'] = count($pv['vms']);
         $out['updates'] = array_sum(array_map(fn($n) => (int)$n['updates'], $pv['nodes']));
-    } elseif ($h['type'] === 'proxmox') {
+    }
+    if (!isset($v['pve']) && $h['type'] === 'proxmox') {
         $out['model'] = 'Proxmox VE'; $out['version'] = !empty($v['kernel']) ? 'kernel ' . $v['kernel'] : '';
     }
     return $out;

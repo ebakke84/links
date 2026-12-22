@@ -1,0 +1,31 @@
+# Kjøres på hver PR og på main: syntaks og testene i tests/run.php (ingen avhengigheter, ingen hemmeligheter)
+name: Test
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        php: ['8.1', '8.3']
+    steps:
+      - uses: actions/checkout@v4
+      - name: PHP
+        run: |
+          sudo add-apt-repository -y ppa:ondrej/php >/dev/null
+          sudo apt-get install -y -q php${{ matrix.php }}-cli php${{ matrix.php }}-curl php${{ matrix.php }}-sqlite3 php${{ matrix.php }}-mbstring php${{ matrix.php }}-xml >/dev/null
+          sudo update-alternatives --set php /usr/bin/php${{ matrix.php }}
+          php -v
+      - name: Syntax
+        run: |
+          git ls-files '*.php' | xargs -n1 php -l | grep -v '^No syntax errors' && exit 1 || true
+          node --check app.js
+          node --check theme.js
+          for f in install.sh bin/*.sh agent/*.sh; do bash -n "$f"; done
+      - name: Tests
+        run: php tests/run.php

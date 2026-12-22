@@ -20,4 +20,7 @@ if (!$all && array_filter(mon_all(false), fn($m) => (int)$m['interval'] === 30))
     if ($wait > 0 && $wait <= 30) sleep($wait);
     mon_tick();
 }
+// Passer på de andre bakgrunnsjobbene (og statusinnsamlingen passer på denne)
+try { require_once __DIR__ . '/../status.php'; status_watch(); } catch (Throwable $e) { fwrite(STDERR, 'watch: ' . $e->getMessage() . "\n"); }
+
 if ((int)date('i') === 13 && (int)date('G') === 3) mon_prune();
