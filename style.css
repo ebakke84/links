@@ -2015,3 +2015,13 @@ body:not(.locked) .lmeta .lms:empty { display:none; }
 .lib-grid > .w-msg { column-span:all; }
 .lrow:has(.fav-btn.is-fav) .lact { opacity:1; }
 .ql-all { text-decoration:none; } .ql-all:hover { color:var(--blue); }
+/* Kjent feil (acknowledge) */
+.inc-ack { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:10px 12px; margin-bottom:12px; border-radius:10px; background:var(--hov); border:1px dashed var(--line); }
+.inc-ack input { flex:1 1 220px; min-width:0; }
+.inc-ack select { flex:0 0 auto; }
+.inc-ack.on { border-style:solid; border-color:color-mix(in srgb, var(--blue) 40%, var(--line)); background:color-mix(in srgb, var(--blue) 8%, transparent); }
+.inc-ack.on > div { flex:1; }
+.inc-ack-i { width:24px; height:24px; border-radius:50%; display:grid; place-items:center; background:var(--blue); color:#fff; font-weight:700; font-size:13px; flex:none; }
+.inc-sev.ak { background:color-mix(in srgb, var(--blue) 16%, transparent); color:var(--blue); }
+.inc-card.acked { opacity:.85; }
+.tag.ack { background:color-mix(in srgb, var(--blue) 16%, transparent); color:var(--blue); margin-left:6px; }

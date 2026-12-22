@@ -1722,7 +1722,7 @@ function portal(CFG) {
       const cert = m.cert_end ? Math.floor((m.cert_end - Date.now() / 1000) / 86400) : null;
       const isCloud = m.type === 'unifi' || m.type === 'meraki' || m.type === 'fortinet';
       html += `<tr class="mon-row" data-mon="${esc(m.id)}" tabindex="0">
-        <td><span class="badge ${MON_CLS[m.st] || ''}" title="${esc(m.st === 'unreach' && m.parent ? 'Depends on ' + m.parent + ', which is down' : m.err || '')}">${MON_NO[m.st] || esc(m.st)}</span>${m.maint ? `<span class="tag maint" title="${esc('Maintenance window: ' + m.maint + ' – no notifications')}">MAINT</span>` : ''}</td>
+        <td><span class="badge ${MON_CLS[m.st] || ''}" title="${esc(m.st === 'unreach' && m.parent ? 'Depends on ' + m.parent + ', which is down' : m.err || '')}">${MON_NO[m.st] || esc(m.st)}</span>${m.maint ? `<span class="tag maint" title="${esc('Maintenance window: ' + m.maint + ' – no notifications')}">MAINT</span>` : ''}${m.ack && m.st !== 'up' ? `<span class="tag ack" title="${esc('Known issue' + (m.ack.note ? ': ' + m.ack.note : '') + ' – no new notifications')}">KNOWN</span>` : ''}</td>
         <td><span class="mon-name">${esc(m.name)}</span> <span class="tag mon-type">${esc(isCloud ? (m.model || (m.type === 'meraki' ? 'Meraki' : m.type === 'fortinet' ? 'Fortinet' : 'UniFi')) : m.type.toUpperCase())}</span>${cert !== null && cert < 30 ? ` <span class="tag ${cert < 14 ? 'gone' : 'warn'}" title="Certificate expires">${cert < 0 ? 'cert. expired' : 'cert. ' + cert + ' d'}</span>` : ''}${m.st === 'down' && m.err ? `<div class="small bad">${esc(m.err)}</div>` : ''}${m.st === 'unreach' && m.parent ? `<div class="small muted">Depends on ${esc(m.parent)}, which is down</div>` : ''}</td>
         <td class="mono small">${m.url ? `<a href="${esc(safeHref(m.url))}" target="_blank" rel="noopener noreferrer">${esc(m.target)}</a>` : esc(m.target)}</td>
         <td class="nowrap">${m.type === 'unifi' ? '<span class="small muted mono">via controller</span>' : m.type === 'meraki' ? '<span class="small muted mono">via Meraki cloud</span>' : m.type === 'fortinet' ? `<span class="small muted mono">${m.kind === 'gateway' ? 'SNMP' : 'via FortiGate'}</span>` : `<canvas class="spark" id="msp-${esc(m.id)}"></canvas> <span class="small muted mono">${m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</span>`}</td>
@@ -1781,7 +1781,7 @@ function portal(CFG) {
   async function incPoll() {
     try {
       const d = await api({ a: 'mon_incidents', range: '24h' });
-      const on = (d.incidents || []).filter((i) => i.ongoing && !i.maint);
+      const on = (d.incidents || []).filter((i) => i.ongoing && !i.maint && !i.ack);
       const dot = $('rail-inc-dot'); if (dot) dot.hidden = !on.length;
       const b = $('inc-banner');
       if (b) {
@@ -1801,7 +1801,7 @@ function portal(CFG) {
       const d = await api({ a: 'mon_incidents', range: incRange });
       if (d.error) throw new Error(d.error);
       incData = d; paintIncidents();
-      const on = (d.incidents || []).filter((i) => i.ongoing && !i.maint).length, dot = $('rail-inc-dot'); if (dot) dot.hidden = !on;
+      const on = (d.incidents || []).filter((i) => i.ongoing && !i.maint && !i.ack).length, dot = $('rail-inc-dot'); if (dot) dot.hidden = !on;
     } catch (e) { $('inc-list').innerHTML = errBox('Could not load incidents: ' + e.message); }
     finally { incBusy = false; }
   }
@@ -1810,11 +1810,11 @@ function portal(CFG) {
     let list = (d.incidents || []).filter((i) => incFilter === 'maint' || !i.maint);
     if (incFilter === 'major') list = list.filter((i) => i.severity === 'major');
     const rl = { '24h': 'last 24 hours', '7d': 'last 7 days', '30d': 'last 30 days', '90d': 'last 90 days' }[incRange];
-    $('inc-sum').innerHTML = `${s.ongoing ? `<span class="ms-k down"><b>${s.ongoing}</b> ongoing</span>` : '<span class="ms-k up"><b>0</b> ongoing</span>'}<span class="ms-k"><b>${s.count}</b> incidents</span><span class="ms-k muted">${esc(rl)}</span>`;
+    $('inc-sum').innerHTML = `${s.ongoing ? `<span class="ms-k down"><b>${s.ongoing}</b> ongoing</span>` : '<span class="ms-k up"><b>0</b> ongoing</span>'}${s.acked ? `<span class="ms-k"><b>${s.acked}</b> acknowledged</span>` : ''}<span class="ms-k"><b>${s.count}</b> incidents</span><span class="ms-k muted">${esc(rl)}</span>`;
     const tile = (lbl, val, sub, cls = '') => `<div class="inc-tile ${cls}"><span>${lbl}</span><b>${val}</b><small>${sub}</small></div>`;
     $('inc-kpis').innerHTML = `<div class="inc-tiles">
       ${tile('Incidents', s.count, `${s.major || 0} major${s.maint ? ` · ${s.maint} in maintenance` : ''}`, s.count ? '' : 'zero')}
-      ${tile('Ongoing', s.ongoing || 0, s.ongoing ? 'right now' : 'all clear', s.ongoing ? 'dn' : 'ok')}
+      ${tile('Ongoing', s.ongoing || 0, s.ongoing ? 'right now' + (s.acked ? ` · ${s.acked} acknowledged` : '') : s.acked ? `${s.acked} acknowledged` : 'all clear', s.ongoing ? 'dn' : s.acked ? 'wn' : 'ok')}
       ${tile('Downtime', s.downtime ? durTxt(s.downtime) : '0', 'sum of all incidents', s.downtime > 3600 ? 'wn' : '')}
       ${tile('MTTR', s.mttr != null ? durTxt(s.mttr) : '–', 'median time to recover')}
       ${tile('Longest', s.longest != null ? durTxt(s.longest) : '–', 'resolved incidents')}</div>`;
@@ -1836,7 +1836,7 @@ function portal(CFG) {
     document.querySelectorAll('#inc-strip [data-h]').forEach((el) => { el.style.height = el.dataset.h + '%'; });
   }
   function incCard(i) {
-    const now = Date.now() / 1000, end = i.end || now, span = Math.max(60, end - i.start), open = incOpen.has(i.id) || i.ongoing;
+    const now = Date.now() / 1000, end = i.end || now, span = Math.max(60, end - i.start), open = incOpen.has(i.id) || (i.ongoing && !i.ack);
     const sev = i.maint ? ['mt', 'Maintenance'] : i.severity === 'major' ? ['dn', 'Major'] : ['wn', 'Minor'];
     const others = i.count - 1;
     const W = 640, rowH = 18, L = 0;
@@ -1844,15 +1844,23 @@ function portal(CFG) {
       const x0 = L + (W - L) * (m.down - i.start) / span, x1 = L + (W - L) * (((m.up || now) - i.start) / span);
       return `<rect class="ig-bg" x="0" y="${k * rowH + 3}" width="${W}" height="${rowH - 6}" rx="3"/><rect class="ig-${m.st === 'unreach' ? 'ur' : 'dn'}${m.up ? '' : ' live'}" x="${x0.toFixed(1)}" y="${k * rowH + 3}" width="${Math.max(3, x1 - x0).toFixed(1)}" height="${rowH - 6}" rx="3"/>`;
     }).join('')}</svg>`;
-    return `<article class="card inc-card${i.ongoing ? ' ongoing' : ''} sev-${sev[0]}" data-inc="${esc(i.id)}">
+    const ackIds = i.members.filter((m) => !m.up).map((m) => m.id);
+    const ackTxt = i.ack ? `Acknowledged ${esc(tFmt(i.ack.t))} until it is back up${i.ack.until ? ', at most to ' + esc(tFmt(i.ack.until, true)) : ''}` : '';
+    const ackBox = !i.ongoing ? '' : i.ack
+      ? `<div class="inc-ack on"><span class="inc-ack-i">✓</span><div><b>Known issue</b>${i.ack.note ? ` – ${esc(i.ack.note)}` : ''}<div class="small muted">${ackTxt}. No banner, red dot or new notifications.</div></div>${CFG.isAdmin ? `<button type="button" class="btn small ghost" data-unack="${esc(ackIds.join(','))}">Remove</button>` : ''}</div>`
+      : CFG.isAdmin
+        ? `<form class="inc-ack" data-ack="${esc(ackIds.join(','))}"><span class="muted small">Known and expected to last?</span><input name="note" maxlength="200" placeholder="Note, e.g. “Cabin is closed for the winter”"><select name="days"><option value="0">Until it is back up</option><option value="1">At most 1 day</option><option value="7">At most 1 week</option><option value="30">At most 30 days</option><option value="90">At most 90 days</option></select><button class="btn small">Acknowledge</button></form>`
+        : `<div class="inc-ack"><span class="muted small">Known issue? <a href="admin.php">Log in as admin</a> to acknowledge it.</span></div>`;
+    return `<article class="card inc-card${i.ongoing && !i.ack ? ' ongoing' : ''}${i.ack ? ' acked' : ''} sev-${sev[0]}" data-inc="${esc(i.id)}">
       <header class="inc-head" tabindex="0" role="button" aria-expanded="${open}">
-        <span class="inc-sev ${sev[0]}">${i.ongoing ? '<span class="dot down pulse"></span> Ongoing' : sev[1]}</span>
+        <span class="inc-sev ${i.ack ? 'ak' : sev[0]}">${i.ack ? '✓ Known issue' : i.ongoing ? '<span class="dot down pulse"></span> Ongoing' : sev[1]}</span>
         <div class="inc-title"><b>${esc(i.root.name)}</b> <span class="muted">${i.root.st === 'unreach' ? 'unreachable' : 'down'}</span>${others ? ` <span class="inc-took">took ${others} other check${others > 1 ? 's' : ''} with it</span>` : ''}
           <div class="small muted">${esc(tFmt(i.start))} → ${i.end ? esc(tFmt(i.end, new Date(i.end * 1000).toDateString() !== new Date(i.start * 1000).toDateString())) : 'now'} · ${i.groups.map((g) => `<span class="inc-grp">${esc(g)}</span>`).join(' ')}${i.reopened ? ` · <span class="wn">flapped ${i.reopened}×</span>` : ''}</div></div>
         <div class="inc-dur"><b>${esc(durTxt(i.dur))}</b><small>${i.ongoing ? 'so far' : 'downtime'}</small></div>
         <span class="inc-chev" aria-hidden="true"></span>
       </header>
       <div class="inc-body"${open ? '' : ' hidden'}>
+        ${ackBox}
         <div class="inc-root"><span class="muted small">Root cause</span><div><a href="#" data-mon="${esc(i.root.id)}"><b>${esc(i.root.name)}</b></a> ${i.root.target ? `<span class="mono small muted">${esc(i.root.target)}</span>` : ''}<div class="small">${esc(i.root.msg || '')}</div>${i.root.deps ? `<div class="small muted">${i.root.deps} check${i.root.deps > 1 ? 's' : ''} depend on it and went down with it.</div>` : ''}</div></div>
         <div class="inc-tl">
           <div class="inc-tl-names">${i.members.map((m) => `<a href="#" data-mon="${esc(m.id)}" class="small${m.id === i.root.id ? ' root' : ''}" title="${esc(m.msg || '')}">${esc(m.name)}</a>`).join('')}</div>
@@ -1871,8 +1879,27 @@ function portal(CFG) {
       const card = h.closest('[data-inc]'), id = card.dataset.inc, body = card.querySelector('.inc-body');
       if (incOpen.has(id)) incOpen.delete(id); else incOpen.add(id);
       body.hidden = !incOpen.has(id) && !card.classList.contains('ongoing'); h.setAttribute('aria-expanded', String(!body.hidden));
+      return;
     }
+    const un = e.target.closest('[data-unack]');
+    if (un) incAck(un.dataset.unack.split(','), { clear: true }, un);
   });
+  $('inc-list')?.addEventListener('submit', (e) => {
+    const f = e.target.closest('form[data-ack]');
+    if (!f) return;
+    e.preventDefault();
+    incAck(f.dataset.ack.split(','), { note: f.note.value, days: +f.days.value }, f.querySelector('button'));
+  });
+  async function incAck(ids, opts, btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const r = await api({ a: 'mon_ack' }, { method: 'POST', body: JSON.stringify({ ids, ...opts, csrf: CFG.csrf }) });
+      if (r.error) throw new Error(r.error);
+      toast(opts.clear ? 'Acknowledgement removed' : `Acknowledged – ${r.acked} check${r.acked === 1 ? '' : 's'}`, 'ok');
+      incPoll(); await renderIncidents();
+      if (monData.length) loadMonitor();
+    } catch (e) { toast('Could not save: ' + e.message, 'err'); if (btn) btn.disabled = false; }
+  }
   $('inc-list')?.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.inc-head')) { e.preventDefault(); e.target.click(); } });
   $('inc-side')?.addEventListener('click', (e) => { const a = e.target.closest('[data-mon]'); if (a && monDlg) { e.preventDefault(); mdId = a.dataset.mon; $('md-body').innerHTML = '<div class="fw-skel"></div>'; if (!monDlg.open) monDlg.showModal(); loadMonDetail(); } });
 
@@ -4081,7 +4108,18 @@ function portal(CFG) {
   // -------------------------------------------------------------
   const monDlg = $('mon-dlg');
   let mdId = null, mdRange = '24h', mdCur = null;
+  function updateAckBtn(m) {
+    const b = $('md-ack');
+    if (!b) return;
+    const down = m && ['down', 'unreach'].includes(m.st);
+    b.hidden = !CFG.isAdmin || !m || !m.id || (!down && !m.ack);
+    b.disabled = false;
+    b.classList.toggle('is-muted', !!m?.ack);
+    b.textContent = m?.ack ? 'Known issue · remove' : 'Acknowledge';
+    b.title = m?.ack ? 'Acknowledged' + (m.ack.note ? ': ' + m.ack.note : '') + ' – click to remove' : 'Mark as a known issue until it is back up – no banner or new notifications';
+  }
   function updateMuteBtn(m) {
+    updateAckBtn(m);
     const b = $('md-mute');
     if (!b) return;
     if (!CFG.isAdmin || !m || !m.id) { b.hidden = true; return; }
@@ -4151,6 +4189,19 @@ function portal(CFG) {
       mdId = jump.dataset.monJump;
       $('md-body').innerHTML = '<div class="fw-skel"></div>';
       loadMonDetail();
+    });
+    $('md-ack')?.addEventListener('click', async () => {
+      if (!mdId || !CFG.isAdmin) return;
+      const b = $('md-ack'), clear = !!mdCur?.ack;
+      let note = '';
+      if (!clear) { note = window.prompt('Known issue – optional note (it is cleared automatically when the check is back up):', '') ?? null; if (note === null) return; }
+      b.disabled = true;
+      try {
+        const r = await api({ a: 'mon_ack' }, { method: 'POST', body: JSON.stringify({ ids: [mdId], clear, note, days: 0, csrf: CFG.csrf }) });
+        if (r.error) throw new Error(r.error);
+        toast(clear ? 'Acknowledgement removed' : 'Acknowledged until it is back up', 'ok');
+        await Promise.all([loadMonDetail(), loadMonitor()]); incPoll();
+      } catch (e) { toast('Could not save: ' + e.message, 'err'); b.disabled = false; }
     });
     $('md-mute')?.addEventListener('click', async () => {
       if (!mdId || !CFG.isAdmin) return;

@@ -300,6 +300,7 @@ page_head('Overview', '', $right, [
 <dialog id="mon-dlg" class="fw-dlg" aria-label="Monitoring">
   <div class="fd-head">
     <div class="fd-title"><span class="dot" id="md-dot"></span><div><h2 id="md-name">…</h2><span class="muted small" id="md-sub"></span></div></div>
+    <button type="button" class="btn small ghost" id="md-ack" hidden title="Mark as a known issue until it is back up – no banner or new notifications">Acknowledge</button>
     <button type="button" class="btn small ghost" id="md-mute" hidden title="Create a 1-hour maintenance window for this check">Mute 1h</button>
     <div class="seg fd-range" id="md-range">
       <button type="button" data-r="1h">1 h</button><button type="button" data-r="6h">6 h</button><button type="button" data-r="24h" class="on">24 h</button><button type="button" data-r="7d">7 d</button>
