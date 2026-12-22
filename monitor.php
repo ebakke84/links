@@ -304,9 +304,12 @@ function mon_snmp_checks(): array {
         $out[$hid] = $base + ['id' => $hid, 'name' => $h['name'], 'host' => $h['host'], 'dev' => '', 'model' => SNMPH_TYPES[$h['type']], 'kind' => 'gateway', 'mac' => ''];
         if ($mode !== 'all' || $h['type'] !== 'proxmox') continue;
         $st = snmph_state($h['id']);
-        foreach ((array)($st['pve']['vms'] ?? []) as $vm) {
+        if (empty($st['pve'])) continue;
+        $scope = snmph_scope($h, $st['pve']);   // i en klynge med flere verter her: bare VM-ene på denne noden
+        foreach ($scope['vms'] as $vm) {
             if (!isset($st['vm_seen'][(string)$vm['id']])) continue;
-            $id = 'h' . substr(sha1("{$h['id']}:vm:{$vm['id']}"), 0, 12);
+            $id = 'h' . substr(sha1("{$scope['owner']}:vm:{$vm['id']}"), 0, 12);   // samme id når VM-en flyttes i klyngen
+            if (isset($out[$id]) && (empty($st['ok']) || !empty(snmph_state($out[$id]['hid'])['ok']))) continue;
             $out[$id] = $base + ['id' => $id, 'name' => ($vm['name'] !== '' ? $vm['name'] : 'VM ' . $vm['id']), 'host' => $vm['node'] . '/' . $vm['id'], 'dev' => 'vm:' . $vm['id'],
                                  'model' => strtoupper($vm['type'] === 'lxc' ? 'LXC' : 'VM') . ' ' . $vm['id'], 'kind' => 'vm', 'mac' => '', 'auto_parent' => $hid];
         }
@@ -483,15 +486,20 @@ function mon_run(array $mons, int $timeout = 5): array {
     $fn = array_filter($mons, fn($m) => $m['type'] === 'fortinet');
     if ($fn) {
         require_once __DIR__ . '/fortigate.php';
-        $fabs = []; $now = time();
+        $fabs = []; $views = []; $now = time(); $off = mon_conf()['fab_off'];
         foreach ($fn as $id => $m) {
             $fabs[$m['fgt']] ??= fgt_fabric($m['fgt']);
             $f = $fabs[$m['fgt']];
             $fresh = ($f['ts'] ?? 0) > $now - 300;
+            // FortiGate svarer på SNMP? (cachen fra fgt-collect, høyst 5 min gammel)
+            $v = $views[$m['fgt']] ??= fgt_cache_view((string)$m['fgt']);
+            if ($m['kind'] !== 'gateway' && ($v['ts'] ?? 0) >= $now - 300 && empty($v['ok'])) {
+                // Svarer ikke FortiGate-en, vet vi ikke noe om svitsjene og AP-ene: nede → «Unreachable» via avhengigheten.
+                // Er FortiGate-sjekken slått av, finnes ingen forelder å skylde på – da beholdes forrige status.
+                if (!isset($off[$m['auto_parent']])) $res[$id] = ['ok' => false, 'ms' => null, 'err' => 'The FortiGate does not answer', 'code' => 0, 'cert_end' => null];
+                continue;
+            }
             if ($m['kind'] === 'gateway') {
-                // FortiGate svarer på SNMP? (cachen fra fgt-collect, høyst 5 min gammel)
-                $c = (array)json_decode((string)@file_get_contents(data_file('fgt-cache-' . preg_replace('/[^a-z0-9]/', '', $m['fgt']) . '.json')), true);
-                $v = (array)($c['view'] ?? []);
                 if (($v['ts'] ?? 0) < $now - 300) continue;
                 $ok = !empty($v['ok']);
                 $res[$id] = ['ok' => $ok, 'ms' => $ok ? 0.0 : null, 'err' => $ok ? '' : 'FortiGate: ' . ($v['error'] ?? 'not answering SNMP'), 'code' => 0, 'cert_end' => null];
@@ -513,7 +521,7 @@ function mon_run(array $mons, int $timeout = 5): array {
     $sn = array_filter($mons, fn($m) => $m['type'] === 'snmphost');
     if ($sn) {
         require_once __DIR__ . '/snmphost.php';
-        $sts = []; $now = time();
+        $sts = []; $now = time(); $off = mon_conf()['snmp_off'];
         foreach ($sn as $id => $m) {
             $sts[$m['hid']] ??= snmph_state($m['hid']);
             $st = $sts[$m['hid']];
@@ -523,7 +531,11 @@ function mon_run(array $mons, int $timeout = 5): array {
                 $res[$id] = ['ok' => $ok, 'ms' => $ok ? 0.0 : null, 'err' => $ok ? '' : 'SNMP: ' . ($st['error'] ?? 'no answer'), 'code' => 0, 'cert_end' => null];
                 continue;
             }
-            if (empty($st['ok']) || empty($st['pve']) || ($st['pve_ts'] ?? 0) < $now - 900) continue;
+            if (empty($st['ok'])) {   // verten er nede: VM-ene blir «Unreachable» via avhengigheten
+                if (!isset($off[$m['auto_parent']])) $res[$id] = ['ok' => false, 'ms' => null, 'err' => 'The host does not answer', 'code' => 0, 'cert_end' => null];
+                continue;
+            }
+            if (empty($st['pve']) || ($st['pve_ts'] ?? 0) < $now - 900) continue;
             $vid = (int)substr($m['dev'], 3); $vm = null;
             foreach ($st['pve']['vms'] as $x) if ($x['id'] === $vid) $vm = $x;
             if (!$vm) { $res[$id] = ['ok' => false, 'ms' => null, 'err' => 'VM no longer exists', 'code' => 0, 'cert_end' => null]; continue; }

@@ -1,0 +1,215 @@
+<?php
+// Link Portal – automatiske tester uten avhengigheter: php tests/run.php
+// Kjører mot en midlertidig datamappe med simulert utstyr. Rører aldri ekte data og bruker ikke nettverket.
+declare(strict_types=1);
+if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
+$dir = sys_get_temp_dir() . '/lp-test-' . bin2hex(random_bytes(4));
+mkdir($dir, 0700);
+putenv("LINKPORTAL_DATA=$dir"); putenv('LINKPORTAL_FGT_MOCK=1'); putenv('LINKPORTAL_SNMP_MOCK=1');
+register_shutdown_function(function () use ($dir) {
+    if (!is_dir($dir)) return;
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST) as $f) $f->isDir() ? @rmdir($f->getPathname()) : @unlink($f->getPathname());
+    @rmdir($dir);
+});
+// Advarsler skal feile testen – unntatt der koden bevisst demper dem med @
+set_error_handler(function (int $no, string $msg, string $file, int $line) {
+    if (!(error_reporting() & $no)) return false;
+    throw new ErrorException($msg, 0, $no, $file, $line);
+});
+$root = dirname(__DIR__);
+foreach (['lib', 'vuln', 'monitor', 'incidents', 'sec_core', 'fleet', 'status'] as $f) require_once "$root/$f.php";
+
+$pass = 0; $fail = [];
+function test(string $name, callable $fn): void {
+    global $pass, $fail;
+    try { $fn(); $pass++; echo "  ok    $name\n"; }
+    catch (Throwable $e) { $fail[] = $name; echo "  FAIL  $name\n        {$e->getMessage()} (" . basename($e->getFile()) . ":{$e->getLine()})\n"; }
+}
+function eq($want, $got, string $what = ''): void {
+    if ($want !== $got) throw new RuntimeException(($what !== '' ? "$what: " : '') . 'expected ' . json_encode($want, JSON_UNESCAPED_UNICODE) . ', got ' . json_encode($got, JSON_UNESCAPED_UNICODE));
+}
+function mode(string $f): string { clearstatcache(); return decoct(fileperms(data_file($f)) & 0777); }
+/** Endre en JSON-fil utenfor de vanlige lagringsfunksjonene */
+function patch(string $path, callable $fn): void { file_put_contents($path, json_encode($fn((array)json_decode((string)@file_get_contents($path), true)))); }
+function cli(string $code): string {   // egen prosess: for funksjoner som husker svaret i samme prosess
+    global $root;
+    $pre = 'chdir(' . var_export($root, true) . '); foreach (["lib","vuln","monitor","incidents","sec_core","fleet"] as $f) require_once "$f.php"; ';
+    $r = run_parallel(['x' => [PHP_BINARY, '-r', $pre . $code]], 1, 60)['x'];
+    if ($r['code'] !== 0 || trim($r['err']) !== '' || str_contains($r['out'], 'Warning:')) throw new RuntimeException('subprocess: ' . trim($r['out'] . ' ' . $r['err']));
+    return trim($r['out']);
+}
+/** Kjør alle sjekkene og gi status per id for typen */
+function tick(string $type): array {
+    return (array)json_decode(cli('mon_tick(true); $s = read_json("mon-state.json", []); $o = []; foreach (mon_all(false) as $id => $m) if ($m["type"] === "' . $type . '") $o[$m["kind"]][] = $s[$id]["st"] ?? "-"; echo json_encode($o);'), true);
+}
+
+echo "Storage\n";
+test('invalid UTF-8 does not empty the file', function () {
+    write_json('t.json', ['a' => "x\xE6y"]);
+    eq("x\u{FFFD}y", read_json('t.json')['a']);
+});
+test('data that cannot be encoded leaves the old file untouched', function () {
+    write_json('t.json', ['a' => 1]);
+    try { write_json('t.json', ['a' => NAN]); throw new LogicException('no exception'); } catch (RuntimeException $e) { }
+    eq(['a' => 1], read_json('t.json'));
+});
+test('a damaged file is kept aside and the last backup is restored', function () {
+    write_json('u.json', ['v' => 1]); write_json('u.json', ['v' => 2], true);
+    file_put_contents(data_file('u.json'), '{"v": 3, "cut');
+    $d = update_json('u.json', function ($d) { $d['new'] = true; return $d; });
+    eq(['v' => 1, 'new' => true], $d);
+    eq(1, count(glob(data_file('u.json') . '.broken-*')));
+});
+test('files with secrets are 0600 after every kind of save', function () {
+    $b = ['type' => 'synology', 'ver' => 'v2c', 'community' => 'x'];
+    $a = snmph_save($b + ['name' => 'a', 'host' => '10.0.0.1']); eq('600', mode('snmphosts.json'), 'save');
+    snmph_save_settings(['monitor' => 'all']); eq('600', mode('snmphosts.json'), 'settings');
+    snmph_delete($a); eq('600', mode('snmphosts.json'), 'delete');
+    foreach (SECRET_JSON as $f) { write_json("$f", []); eq('600', mode($f), $f); @unlink(data_file($f)); }
+    write_json('t.json', []); eq('640', mode('t.json'), 'ordinary file');
+});
+
+echo "Monitoring: dependencies\n";
+write_json('monitors.json', ['settings' => ['notify' => false, 'fails' => 1, 'links' => false]]);
+write_json('fortigate.json', ['devices' => [['id' => 'aa11', 'name' => 'FW', 'site' => '', 'host' => '10.0.0.1', 'port' => 161, 'user' => 'u', 'auth_proto' => 'SHA', 'auth_pass' => 'x', 'priv_proto' => 'AES128', 'priv_pass' => 'x', 'ifs' => []]]]);
+$fgCache = data_file('fgt-cache-aa11.json');
+test('FortiSwitch/FortiAP are Unreachable when the FortiGate is down, and come back', function () use ($fgCache) {
+    @mkdir(fgt_hist_dir('aa11'), 0750, true);
+    $up = ['auth' => 2, 'up' => true, 'name' => 'SW', 'serial' => 'S1', 'ver' => 'S124FP-v7.4.4-build0838', 'ip' => '10.0.0.2', 'flag' => '', 'ports' => []];
+    $ap = ['serial' => 'A1', 'name' => 'AP', 'state' => 'online', 'session' => true, 'ip' => '10.0.0.3', 'model' => 'FP231G', 'ver' => '', 'clients' => 1];
+    file_put_contents(fgt_fabric_file('aa11'), json_encode(['ts' => time(), 'err' => '', 'sw' => [$up], 'ap' => [$ap], 'seen' => ['sw:S1' => 1, 'ap:A1' => 1]]));
+    $view = fn(bool $ok) => file_put_contents($fgCache, json_encode(['view' => ['id' => 'aa11', 'name' => 'FW', 'ok' => $ok, 'ts' => time(), 'cpu' => 1, 'mem' => 1]]));
+    $view(true);  eq(['gateway' => ['up'], 'switch' => ['up'], 'ap' => ['up']], tick('fortinet'));
+    $view(false); eq(['gateway' => ['down'], 'switch' => ['unreach'], 'ap' => ['unreach']], tick('fortinet'));
+    $view(true);  eq(['gateway' => ['up'], 'switch' => ['up'], 'ap' => ['up']], tick('fortinet'));
+});
+test('no alarm storm when the FortiGate check itself is turned off', function () use ($fgCache) {
+    $gid = 'g' . substr(sha1('aa11:fgt'), 0, 12);
+    mon_update(function ($c) use ($gid) { $c['fab_off'][$gid] = true; return $c; });
+    file_put_contents($fgCache, json_encode(['view' => ['id' => 'aa11', 'ok' => false, 'ts' => time()]]));
+    eq(['switch' => ['up'], 'ap' => ['up']], tick('fortinet'));
+    mon_update(function ($c) { $c['fab_off'] = []; return $c; });
+});
+$pveSave = fn(string $n, string $ip) => snmph_save(['type' => 'proxmox', 'name' => $n, 'host' => $ip, 'ver' => 'v2c', 'community' => 'x', 'api_id' => 'a@pve!b', 'api_secret' => '12345678-1234-1234-1234-123456789abc']);
+$stateOf = fn(string $id) => snmph_dir($id) . '/state.json';
+snmph_save_settings(['monitor' => 'all']);
+$p1 = $pveSave('pve1', '10.0.1.1');
+test('Proxmox VMs stay in Monitoring as Unreachable when the host is down', function () use ($p1, $stateOf) {
+    snmph_collect(snmph_hosts()[$p1]);
+    eq(['gateway' => ['up'], 'vm' => ['up', 'up', 'up', 'up']], tick('snmphost'));
+    // Samme vei som innsamlingen tar når SNMP ikke svarer
+    putenv('LINKPORTAL_SNMP_MOCK=0'); putenv('LINKPORTAL_SNMP_MOCK');
+    $h = snmph_hosts()[$p1]; $h['host'] = '127.0.0.1'; $h['port'] = 9;
+    snmph_collect($h);
+    putenv('LINKPORTAL_SNMP_MOCK=1');
+    eq(false, snmph_state($p1)['ok'], 'host state');
+    eq(false, isset(snmph_view(snmph_hosts()[$p1])['vms']), 'old VM figures are not shown as current');
+    eq(['gateway' => ['down'], 'vm' => array_fill(0, 4, 'unreach')], tick('snmphost'));
+});
+
+echo "Synology and Proxmox readings\n";
+test('a timed-out table does not clear a degraded RAID until 5 readings in a row', function () {
+    $old = ['ok' => true, 'syno' => ['status' => true, 'power' => true, 'fan_sys' => true, 'fan_cpu' => true, 'temp' => 40, 'upgrade' => true, 'model' => 'DS1', 'serial' => 's', 'dsm' => '7',
+            'raids' => [['name' => 'V1', 'st' => 11, 'free' => 1, 'total' => 2]], 'disks' => [['id' => 'D1', 'st' => 5]]]];
+    $blank = $old; $blank['syno'] = ['raids' => [], 'disks' => [['id' => 'D1', 'st' => 0]], 'upgrade' => null, 'model' => ''] + $old['syno'];
+    $s = $old;
+    for ($i = 1; $i <= 4; $i++) { $s = snmph_hold($blank, $s); eq(3, count(snmph_problems($s)), "reading $i"); eq('DS1', $s['syno']['model']); }
+    $s = snmph_hold($blank, $s); eq([], $s['syno']['raids'], 'accepted after 5');
+    $ok = $old; $ok['syno']['raids'][0]['st'] = 1; $ok['syno']['disks'][0]['st'] = 1; $ok['syno']['upgrade'] = false;
+    eq([], snmph_problems(snmph_hold($ok, $old)), 'a real recovery clears at once');
+});
+test('two nodes of one cluster are not counted twice', function () use ($p1, $pveSave, $stateOf) {
+    $p2 = $pveSave('pve2', '10.0.1.2');
+    $node = fn($n) => ['name' => $n, 'online' => true, 'cpu' => 1, 'mem' => 1, 'uptime' => 9, 'updates' => 3, 'zfs' => [], 'pve' => ''];
+    $vm = fn($id, $n) => ['id' => $id, 'name' => "vm$id", 'type' => 'qemu', 'node' => $n, 'status' => 'running', 'cpu' => 1, 'mem' => 1, 'maxmem' => 1, 'uptime' => 9];
+    $pve = fn($local, $vms) => ['ts' => time(), 'ok' => true, 'vm_seen' => ['1' => 1, '2' => 1, '3' => 1], 'pve_ts' => time(),
+        'pve' => ['cluster' => 'c', 'local' => $local, 'version' => '9.1', 'nodes' => [$node('n1'), $node('n2'), $node('n3')], 'vms' => $vms]];
+    $set = function ($vms) use ($p1, $p2, $pve, $stateOf) { file_put_contents($stateOf($p1), json_encode($pve('n1', $vms))); file_put_contents($stateOf($p2), json_encode($pve('n2', $vms))); };
+    $ids = fn() => cli('$o=[]; foreach (mon_snmp_checks() as $id => $m) if ($m["kind"] === "vm") $o[] = $id; sort($o); echo json_encode($o);');
+    $set([$vm(1, 'n1'), $vm(2, 'n2'), $vm(3, 'n3')]);
+    $a = snmph_view(snmph_hosts()[$p1]); $b = snmph_view(snmph_hosts()[$p2]);
+    eq(3, count($a['vms']) + count($b['vms'])); eq(3, count($a['nodes']) + count($b['nodes']));
+    eq(9, $a['updates'] + $b['updates'], 'package updates');
+    $before = $ids(); eq(3, count(json_decode($before)));
+    $set([$vm(1, 'n2'), $vm(2, 'n2'), $vm(3, 'n3')]);
+    eq($before, $ids(), 'a migrated VM keeps its check');
+    snmph_delete($p2);
+});
+
+echo "Incidents and acknowledgements\n";
+mon_update(function ($c) { $c['monitors'] = ['aaaa' => ['type' => 'ping', 'host' => '192.0.2.1', 'name' => 'Cabin', 'src' => 'own', 'port' => 0, 'path' => '/', 'expect' => 'any', 'interval' => 60, 'enabled' => true, 'client' => 'S'],
+                                             'bbbb' => ['type' => 'ping', 'host' => '192.0.2.2', 'name' => 'Printer', 'src' => 'own', 'port' => 0, 'path' => '/', 'expect' => 'any', 'interval' => 60, 'enabled' => true, 'client' => 'S']]; return $c; });
+$setSt = fn(string $id, string $st, int $since, $ntf = 'down') => patch(data_file('mon-state.json'), function ($s) use ($id, $st, $since, $ntf) { $s[$id] = ['st' => $st, 'since' => $since, 'ntf' => $ntf, 'fails' => 9, 'hist' => [], 'days' => [], 'v' => 2, 'last' => time()]; return $s; });
+$ongoing = fn(int $span) => (array)json_decode(cli('$r = inc_build(time() - ' . $span . '); echo json_encode(array_values(array_map(fn($i) => ["m" => array_column($i["members"], "id"), "ack" => $i["ack"] !== null, "start" => $i["start"]], array_filter($r["incidents"], fn($i) => $i["ongoing"]))));'), true);
+test('an outage older than the range is still ongoing, also when its event is pruned', function () use ($setSt, $ongoing) {
+    patch(data_file('mon-state.json'), fn($s) => []);
+    $t = time() - 40 * 86400; $setSt('aaaa', 'down', $t);
+    foreach (INC_RANGES as $r => $s) eq([['m' => ['aaaa'], 'ack' => false, 'start' => $t]], $ongoing($s), "$r without event");
+    ev_add('mon', [['t' => $t, 'id' => 'aaaa', 'name' => 'Cabin', 'target' => '192.0.2.1', 'st' => 'down', 'prev' => 'up', 'msg' => 'Down', 'maint' => false]]);
+    foreach (INC_RANGES as $r => $s) eq([['m' => ['aaaa'], 'ack' => false, 'start' => $t]], $ongoing($s), "$r with event");
+});
+test('a new outage is not hidden in an acknowledged one', function () use ($setSt, $ongoing) {
+    mon_ack_set(['aaaa'], 'closed for the winter', 0);
+    patch(data_file('monitors.json'), function ($c) { $c['ack']['aaaa']['t'] = time() - 3600; return $c; });
+    $setSt('bbbb', 'down', time() - 60);
+    $r = $ongoing(86400); eq(2, count($r)); eq([false, true], array_column($r, 'ack'));
+});
+test('acknowledgements end on recovery, and notify again when the time runs out', function () use ($setSt) {
+    mon_ack_set(['aaaa', 'bbbb'], '', time() + 30 * 86400);
+    $setSt('aaaa', 'up', time());
+    patch(data_file('monitors.json'), function ($c) { $c['ack']['bbbb']['until'] = time() - 5; return $c; });
+    cli('mon_ack_reconcile();');
+    eq([], mon_conf()['ack']);
+    eq(null, read_json('mon-state.json')['bbbb']['ntf']);
+});
+
+echo "Fleet and Overview\n";
+test('old FortiGate data is flagged', function () use ($fgCache) {
+    foreach ([60 => 'ok', 3600 => 'wn'] as $age => $lvl) {
+        file_put_contents($fgCache, json_encode(['view' => ['id' => 'aa11', 'name' => 'FW', 'ok' => true, 'ts' => time() - $age, 'cpu' => 1, 'mem' => 1]]));
+        eq($lvl, array_values(array_filter(fleet_rows(), fn($r) => $r['kind'] === 'fortigate'))[0]['level'], "$age s old");
+    }
+});
+test('dead and slow FortiGates do not hold up the Overview', function () {
+    $devs = []; for ($i = 0; $i < 30; $i++) $devs[] = ['id' => "d$i", 'name' => "D$i", 'site' => '', 'host' => 'h'];
+    for ($i = 0; $i < 10; $i++) file_put_contents(data_file("fgt-cache-d$i.json"), json_encode(['view' => ['id' => "d$i", 'ok' => false, 'ts' => time() - 5]]));
+    $n = []; $t = microtime(true);
+    $r = fgt_front_views($devs, function ($d) use (&$n) { $n[] = $d['id']; usleep(400000); return ['id' => $d['id'], 'ok' => true, 'ts' => time()]; });
+    if (microtime(true) - $t > 4) throw new RuntimeException('too slow');
+    eq(array_column($devs, 'id'), array_column($r, 'id'), 'all are shown, in order');
+    eq([], array_values(array_intersect($n, ['d0', 'd1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7', 'd8', 'd9'])), 'recently dead ones are not asked');
+});
+
+echo "Watchdog\n";
+test('notifies once when a job has stopped, and once when it runs again', function () {
+    write_json('monitors.json', []);
+    $job = fn(array $iss) => ['t' => time(), 'stale' => false, 'jobs' => [['id' => 'linkportal-snmp.service', 'name' => 'SNMP', 'issues' => $iss]]];
+    $sent = []; $send = function ($l) use (&$sent) { $sent[] = $l; }; $t = time();
+    $bad = $job([['fail', 'timer is inactive']]);
+    status_watch($bad, $send, $t);            eq(0, count($sent), 'not at once');
+    status_watch($bad, $send, $t + 301);      eq(1, count($sent));
+    status_watch($bad, $send, $t + 900);      eq(1, count($sent), 'only once');
+    status_watch($job([]), $send, $t + 960);  eq(2, count($sent), 'recovery');
+    status_watch(['t' => $t - 999, 'stale' => true, 'jobs' => []], $send, $t); status_watch(['t' => $t - 999, 'stale' => true, 'jobs' => []], $send, $t + 301);
+    eq(3, count($sent), 'the status collector itself');
+});
+
+echo "Rules for the pages\n";
+test('no inline style, inline script or foreign CDN (strict CSP)', function () use ($root) {
+    foreach (array_merge(glob("$root/*.php"), glob("$root/views/*.php"), ["$root/app.js"]) as $f) {
+        foreach (file($f) as $i => $l) {
+            if (preg_match('/^\s*(\/\/|\*)/', $l)) continue;
+            if (preg_match('/<[a-z][^>]*\sstyle="|<script(?![^>]*(?:\bsrc=|type="application\/json"))[^>]*>|\son(click|load|error|change|submit)="|(src|href)="https?:\/\/[^"]*\.(js|css)"/i', $l)) throw new RuntimeException(basename($f) . ':' . ($i + 1) . ' ' . trim(substr($l, 0, 90)));
+        }
+    }
+});
+test('install.sh ships every PHP file the portal uses', function () use ($root) {
+    $sh = (string)file_get_contents("$root/install.sh");
+    foreach (['', 'bin/', 'sources/', 'views/'] as $d) foreach (glob("$root/$d*.php") as $f) {
+        $rel = $d . basename($f);
+        if (!preg_match('/^\s*(readonly |local )?\w*FILES\w*\+?=\(.*?(?<![\w\/])' . preg_quote($rel, '/') . '(?![\w])/ms', $sh)) throw new RuntimeException("$rel is not in the file list");
+    }
+});
+
+echo "\n$pass passed, " . count($fail) . " failed\n";
+exit($fail ? 1 : 0);

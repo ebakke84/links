@@ -2025,3 +2025,4 @@ body:not(.locked) .lmeta .lms:empty { display:none; }
 .inc-sev.ak { background:color-mix(in srgb, var(--blue) 16%, transparent); color:var(--blue); }
 .inc-card.acked { opacity:.85; }
 .tag.ack { background:color-mix(in srgb, var(--blue) 16%, transparent); color:var(--blue); margin-left:6px; }
+.ch-none { fill:var(--mut); font-size:12px; text-anchor:middle; font-family:inherit; }

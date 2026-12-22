@@ -641,7 +641,8 @@ Med mange sites og brannmurer blir forsiden fort uoversiktlig. Derfor vises bare
 - **★** legger enheten/siten på forsiden eller tar den bort (lagres i `settings.json`, likt for alle som bruker portalen, som resten av forsideoppsettet). Gå tilbake til Overview, så bygges forsiden på nytt.
   - FortiGate og Synology/Proxmox: ett kort per stjernemerket enhet. Bare stjernemerkede FortiGate-er spørres live hvert 10. sekund; resten vises i Fleet fra minuttmålingen til `linkportal-fgt.timer`, så 50 brannmurer gir ikke 50 SNMP-spørringer hvert 10. sekund.
   - UniFi og Meraki stjernemerkes **per site/nettverk**. Kortet per kontroller/konto viser bare de stjernemerkede, med «+ N more sites in Fleet →» nederst; kontrollere uten stjernemerkede sites vises ikke.
-- **Første gang** (før noe er stjernemerket) står alle FortiGate-er og Synology/Proxmox på forsiden, og UniFi-sites og Meraki-nettverk bare hvis det til sammen er 12 eller færre.
+- **Første gang** (før noe er stjernemerket) står Synology/Proxmox på forsiden, FortiGate-er hvis det er 12 eller færre, og UniFi-sites og Meraki-nettverk hvis det til sammen er 12 eller færre.
+- **Mange eller døde FortiGate-er:** forsiden bruker høyst ca. 3 sekunder på å spørre live, eldste først. Resten, og enheter som nettopp ikke svarte, vises fra minuttmålingen.
 - **Monitor → Starlink** viser fortsatt alle FortiGate-er med Starlink, uansett stjerne.
 - Fleet leser bare bufferne som bakgrunnsjobbene skriver (ingen SNMP- eller API-kall fra siden), og oppdaterer seg hvert 30. sekund.
 
@@ -653,6 +654,8 @@ Legg til verter under **Admin → Synology & Proxmox**. `linkportal-snmp.timer` 
 - **Synology** (SYNOLOGY-SYSTEM/DISK/RAID-MIB): modell, serienummer, DSM-versjon, om en DSM-oppdatering er klar, systemstatus, strømforsyning, vifter, temperatur, hver disk (status og temperatur) og hvert lagringsområde (normal/degraded/crashed …). Slå på SNMP i DSM: *Control Panel → Terminal & SNMP → SNMP*.
 - **Proxmox VE** over SNMP gir bare verten (net-snmp på noden). Debians standard-`snmpd.conf` viser bare systemgruppen (`view systemonly`), så legg til `view all included .1` og `rouser <bruker> authpriv -V all` (v2c: `rocommunity <community> <portal-ip> -V all`) – ellers ser portalen bare navn og oppetid, og melder det som et problem. Med en **skrivebeskyttet API-token** (rollen PVEAuditor, oppskrift i admin) leses i tillegg – hvert 5. minutt – Proxmox VE-versjon, noder, alle VM-er og containere (status, CPU, RAM, oppetid), ventende pakkeoppdateringer per node og ZFS-helse. TLS-sertifikatet sjekkes bare hvis du huker av (Proxmox bruker selvsignert sertifikat som standard).
 - **Forsiden** (når stjernemerket): kort med CPU/RAM-ringer, lagring, temperatur/disker (Synology) eller VM-er/oppdateringer (Proxmox), volumstolper og problemer. **Detaljvinduet**: tilgjengelighet, grafer for CPU/minne, nettverk, temperatur og kjørende VM-er (1 t–7 d), lagringsområder og disker eller noder og VM-er, volumer og hendelser.
+- **Klynger:** legger du til flere noder i samme Proxmox-klynge, viser hver vert bare sin egen node og VM-ene der, så ingenting telles dobbelt. Noder du ikke har lagt til, vises under den første verten.
+- **Avbrutte lesinger:** mangler disk-, RAID- eller statusverdier som fantes sist (tidsavbrudd), beholdes de forrige i inntil 5 målinger, så en degradert RAID ikke ser ut som løst.
 - **Hendelser** (detaljvinduet og systemloggen, kilde «Synology & Proxmox»): svarer ikke/igjen, omstart, ny versjon, nye og løste problemer (degradert RAID, krasjet disk, DSM-oppdatering, ZFS, node offline, volum over 90 %), VM startet/stoppet.
 - **Overvåking:** hver vert blir en sjekk (svarer på SNMP). Velg «Hosts and Proxmox VMs» for også å overvåke VM-er og containere som har vært i gang – de avhenger av verten (*Unreachable* når verten er nede). Vedlikeholdsvindu: `synology`, `proxmox` eller vertsnavnet.
 - **Sikkerhet** (kilden «Synology & Proxmox», kan slås av i Security → Settings): vertene registreres som enheter med modell, serienummer og versjon. Funn: DSM-oppdatering klar (medium), degradert/krasjet lagringsområde og krasjet disk (high), strøm-/vifte-/systemfeil (medium), ventende Proxmox-pakkeoppdateringer (low, medium fra 25), ZFS-pool som ikke er ONLINE (high), og **Proxmox VE end of life** fra endoflife.date (`proxmox-ve`). Synology DSM finnes ikke på endoflife.date, så livssyklus for DSM vurderes ikke – DSM-oppdateringer fanges av «update available».
@@ -703,6 +706,10 @@ Legg til verter under **Admin → Synology & Proxmox**. `linkportal-snmp.timer` 
 - Tjenesten har bare `CAP_NET_RAW`, som `ping` trenger.
 
 ---
+
+### Når en bakgrunnsjobb stopper
+
+Portalen passer også på seg selv: har overvåkingen, en innsamler (FortiGate, UniFi, Meraki, Synology/Proxmox), sikkerhetsjobben, backupen eller statusinnsamlingen vært stoppet, feilet eller forsinket i 5 minutter, sendes ett varsel (samme kanaler og av/på-valg som Monitoring), og ett når den går igjen. `linkportal-mon` og `linkportal-status` passer på hverandre. Er hele serveren nede, kan den selvsagt ikke varsle.
 
 ## Sikkerhet-siden
 
@@ -899,6 +906,8 @@ Ingen manuelle steg: `git pull && sudo ./install.sh` legger inn nye filer, nginx
 
 ## Data og backup
 
+**Vern mot ødelagte filer:** kan noe ikke lagres, blir den gamle filen stående. Finner portalen en skadet datafil når den skal lagre, legges den til side som `<fil>.broken-<tid>`, siste gyldige kopi i `backups/` brukes hvis den finnes, og det logges som feil under *Admin → Log*. Filer med passord, nøkler og tokens er alltid 0600.
+
 Alt ligger i `/var/lib/linkportal`. Ved hver endring av lenkene tas en kopi i `backups/`, og de 10 siste beholdes. Lagring skjer atomisk (tmp-fil og så `rename`), så et krasj midt i en skriving ødelegger ikke filen. Under **Admin → Data** kan du laste ned alle lenker som JSON og gjenopprette fra en backup.
 
 Funn, enheter, hendelser og overvåkingshistorikk ligger i SQLite-databasen `linkportal.db` (WAL, tåler at timere og webserveren skriver samtidig). Størrelse og antall rader vises i Admin → Data.
@@ -922,6 +931,8 @@ sudo ./install.sh --restore /var/backups/linkportal/linkportal-backup-20261216-0
 Skriptet dekrypterer (passfrase fra `--backup-pass-file`, `/etc/linkportal-backup.pass` eller spørsmål), sjekker innholdet, stopper timerne, flytter den nåværende datamappen til `/var/lib/linkportal.pre-restore-<tid>` og pakker ut. TLS- og backupoppsettet på denne serveren beholdes. Den gamle mappen kan slettes når alt virker.
 
 ## Lokal testing
+
+**Automatiske tester:** `php tests/run.php` kjører testene mot en midlertidig datamappe med simulert utstyr (ingen avhengigheter, ikke noe nettverk, rører aldri ekte data). De dekker lagring og filrettigheter, avhengigheter i overvåkingen, hendelser og kvittering, Synology/Proxmox-lesing og klynger, Fleet, vakthunden, CSP-reglene og at `install.sh` tar med alle filene. GitHub kjører dem sammen med syntakssjekk på hver PR (`.github/workflows/test.yml`).
 
 ```bash
 export LINKPORTAL_DATA=/tmp/linkportal-test

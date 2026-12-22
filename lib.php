@@ -51,10 +51,38 @@ function with_lock(callable $fn) {
 /** Les–endre–skriv under én lås, så to samtidige endringer ikke overskriver hverandre */
 function update_json(string $name, callable $fn, bool $backup = false): array {
     return with_lock(function () use ($name, $fn, $backup) {
-        $data = $fn(read_json($name, []));
+        $data = $fn(json_recover($name) ?? read_json($name, []));
         write_json($name, $data, $backup);
         return $data;
     });
+}
+
+/** Datafiler med passord, nøkler eller tokens: bare portalens egen bruker kan lese dem */
+const SECRET_JSON = ['fortigate.json', 'unifi.json', 'meraki.json', 'snmphosts.json', 'mail.json', 'nvd.json', 'agents.json'];
+
+/**
+ * Er filen ødelagt (tom eller ugyldig JSON), må den ikke bare overskrives: den legges til side som
+ * <fil>.broken-<tid>, og siste gyldige backup brukes hvis det finnes en. null = filen er i orden eller finnes ikke.
+ */
+function json_recover(string $name): ?array {
+    $file = data_file($name);
+    if (!is_file($file)) return null;
+    $raw = @file_get_contents($file);
+    if ($raw === false) throw new RuntimeException('Could not read ' . $name . ' – nothing was changed');
+    if (is_array(json_decode($raw, true))) return null;
+    if ($raw !== '') {
+        $keep = $file . '.broken-' . date('Ymd-His');
+        if (@copy($file, $keep)) @chmod($keep, 0600);
+        $old = glob($file . '.broken-*') ?: []; sort($old);
+        foreach (array_slice($old, 0, -3) as $f) @unlink($f);
+    }
+    $data = []; $from = '';
+    foreach (list_backups($name) as $f) {
+        $d = json_decode((string)@file_get_contents($f), true);
+        if (is_array($d)) { $data = $d; $from = basename($f); break; }
+    }
+    lplog('system', 'err', "$name was damaged" . ($raw !== '' ? ' and is kept as ' . basename($keep) : ' (empty)') . ($from !== '' ? " – restored from $from" : ' – started with an empty one'));
+    return $data;
 }
 
 /** Versjon av en datafil (brukes til å oppdage at lenkene er endret i en annen fane) */
@@ -67,6 +95,9 @@ function json_rev(string $name): string {
 function write_json(string $name, array $data, bool $backup = false): void {
     with_lock(function () use ($name, $data, $backup) {
         $file = data_file($name);
+        // Lag teksten først: kan den ikke lages, skal den gamle filen stå urørt (ugyldige tegn erstattes)
+        $json = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        if ($json === false) throw new RuntimeException("Could not save $name: " . json_last_error_msg() . ' – nothing was changed');
         if ($backup && is_file($file) && filesize($file) > 0) {
             $dir = data_file('backups');
             if (is_dir($dir) || @mkdir($dir, 0750)) {
@@ -77,13 +108,12 @@ function write_json(string $name, array $data, bool $backup = false): void {
                 foreach (array_slice($old, 0, max(0, count($old) - BACKUP_KEEP)) as $f) @unlink($f);
             }
         }
-        $json = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         $tmp = $file . '.tmp.' . getmypid();
-        if (@file_put_contents($tmp, $json) === false || !@rename($tmp, $file)) {
+        // Rettighetene settes før filen får sitt navn, så hemmeligheter aldri er lesbare for andre
+        if (@file_put_contents($tmp, $json) !== strlen($json) || !@chmod($tmp, in_array($name, SECRET_JSON, true) ? 0600 : 0640) || !@rename($tmp, $file)) {
             @unlink($tmp);
             throw new RuntimeException('Could not write ' . $name . ' – check the permissions on ' . data_dir());
         }
-        @chmod($file, 0640);
     });
     if ($name === 'settings.json') settings(true);
 }

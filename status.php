@@ -150,6 +150,58 @@ function status_badge(): string {
     return $m['count']['fail'] ? 'fail' : ($m['count']['warn'] ? 'warn' : '');
 }
 
+// ---- Vakthund: si fra når en bakgrunnsjobb stopper ----
+const WATCH_UNITS = ['linkportal-mon', 'linkportal-fgt', 'linkportal-unifi', 'linkportal-meraki', 'linkportal-snmp', 'linkportal-sec', 'linkportal-backup'];
+const WATCH_AFTER = 300;   // må ha vart så lenge, så én mislykket kjøring eller en oppgradering ikke varsler
+
+/** Det som er galt nå: [nøkkel => tekst]. Bare stoppet, feilet eller forsinket – ikke utstyr som er nede. */
+function status_watch_problems(array $m): array {
+    if (!$m['t']) return [];   // aldri kjørt (ny installasjon)
+    if ($m['stale']) return ['linkportal-status' => 'Status collector has stopped – last run ' . date('d.m.Y H:i', $m['t'])];   // resten er da ukjent
+    $out = [];
+    foreach ($m['jobs'] as $j) {
+        $key = substr($j['id'], 0, -8);
+        if (!in_array($key, WATCH_UNITS, true)) continue;
+        foreach ($j['issues'] as [$l, $txt]) if ($l === 'fail' || str_starts_with($txt, 'Overdue')) { $out[$key] = $j['name'] . ': ' . $txt; break; }
+    }
+    return $out;
+}
+
+/**
+ * Kalles både fra overvåkingen og statusinnsamlingen (de passer på hverandre). Varsler én gang når noe har vært galt
+ * i WATCH_AFTER sekunder, og én gang når det er i orden igjen. Returnerer linjene som ble varslet.
+ */
+function status_watch(?array $m = null, ?callable $send = null, ?int $now = null): array {
+    $m ??= status_model(); $now ??= time();
+    $bad = status_watch_problems($m); $lines = [];
+    $old = (array)read_json('watch-state.json', []);
+    if (!$bad && !$old) return [];
+    // Er selve statusen gammel, vet vi ikke om de andre er i orden igjen
+    $blind = isset($bad['linkportal-status']);
+    update_json('watch-state.json', function ($s) use ($bad, $blind, $now, &$lines) {
+        foreach ($bad as $k => $txt) {
+            $s[$k] ??= ['t' => $now, 'sent' => false];
+            $s[$k]['txt'] = $txt;
+            if (!$s[$k]['sent'] && $now - $s[$k]['t'] >= WATCH_AFTER) { $s[$k]['sent'] = true; $lines[] = '🔴 ' . $txt; }
+        }
+        foreach ($s as $k => $x) if (!isset($bad[$k]) && !$blind) { if (!empty($x['sent'])) $lines[] = '🟢 Running again – ' . strtok((string)$x['txt'], ':'); unset($s[$k]); }
+        return $s;
+    });
+    if (!$lines) return [];
+    foreach ($lines as $l) lplog('system', str_starts_with($l, '🔴') ? 'err' : 'ok', trim(substr($l, strlen('🔴'))));
+    if (((array)(read_json('monitors.json', [])['settings'] ?? []))['notify'] ?? true) {
+        try {
+            $send ??= function (array $lines) {
+                require_once __DIR__ . '/vuln.php';
+                require_once __DIR__ . '/sec_core.php';
+                if (sec_notify_configured()) sec_notify_send('Link Portal: background jobs', $lines);
+            };
+            $send($lines);
+        } catch (Throwable $e) { lplog('system', 'warn', 'Notification could not be sent: ' . $e->getMessage()); }
+    }
+    return $lines;
+}
+
 // ---- Visning ----
 function status_dur(int $s): string {
     if ($s < 60) return $s . ' s';

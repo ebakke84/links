@@ -41,3 +41,4 @@ try {
     $out['err'] = substr($e->getMessage(), 0, 300);
 }
 write_json('sys-status.json', $out);
+try { status_watch(); } catch (Throwable $e) { fwrite(STDERR, 'watch: ' . $e->getMessage() . "\n"); }

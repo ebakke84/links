@@ -317,7 +317,7 @@ if ($api === 'fgt') {
     $devs = ($_GET['scope'] ?? '') === 'starlink'
         ? array_values(array_filter(fgt_devices(), fn($d) => (bool)fgt_starlink($d)))
         : array_values(array_filter(fgt_devices(), fn($d) => isset($pins['fgt:' . $d['id']])));
-    out(['devices' => array_map('fgt_status', $devs), 'interval' => max(5, (int)setting('fgt_interval', 10))]);
+    out(['devices' => fgt_front_views($devs), 'interval' => max(5, (int)setting('fgt_interval', 10))]);
 }
 
 // ---------------------------------------------------------------------
