@@ -731,8 +731,8 @@ function mon_tick(bool $all = false): int {
 
 // ---------------------------------------------------------------------
 //  Kjent feil (acknowledge): en sjekk som er nede og som du vet om. Den teller ikke som pågående hendelse,
-//  gir ikke banner/rød prikk og ingen nye varsler. Fjernes av seg selv når sjekken er oppe igjen
-//  («until it is back up») eller når tiden går ut – eller for hånd.
+//  gir ikke banner/rød prikk og ingen nye varsler. Fjernes av seg selv når sjekken er oppe igjen eller når
+//  tiden går ut (det som kommer først) – eller for hånd. Går tiden ut mens den er nede, varsles det på nytt.
 // ---------------------------------------------------------------------
 function mon_ack_of(string $id, ?array $conf = null): ?array {
     $a = ($conf ?? mon_conf())['ack'][$id] ?? null;
@@ -760,7 +760,7 @@ function mon_ack_clear(array $ids): void {
     mon_ack_bust();
 }
 function mon_ack_bust(): void { foreach (glob(data_file('tmp') . '/incidents-*.json') ?: [] as $f) @unlink($f); }
-/** Etter hver kjøring: fjern utløpte, og «til den er oppe igjen» for sjekker som er oppe eller borte */
+/** Etter hver kjøring: fjern kvitteringer som er utløpt, og for sjekker som er oppe igjen eller borte */
 function mon_ack_reconcile(): void {
     $conf = mon_conf();
     if (!$conf['ack']) return;
@@ -769,9 +769,15 @@ function mon_ack_reconcile(): void {
         $cur = (string)($st[$id]['st'] ?? '');
         if (!isset($mons[$id])) $drop[$id] = 'the check no longer exists';
         elseif (!empty($a['until']) && (int)$a['until'] < $now) $drop[$id] = 'the time ran out';
-        elseif (empty($a['until']) && $cur === 'up') $drop[$id] = 'it is up again';
+        elseif (in_array($cur, ['up', 'warn'], true)) $drop[$id] = 'it is up again';
     }
     if (!$drop) return;
+    // Tiden gikk ut mens sjekken fortsatt er nede: nullstill «varslet», så neste runde sier fra igjen
+    $again = array_keys(array_filter($drop, fn($why) => $why === 'the time ran out'));
+    if ($again) update_json('mon-state.json', function ($s) use ($again) {
+        foreach ($again as $id) if (($s[$id]['st'] ?? '') === 'down') $s[$id]['ntf'] = null;
+        return $s;
+    });
     mon_ack_clear(array_keys($drop));
     foreach ($drop as $id => $why) {
         $m = $mons[$id] ?? null;

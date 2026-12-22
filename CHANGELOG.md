@@ -4,7 +4,8 @@ Changes in broad strokes, newest first. Updated for every version.
 
 ## 1.30.0 – 2026-12-21
 
-- **Acknowledge known issues:** an ongoing incident can be marked as a known issue (admin) from its card – with an optional note and a duration (until it is back up, 1 day, 1 week, 30 or 90 days) – or a single check from its detail modal. Acknowledged incidents show as **Known issue**, are not counted as ongoing, give no banner or red dot, and the checks send no new notifications (tagged KNOWN in Monitor). The acknowledgement is removed automatically when the check is up again or the time runs out, and can be removed by hand; every change is logged.
+- **Acknowledge known issues:** an ongoing incident can be marked as a known issue (admin) from its card – with an optional note and a duration (until it is back up, 1 day, 1 week, 30 or 90 days) – or a single check from its detail modal. Acknowledged incidents show as **Known issue**, are not counted as ongoing, give no banner or red dot, and the checks send no new notifications (tagged KNOWN in Monitor). The acknowledgement is removed automatically when the check is up again or the time runs out (whichever comes first), and can be removed by hand; every change is logged.
+- **Fix:** ongoing incidents that started before the selected period disappeared from Incidents, and from the banner and red dot after about two days. They now always show, however long they last.
 
 ## 1.29.0 – 2026-12-21
 

@@ -36,17 +36,38 @@ function inc_build(int $since): array {
     $ancOf = function (string $id) use (&$anc, $mons) { return $anc[$id] ??= inc_ancestors($id, $mons); };
 
     // Overvåkingshendelser fra litt før perioden (så hendelser som startet før, blir hele), eldste først
-    $evs = array_reverse(ev_get('mon', $since - 86400, 20000));
+    // og helt tilbake til det som fortsatt er nede: et utfall som har vart lenger enn perioden, pågår like fullt.
+    $conf = mon_conf();
+    $downNow = [];
+    foreach (mon_state() as $id => $s) {
+        if (in_array($s['st'] ?? '', ['down', 'unreach'], true) && isset($mons[$id]) && !empty($mons[$id]['enabled'])) $downNow[(string)$id] = (int)($s['since'] ?? $now) ?: $now;
+    }
+    $from = min([$since - 86400, ...array_map(fn($t) => $t - 86400, array_values($downNow))]);
+    $evs = array_reverse(ev_get('mon', $from, 20000));
+    // Er hendelsen ryddet bort fra loggen (den holder 5000), brukes «nede siden» fra status
+    $last = [];
+    foreach ($evs as $e) $last[(string)($e['id'] ?? '')] = (string)($e['st'] ?? '');
+    $added = false;
+    foreach ($downNow as $id => $t) {
+        $id = (string)$id;
+        if (in_array($last[$id] ?? '', ['down', 'unreach'], true)) continue;
+        $m = $mons[$id];
+        $evs[] = ['t' => $t, 'id' => $id, 'name' => $m['name'] !== '' ? $m['name'] : mon_target($m), 'target' => mon_target($m), 'st' => (string)mon_state()[$id]['st'], 'prev' => 'up',
+                  'msg' => (string)(mon_state()[$id]['err'] ?? '') ?: 'Down', 'maint' => mon_in_maint($m, $conf, $now) !== null];
+        $added = true;
+    }
+    if ($added) usort($evs, fn($a, $b) => $a['t'] <=> $b['t']);
     $incs = [];       // alle hendelser (indeks)
     $open = [];       // indekser til hendelser som ikke er løst
     $memberInc = [];  // sjekk-id → indeks til hendelsen den er nede i nå
 
-    $related = function (array $inc, string $id, int $t, string $g) use ($ancOf): bool {
+    $related = function (array $inc, string $id, int $t, string $g) use ($ancOf, $conf): bool {
         if ($t - $inc['last_down'] <= INC_JOIN_SEC) return true;
         $a = $ancOf($id);
         foreach ($inc['members'] as $mid => $m) {
             if (isset($a[$mid]) || isset($ancOf((string)$mid)[$id])) return true;   // avhengighet begge veier
-            if ($g !== '' && $m['group'] === $g && $m['up'] === null) return true;  // samme enhet/gruppe, fortsatt nede
+            // samme enhet/gruppe, fortsatt nede – men et nytt utfall skal ikke gjemmes i en kjent feil som er kvittert
+            if ($g !== '' && $m['group'] === $g && $m['up'] === null && (($ak = mon_ack_of((string)$mid, $conf)) === null || $t < $ak['t'])) return true;
         }
         return false;
     };
@@ -107,7 +128,6 @@ function inc_build(int $since): array {
     }
 
     $ctxAll = inc_fgt_context($since - 86400);
-    $conf = mon_conf();
     $out = [];
     foreach ($incs as $inc) {
         if (($inc['end'] ?? $now) < $since) continue;

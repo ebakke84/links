@@ -1845,11 +1845,11 @@ function portal(CFG) {
       return `<rect class="ig-bg" x="0" y="${k * rowH + 3}" width="${W}" height="${rowH - 6}" rx="3"/><rect class="ig-${m.st === 'unreach' ? 'ur' : 'dn'}${m.up ? '' : ' live'}" x="${x0.toFixed(1)}" y="${k * rowH + 3}" width="${Math.max(3, x1 - x0).toFixed(1)}" height="${rowH - 6}" rx="3"/>`;
     }).join('')}</svg>`;
     const ackIds = i.members.filter((m) => !m.up).map((m) => m.id);
-    const ackTxt = i.ack ? `Acknowledged ${esc(tFmt(i.ack.t))}${i.ack.until ? ' until ' + esc(tFmt(i.ack.until, true)) : ' until it is back up'}` : '';
+    const ackTxt = i.ack ? `Acknowledged ${esc(tFmt(i.ack.t))} until it is back up${i.ack.until ? ', at most to ' + esc(tFmt(i.ack.until, true)) : ''}` : '';
     const ackBox = !i.ongoing ? '' : i.ack
       ? `<div class="inc-ack on"><span class="inc-ack-i">✓</span><div><b>Known issue</b>${i.ack.note ? ` – ${esc(i.ack.note)}` : ''}<div class="small muted">${ackTxt}. No banner, red dot or new notifications.</div></div>${CFG.isAdmin ? `<button type="button" class="btn small ghost" data-unack="${esc(ackIds.join(','))}">Remove</button>` : ''}</div>`
       : CFG.isAdmin
-        ? `<form class="inc-ack" data-ack="${esc(ackIds.join(','))}"><span class="muted small">Known and expected to last?</span><input name="note" maxlength="200" placeholder="Note, e.g. “Cabin is closed for the winter”"><select name="days"><option value="0">Until it is back up</option><option value="1">1 day</option><option value="7">1 week</option><option value="30">30 days</option><option value="90">90 days</option></select><button class="btn small">Acknowledge</button></form>`
+        ? `<form class="inc-ack" data-ack="${esc(ackIds.join(','))}"><span class="muted small">Known and expected to last?</span><input name="note" maxlength="200" placeholder="Note, e.g. “Cabin is closed for the winter”"><select name="days"><option value="0">Until it is back up</option><option value="1">At most 1 day</option><option value="7">At most 1 week</option><option value="30">At most 30 days</option><option value="90">At most 90 days</option></select><button class="btn small">Acknowledge</button></form>`
         : `<div class="inc-ack"><span class="muted small">Known issue? <a href="admin.php">Log in as admin</a> to acknowledge it.</span></div>`;
     return `<article class="card inc-card${i.ongoing && !i.ack ? ' ongoing' : ''}${i.ack ? ' acked' : ''} sev-${sev[0]}" data-inc="${esc(i.id)}">
       <header class="inc-head" tabindex="0" role="button" aria-expanded="${open}">
