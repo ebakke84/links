@@ -13,6 +13,7 @@
 // Vi leser bare: sites, enheter (navn, modell, MAC, IP, fastvare, om oppdatering finnes) og antall klienter.
 // Nøklene ligger bare i unifi.json (0600) og sendes aldri til nettleseren.
 declare(strict_types=1);
+require_once __DIR__ . '/tlspin.php';
 
 const UNIFI_CACHE = 'unifi-cache.json';
 const UNIFI_CLOUD_URL = 'https://api.ui.com';
@@ -67,6 +68,7 @@ function unifi_delete(string $id): void {
         return $d;
     });
     update_json(UNIFI_CACHE, function ($d) use ($id) { unset($d[$id]); return $d; });
+    tls_pin_forget('uf:' . $id);
 }
 
 function unifi_cache(bool $reload = false): array {
@@ -85,12 +87,17 @@ function unifi_get(array $c, string $path): array {
     }
     $bases = $c['base'] ? [$c['base']] : ['/proxy/network/integration/v1', '/integration/v1'];
     $last = '';
+    // Uten sertifikatkontroll låses forbindelsen til nøkkelen vi så første gang (tlspin.php)
+    $pk = empty($c['verify']) && str_starts_with($c['url'], 'https://') ? 'uf:' . $c['id'] : '';
+    $pin = $pk !== '' ? tls_pin_opts($pk, (string)parse_url($c['url'], PHP_URL_HOST), (int)(parse_url($c['url'], PHP_URL_PORT) ?: 443)) : [];
     foreach ($bases as $base) {
         $ch = curl_init($c['url'] . $base . $path);
-        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 30, CURLOPT_CONNECTTIMEOUT => 10, CURLOPT_FOLLOWLOCATION => false,
+        curl_setopt_array($ch, $pin + [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 30, CURLOPT_CONNECTTIMEOUT => 10, CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_SSL_VERIFYPEER => !empty($c['verify']), CURLOPT_SSL_VERIFYHOST => !empty($c['verify']) ? 2 : 0, CURLOPT_USERAGENT => 'Link Portal',
             CURLOPT_HTTPHEADER => ['X-API-KEY: ' . $c['key'], 'Accept: application/json']]);
         $body = curl_exec($ch);
+        if ($body === false && $pk !== '') tls_pin_failed($pk, curl_errno($ch), (string)$c['name']);
+        if ($body !== false && $pk !== '') tls_pin_ok($pk);
         if ($body === false) throw new RuntimeException(curl_error($ch) . (empty($c['verify']) ? '' : ' (self-signed certificate? Untick “Verify certificate”)'));
         $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
         if ($code === 401 || $code === 403) throw new RuntimeException("The controller refused the API key (HTTP $code)");

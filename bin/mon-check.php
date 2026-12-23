@@ -23,4 +23,8 @@ if (!$all && array_filter(mon_all(false), fn($m) => (int)$m['interval'] === 30))
 // Passer på de andre bakgrunnsjobbene (og statusinnsamlingen passer på denne)
 try { require_once __DIR__ . '/../status.php'; status_watch(); } catch (Throwable $e) { fwrite(STDERR, 'watch: ' . $e->getMessage() . "\n"); }
 
+// Push som ventet på at de stille timene skulle ta slutt. Feiler det, ligger køen til neste minutt (logges bare hver halvtime)
+try { require_once __DIR__ . '/../sec_core.php'; require_once __DIR__ . '/../push.php'; push_flush(); }
+catch (Throwable $e) { fwrite(STDERR, 'push: ' . $e->getMessage() . "\n"); if ((int)date('i') % 30 === 0) lplog('monitor', 'warn', 'Push from the quiet hours could not be sent: ' . $e->getMessage()); }
+
 if ((int)date('i') === 13 && (int)date('G') === 3) mon_prune();

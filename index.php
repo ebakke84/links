@@ -87,6 +87,7 @@ page_head('Overview', '', $right, [
     <button type="button" id="dash-reset" class="ghost"><?= h(t('dash.reset')) ?></button>
     <button type="button" id="dash-done" class="primary"><?= icon('check') ?> <?= h(t('dash.done')) ?></button>
   </div>
+  <section id="attention" class="att" aria-label="Problems right now" hidden></section>
   <div id="quick-launch" class="ql-dock" hidden></div>
   <div class="toolbar">
     <span class="tb-right">

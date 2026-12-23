@@ -212,6 +212,17 @@ function toast(msg, type = 'ok', ms = 2600) {
   setInterval(tick, 4000);
 })();
 
+// På telefon ruller fanene i Admin sidelengs: vis den valgte
+(() => { const on = document.querySelector('.adminbar .seg .on'); if (on && window.innerWidth <= 760) on.parentNode.scrollLeft = on.offsetLeft - on.parentNode.offsetLeft - 40; })();
+
+// Security → Settings → Push: vis bare feltene til tjenesten som er valgt
+(() => {
+  const sel = document.getElementById('push-type');
+  if (!sel) return;
+  const sync = () => document.querySelectorAll('#push-form [data-push]').forEach((l) => { l.hidden = l.dataset.push !== sel.value; });
+  sel.addEventListener('change', sync); sync();
+})();
+
 // Tabeller med class="tt": klikk på en kolonne for å sortere, og data-filter gir et søkefelt over tabellen.
 // En celle kan ha data-v med verdien det skal sorteres på (tidspunkt, IP som tall, alvorlighet …).
 (function tableTools() {
@@ -1015,6 +1026,52 @@ function portal(CFG) {
     return l.check.toUpperCase() + (l.check_port ? ':' + l.check_port : '');
   };
 
+  // «Needs a look»: det som er galt nå, øverst på forsiden. Borte når alt er i orden. × skjuler én linje i denne
+  // nettleseren til feilen er borte (kommer den tilbake senere, vises den igjen).
+  let attItems = null, attAll = false, attShowHid = false, attHid = {}, attBusy = false;
+  try { attHid = JSON.parse(localStorage.getItem('lp.attHide') || '{}') || {}; } catch (e) { attHid = {}; }
+  const attSave = () => { try { localStorage.setItem('lp.attHide', JSON.stringify(attHid)); } catch (e) { /* ignore */ } };
+  async function loadAttention() {
+    if (attBusy || !$('attention')) return;
+    attBusy = true;
+    try {
+      const d = await api({ a: 'attention' });
+      if (!Array.isArray(d.items)) return;
+      attItems = d.items;
+      const now = new Set(attItems.map((i) => i.key)), old = Object.keys(attHid);
+      old.forEach((k) => { if (!now.has(k)) delete attHid[k]; });
+      if (Object.keys(attHid).length !== old.length) attSave();
+      paintAttention();
+    } catch (e) { /* lista blir stående til neste gang */ } finally { attBusy = false; }
+  }
+  function paintAttention() {
+    const box = $('attention');
+    if (!box || !attItems) return;
+    const q = activeSite.toLowerCase();
+    const mine = attItems.filter((i) => !q || !i.sites.length || i.sites.some((s) => s.toLowerCase().includes(q)));
+    const shown = mine.filter((i) => attShowHid || !attHid[i.key]), nHid = mine.filter((i) => attHid[i.key]).length;
+    box.hidden = !mine.length;
+    box.classList.toggle('only-hid', !shown.length);
+    if (!shown.length) { box.innerHTML = nHid ? `<button type="button" class="linkbtn" data-att-hid>${nHid} dismissed problem${nHid > 1 ? 's' : ''} – show</button>` : ''; return; }
+    const top = attAll ? shown : shown.slice(0, 5);
+    box.classList.toggle('dn', shown.some((i) => i.l === 'dn'));
+    box.innerHTML = `<div class="att-h">${icon('warn')}<span>${shown.length === 1 ? '1 thing needs a look' : shown.length + ' things need a look'}</span>${nHid ? `<button type="button" class="linkbtn att-hid" data-att-hid>${attShowHid ? 'Hide dismissed' : nHid + ' dismissed'}</button>` : ''}</div><ul>`
+      + top.map((i) => {
+        const inner = `<span class="dot ${i.l === 'dn' ? 'down' : 'warn'}"></span><b>${esc(i.t)}</b>${i.since ? `<span class="att-t">${esc(fmtAgo(i.since))}</span>` : ''}<span class="att-s">${esc(i.s)}</span>`;
+        const x = attHid[i.key] ? ['Show again', 'plus'] : ['Dismiss in this browser until it is fixed', 'x'];
+        return `<li>${i.href ? `<a class="att-go" href="${esc(i.href)}">${inner}</a>` : `<button type="button" class="att-go" data-att="${esc(i.key)}">${inner}</button>`}<button type="button" class="att-x" data-att-x="${esc(i.key)}" title="${x[0]}" aria-label="${x[0]}: ${esc(i.t)}">${icon(x[1])}</button></li>`;
+      }).join('') + '</ul>'
+      + (shown.length > 5 ? `<button type="button" class="att-more" data-att-more>${attAll ? 'Show fewer' : `Show ${shown.length - 5} more`}</button>` : '');
+  }
+  $('attention')?.addEventListener('click', (e) => {
+    const x = e.target.closest('[data-att-x]'), g = e.target.closest('[data-att]');
+    if (x) { const k = x.dataset.attX; if (attHid[k]) delete attHid[k]; else attHid[k] = 1; attSave(); if (!Object.keys(attHid).length) attShowHid = false; paintAttention(); }
+    else if (e.target.closest('[data-att-more]')) { attAll = !attAll; paintAttention(); }
+    else if (e.target.closest('[data-att-hid]')) { attShowHid = !attShowHid; paintAttention(); }
+    else if (g) { const i = attItems.find((y) => y.key === g.dataset.att); if (i?.mon) openMon(i.mon); else if (i?.open) openFleetItem(i); }
+  });
+  if ($('attention')) { loadAttention(); setInterval(() => { if (view === 'links' && !document.hidden) loadAttention(); }, 30000); }
+
   function renderQuickLaunch() {
     const dock = $('quick-launch');
     if (!dock) return;
@@ -1110,6 +1167,7 @@ function portal(CFG) {
     buildSiteBar();
     applySiteToInfra();
     renderQuickLaunch();
+    paintAttention();
     const list = filteredLinks();
     const groups = {};
     list.forEach((l) => { const c = (l.client || '').trim() || L('links.group'); (groups[c] ||= []).push(l); });
@@ -1505,7 +1563,7 @@ function portal(CFG) {
       const pid = String(r.parent_id || '');
       if (pid && pid !== String(r.id) && byId.has(pid)) edges.push([pid, String(r.id)]);
     });
-    const show = topoRows.length > 0 && (monTopoPref === 'on' || (monTopoPref === 'auto' && edges.length > 0));
+    const show = topoRows.length > 0 && (monTopoPref === 'on' || (monTopoPref === 'auto' && edges.length > 0 && window.innerWidth > 760));
     btn.hidden = !rows.length;
     btn.classList.toggle('on', show);
     card.hidden = !show;
@@ -3552,7 +3610,7 @@ function portal(CFG) {
     for (let k = 0; k < 5 && n > 1; k++) { const i = Math.round((k / 4) * (n - 1)); grid += `<text class="ch-x" x="${x(i)}" y="${H - 5}" text-anchor="${k === 0 ? 'start' : k === 4 ? 'end' : 'middle'}">${esc(fmtTime(t[i], opts.range || fdRange))}</text>`; }
     // Perioder uten svar (ok = 0) skraveres
     let gaps = '';
-    if (opts.ok) opts.ok.forEach((o, i) => { if (o === 0) gaps += `<rect class="ch-down" x="${x(i) - (W - L - R) / Math.max(1, n - 1) / 2}" y="${T}" width="${Math.max(1, (W - L - R) / Math.max(1, n - 1))}" height="${H - T - B}"/>`; });
+    if (opts.ok) { const hw = (W - L - R) / Math.max(1, n - 1) / 2; opts.ok.forEach((o, i) => { if (o === 0) { const a = Math.max(L, x(i) - hw), b = Math.min(W - R, x(i) + hw); gaps += `<rect class="ch-down" x="${a}" y="${T}" width="${Math.max(1, b - a)}" height="${H - T - B}"/>`; } }); }
     // Gradientfyll under første serie (fargen følger seriens klasse via currentColor)
     const gid = 'chg' + ++gradSeq;
     const defs = opts.area && series[0] ? `<defs><linearGradient id="${gid}" class="${series[0].cls}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="ch-g0"/><stop offset="1" class="ch-g1"/></linearGradient></defs>` : '';
@@ -4130,6 +4188,13 @@ function portal(CFG) {
     b.classList.toggle('is-muted', muted);
     b.textContent = muted ? 'Muted · unmute' : 'Mute 1h';
     b.title = muted ? `Active maintenance: ${m.maint} – click to end early` : 'Create a 1-hour maintenance window for this check';
+  }
+  function openMon(id) {
+    if (!monDlg) return;
+    mdId = id;
+    $('md-body').innerHTML = '<div class="fw-skel"></div>';
+    if (!monDlg.open) monDlg.showModal();
+    loadMonDetail();
   }
   async function loadMonDetail() {
     if (!mdId) return;

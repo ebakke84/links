@@ -182,6 +182,27 @@ if ($a !== '') {
                 flash('Backup created: ' . basename($tmp) . ($c['encrypted'] ? ' (encrypted).' : '.'));
                 break;
 
+            case 'offsite_save':
+                require_once __DIR__ . '/offsite.php';
+                offsite_save($_POST);
+                lplog('admin', 'info', 'Off-site backup settings saved');
+                if (offsite_conf()['enabled']) { offsite_trigger(); flash('Saved. A copy is being sent and tested now – reload the page in a minute to see the result.'); }
+                else flash('Saved. Off-site backup is off.');
+                break;
+            case 'offsite_now':
+                require_once __DIR__ . '/offsite.php';
+                if (!offsite_conf()['enabled']) throw new RuntimeException('Off-site backup is off.');
+                offsite_trigger();
+                flash('A copy is being sent and tested now – reload the page in a minute to see the result.');
+                break;
+            case 'offsite_forget':
+                require_once __DIR__ . '/offsite.php';
+                offsite_forget_host();
+                lplog('admin', 'info', 'Off-site backup: host key forgotten');
+                if (offsite_conf()['enabled']) offsite_trigger();
+                flash('The old host key is forgotten. The key the server shows next is remembered.');
+                break;
+
             case 'oui_update':
                 if (!function_exists('curl_init')) throw new RuntimeException('The PHP extension curl is missing.');
                 @set_time_limit(120);
@@ -304,6 +325,15 @@ if ($a !== '') {
                 $iv = in_array((int)($_POST['interval'] ?? 120), [60, 120, 300, 600], true) ? (int)$_POST['interval'] : 120;
                 save_settings(['unifi' => ['front' => isset($_POST['front']), 'monitor' => $mode, 'interval' => $iv]]);
                 flash('Saved.');
+                break;
+
+            // ---------- Endret sertifikat (Proxmox og UniFi) ----------
+            case 'pin_accept':
+                $pk = (string)($_POST['key'] ?? '');
+                if (!preg_match('/^(uf|pve):[a-z0-9]+$/', $pk)) throw new RuntimeException('Unknown device.');
+                tls_pin_accept($pk, (string)($_POST['seen'] ?? ''));
+                lplog('admin', 'info', 'New certificate approved: ' . (unifi_controllers()[substr($pk, 3)]['name'] ?? snmph_hosts()[substr($pk, 4)]['name'] ?? $pk));
+                flash('The new certificate is approved. The next reading uses it.');
                 break;
 
             // ---------- Synology / Proxmox ----------
@@ -593,6 +623,34 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
   <?php endif; ?>
   <form method="post" class="row after-table"><?= csrf_field() ?><input type="hidden" name="a" value="fullbk_now"><input type="hidden" name="p" value="data"><button class="btn small">Back up now</button><span class="muted small"><?= $fb['encrypted'] ? 'Encrypted with the passphrase from install.sh.' : 'Not encrypted – add --backup-pass-file to install.sh to encrypt the automatic backups.' ?></span></form>
   <?php endif; ?>
+</div>
+
+<?php require_once __DIR__ . '/offsite.php'; $oc = offsite_conf(); $os = offsite_state(); $okey = offsite_hostkey(); $ownPhrase = fullbk_auto_pass() === null; ?>
+<div class="card" id="offsite">
+  <h2>Off-site copy <?= help("Sends the nightly backup to another machine over SFTP, for example a Synology. The copy is always encrypted. After the upload it is fetched back, compared, decrypted and unpacked, so you know that it can be used.\nSynology: Control Panel → File Services → FTP → Enable SFTP service. Create a user that only has access to one shared folder, and allow SFTP for it under Applications.\nThe folder is written as SFTP shows it, e.g. /backup/linkportal.") ?></h2>
+  <?php if ($oc['enabled']): ?>
+  <p class="small"><?php if (!$os): ?><span class="dot"></span> Not run yet.
+    <?php elseif (!empty($os['ok'])): ?><span class="dot up"></span> Sent and tested <?= h(date('d.m.Y H:i', (int)$os['t'])) ?> – <?= h($os['size'] < 1048576 ? ceil($os['size'] / 1024) . ' KB' : number_format($os['size'] / 1048576, 1) . ' MB') ?>, <?= (int)$os['files'] ?> files, <?= (int)$os['copies'] ?> cop<?= (int)$os['copies'] === 1 ? 'y' : 'ies' ?> on the server.
+    <?php else: ?><span class="dot down"></span> <span class="txt-err"><?= h((string)$os['msg']) ?></span> <span class="muted">(<?= h(date('d.m.Y H:i', (int)$os['t'])) ?><?= !empty($os['last_ok']) ? ', last good copy ' . h(date('d.m.Y H:i', (int)$os['last_ok'])) : '' ?>)</span><?php endif; ?></p>
+  <?php endif; ?>
+  <form method="post" class="grid c2 narrow">
+    <?= csrf_field() ?><input type="hidden" name="a" value="offsite_save"><input type="hidden" name="p" value="data">
+    <label class="check wide"><input type="checkbox" name="enabled" <?= $oc['enabled'] ? 'checked' : '' ?>> Send a copy every night</label>
+    <label>Address<input name="host" class="mono" value="<?= h($oc['host']) ?>" placeholder="10.0.0.20"></label>
+    <label>Port<input type="number" name="port" min="1" max="65535" value="<?= (int)$oc['port'] ?>"></label>
+    <label>User<input name="user" autocomplete="off" value="<?= h($oc['user']) ?>" placeholder="linkportal"></label>
+    <label>Password <span class="muted">(empty with an SSH key)</span><input type="password" name="pass" autocomplete="new-password" placeholder="<?= $oc['pass'] !== '' ? 'unchanged' : '' ?>"></label>
+    <label>Folder<input name="dir" class="mono" value="<?= h($oc['dir']) ?>" placeholder="/backup/linkportal"></label>
+    <label>Copies to keep<input type="number" name="keep" min="1" max="365" value="<?= (int)$oc['keep'] ?>"></label>
+    <?php if ($ownPhrase): ?><label class="wide">Passphrase <span class="muted">(min. 12 characters)</span><input type="password" name="phrase" autocomplete="new-password" minlength="12" placeholder="<?= $oc['phrase'] !== '' ? 'unchanged' : '' ?>"></label>
+    <p class="wide muted small note"><b>Keep the passphrase somewhere other than this server.</b> Without it the copies cannot be opened.</p>
+    <?php else: ?><p class="wide muted small note">Encrypted with the passphrase from install.sh. <b>Keep it somewhere other than this server.</b></p><?php endif; ?>
+    <?php if ($oc['pass'] !== ''): ?><label class="check wide"><input type="checkbox" name="clear_pass"> Remove the stored password</label><?php endif; ?>
+    <div class="wide form-actions"><button class="btn primary">Save and test</button><?php if ($oc['enabled']): ?> <button class="btn small" form="f-offsite-now">Send now</button><?php endif; ?></div>
+  </form>
+  <form method="post" id="f-offsite-now" hidden><?= csrf_field() ?><input type="hidden" name="a" value="offsite_now"><input type="hidden" name="p" value="data"></form>
+  <?php if ($okey !== ''): ?><form method="post" class="row after-table" data-confirm="Only do this if the server was replaced or reinstalled. Forget the host key?"><?= csrf_field() ?><input type="hidden" name="a" value="offsite_forget"><input type="hidden" name="p" value="data"><span class="muted small">Host key <span class="mono brk"><?= h($okey) ?></span></span> <button class="btn small">Forget</button></form><?php endif; ?>
+  <?php if (offsite_pubkey() !== ''): ?><details class="small"><summary>Use an SSH key instead of a password</summary><p class="muted">Add this to <code>~/.ssh/authorized_keys</code> for the user, and remove the stored password:</p><pre class="mono brk"><?= h(offsite_pubkey()) ?></pre></details><?php endif; ?>
 </div>
 
 <div class="card">
@@ -1049,6 +1107,7 @@ end</pre>
 <div class="card">
   <h2>UniFi controllers <span class="muted">– status on the front page, devices in monitoring</span> <?= help("The portal reads the controllers every " . ($us['interval'] / 60) . " min (linkportal-unifi.timer) through either the local UniFi Network Integration API or the UniFi Site Manager Cloud API (api.ui.com). It only reads: sites, devices (name, model, IP, state, firmware) and the number of clients.\nThe devices are added to Monitoring, so you get notifications when something goes offline – with dependencies (an AP behind a gateway that is down is “unreachable”) and maintenance windows.\nDevices with a firmware update also show up as findings in Security.") ?></h2>
   <?php if (!$ucs): ?><p class="muted small">No controllers yet. Add one below.</p><?php else: ?>
+  <?= tls_pin_alerts('uf', array_column($ucs, 'name', 'id'), 'unifi') ?>
   <table class="list admin">
     <thead><tr><th>Name</th><th>Source / Address</th><th class="r">Sites</th><th class="r">Online</th><th class="r">Clients</th><th>Status</th><th></th></tr></thead>
     <tbody>
@@ -1057,7 +1116,7 @@ end</pre>
         $tot = array_sum(array_column($x['sites'], 'devices')); $on = array_sum(array_column($x['sites'], 'online'));
         $cl = array_filter(array_column($x['sites'], 'clients'), fn($v) => $v !== null); ?>
       <tr><td><strong><?= h($c['name']) ?></strong></td>
-        <td class="mono small"><?php if ($isCloud): ?><span class="tag">Site Manager</span> <?= h($c['url'] ?: UNIFI_CLOUD_URL) ?><?php else: ?><?= h($c['url']) ?><?= empty($c['verify']) ? ' <span class="tag" title="The certificate is not verified">no TLS check</span>' : '' ?><?php endif; ?></td>
+        <td class="mono small"><?php if ($isCloud): ?><span class="tag">Site Manager</span> <?= h($c['url'] ?: UNIFI_CLOUD_URL) ?><?php else: ?><?= h($c['url']) ?><?= empty($c['verify']) ? ' <span class="tag" title="Not checked against a certificate authority – the certificate is remembered instead">self-signed</span>' . tls_pin_html('uf:' . $id) : '' ?><?php endif; ?></td>
         <td class="r small"><?= $x['fetched'] ? count($x['sites']) : '–' ?></td>
         <td class="r small"><?= $x['fetched'] ? "$on / $tot" : '–' ?></td>
         <td class="r small"><?= $cl ? array_sum($cl) : '–' ?></td>
@@ -1217,13 +1276,14 @@ end</pre>
     $stype = $sedit['type'] ?? (($_GET['type'] ?? '') === 'proxmox' ? 'proxmox' : 'synology'); ?>
 <div class="card">
   <h2>Synology &amp; Proxmox <span class="muted">– over SNMP, read every minute</span> <?= help('linkportal-snmp.timer reads every host once a minute as the portal user (v3 recommended, v2c supported). The pages only read the stored result – nothing is polled from the browser. Proxmox can additionally use a read-only API token for VMs, Proxmox VE version, pending updates and ZFS health.') ?></h2>
+  <?= tls_pin_alerts('pve', array_column($shs, 'name', 'id'), 'snmp') ?>
   <?php if (!$shs): ?><p class="muted small">No hosts yet. Add one below.</p><?php else: ?>
   <table class="list admin">
     <thead><tr><th>Name</th><th>Type</th><th>Address</th><th>SNMP</th><th>Status</th><th></th></tr></thead>
     <tbody>
     <?php foreach ($shs as $id => $hh): $vv = snmph_view($hh); ?>
       <tr><td><strong><?= h($hh['name']) ?></strong><?= $hh['site'] !== '' ? ' <span class="muted small">' . h($hh['site']) . '</span>' : '' ?></td>
-        <td class="small"><?= h(SNMPH_TYPES[$hh['type']]) ?><?= $hh['type'] === 'proxmox' ? ($hh['api_id'] !== '' ? ' <span class="tag new">API</span>' : ' <span class="tag">SNMP only</span>') : '' ?></td>
+        <td class="small"><?= h(SNMPH_TYPES[$hh['type']]) ?><?= $hh['type'] === 'proxmox' ? ($hh['api_id'] !== '' ? ' <span class="tag new">API</span>' : ' <span class="tag">SNMP only</span>') : '' ?><?= $hh['api_id'] !== '' && !$hh['api_verify'] ? tls_pin_html('pve:' . $id) : '' ?></td>
         <td class="mono small"><?= h($hh['host']) ?>:<?= (int)$hh['port'] ?></td>
         <td class="small"><?= $hh['ver'] === 'v3' ? 'v3 · ' . h($hh['user']) : 'v2c' ?></td>
         <td class="small"><?php if (!$vv['ts']): ?><span class="muted">not read yet</span>
@@ -1262,7 +1322,7 @@ end</pre>
         <label class="s2">Token ID<input name="api_id" class="mono" value="<?= h($sedit['api_id'] ?? '') ?>" placeholder="linkportal@pve!monitor"></label>
         <label>Token secret<input type="password" name="api_secret" class="mono" autocomplete="new-password" placeholder="<?= !empty($sedit['api_secret']) ? 'unchanged' : 'UUID' ?>"></label>
         <label>API port<input type="number" name="api_port" min="1" max="65535" value="<?= (int)($sedit['api_port'] ?? 8006) ?>"></label>
-        <label class="check s2"><input type="checkbox" name="api_verify" <?= !empty($sedit['api_verify']) ? 'checked' : '' ?>> Verify the TLS certificate <span class="muted">(off for the default self-signed certificate)</span></label>
+        <label class="check s2"><input type="checkbox" name="api_verify" <?= !empty($sedit['api_verify']) ? 'checked' : '' ?>> Verify the TLS certificate <span class="muted">(off for the default self-signed certificate – it is remembered the first time, and the token is not sent if it changes)</span></label>
         <?php if (!empty($sedit['api_id'])): ?><label class="check s2"><input type="checkbox" name="api_clear"> Remove the API token</label><?php endif; ?>
       </div>
     </fieldset>

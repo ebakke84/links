@@ -215,6 +215,17 @@ if ($a !== '') {
                 sec_notify_send('Link Portal: test notification', ['Notifications from Security work 👍', 'Sent ' . date('d.m.Y H:i')], [], 'webhook');
                 flash('Test notification sent.');
                 break;
+            case 'push_save':
+                require_once __DIR__ . '/push.php';
+                push_save($_POST);
+                flash('Push settings saved.');
+                break;
+            case 'push_test':
+                require_once __DIR__ . '/push.php';
+                if (!push_ready()) throw new RuntimeException('Push is not set up.');
+                push_post(push_conf(), 'Link Portal: test', 'Push notifications work 👍', 'normal');
+                flash('Test sent to ' . PUSH_TYPES[push_conf()['type']] . '.');
+                break;
             case 'mail_save':
                 require_once __DIR__ . '/mail.php';
                 mail_save($_POST);
@@ -1071,6 +1082,28 @@ elseif ($t === 'innst'):
       <label class="check wide"><input type="checkbox" name="kev" <?= !empty($ss['notify']['kev']) ? 'checked' : '' ?>> Always notify about actively exploited vulnerabilities (KEV), regardless of severity</label>
       <div class="wide form-actions"><button class="btn primary">Save</button><?php if ($ss['notify']['url'] !== ''): ?> <button class="btn small" form="f-notify-test">Send test notification</button><?php endif; ?></div>
     </form>
+  </div>
+
+  <?php require_once __DIR__ . '/push.php'; $pc = push_conf(); $pq = count((array)read_json(PUSH_QUEUE, [])); ?>
+  <div class="card" id="push">
+    <h2>Push to your phone <?= help("Sends the same notifications as webhook and e-mail to an app on your phone.\nntfy: install the ntfy app, choose Subscribe to topic and enter the topic below. On ntfy.sh anyone who knows the topic can read it, so use a long random name – or your own server with an access token.\nPushover: create an application on pushover.net and paste its token and your user key.\nQuiet hours: messages wait and arrive together when they are over. Outages, stopped jobs and critical findings can still come through.") ?></h2>
+    <form method="post" class="grid" id="push-form"><?= csrf_field() ?><input type="hidden" name="a" value="push_save"><input type="hidden" name="t" value="innst">
+      <label class="check wide"><input type="checkbox" name="enabled" <?= !empty($pc['enabled']) ? 'checked' : '' ?>> Send push notifications</label>
+      <label class="wide">Service<select name="type" id="push-type"><?php foreach (PUSH_TYPES as $k => $v): ?><option value="<?= $k ?>" <?= $pc['type'] === $k ? 'selected' : '' ?>><?= h($v) ?></option><?php endforeach; ?></select></label>
+      <label data-push="ntfy">Server<input name="server" class="mono" value="<?= h($pc['server']) ?>" placeholder="https://ntfy.sh"></label>
+      <label data-push="ntfy">Topic<input name="topic" class="mono" maxlength="64" autocomplete="off" value="<?= h($pc['topic'] !== '' ? $pc['topic'] : 'linkportal-' . bin2hex(random_bytes(9))) ?>"></label>
+      <label class="wide" data-push="ntfy">Access token <span class="muted">(only for protected topics)</span><input type="password" name="token" autocomplete="new-password" placeholder="<?= $pc['token'] !== '' ? 'unchanged' : 'tk_…' ?>"></label>
+      <?php if ($pc['token'] !== ''): ?><label class="check wide" data-push="ntfy"><input type="checkbox" name="clear_token"> Remove the stored token</label><?php endif; ?>
+      <label data-push="pushover">Application token<input type="password" name="app" autocomplete="new-password" placeholder="<?= $pc['app'] !== '' ? 'unchanged' : '30 characters' ?>"></label>
+      <label data-push="pushover">User key<input type="password" name="user" autocomplete="new-password" placeholder="<?= $pc['user'] !== '' ? 'unchanged' : '30 characters' ?>"></label>
+      <label class="check wide"><input type="checkbox" name="quiet" <?= !empty($pc['quiet']) ? 'checked' : '' ?>> Quiet hours</label>
+      <label>From<input type="time" name="from" value="<?= h($pc['from']) ?>" required></label>
+      <label>To<input type="time" name="to" value="<?= h($pc['to']) ?>" required></label>
+      <label class="check wide"><input type="checkbox" name="urgent" <?= !empty($pc['urgent']) ? 'checked' : '' ?>> Let outages and critical findings through in quiet hours</label>
+      <?php if ($pq): ?><p class="wide muted small"><?= $pq ?> message<?= $pq === 1 ? '' : 's' ?> waiting for the quiet hours to end.</p><?php endif; ?>
+      <div class="wide form-actions"><button class="btn primary">Save</button><?php if (push_ready($pc)): ?> <button class="btn small" form="f-push-test">Send test</button><?php endif; ?></div>
+    </form>
+    <form method="post" id="f-push-test" hidden><?= csrf_field() ?><input type="hidden" name="a" value="push_test"><input type="hidden" name="t" value="innst"></form>
   </div>
 
   <?php require_once __DIR__ . '/mail.php'; $ml = mail_conf(); ?>

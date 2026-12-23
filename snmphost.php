@@ -8,6 +8,7 @@
 //
 // Passord, community og API-token ligger bare i snmphosts.json (0600) og sendes aldri til nettleseren.
 declare(strict_types=1);
+require_once __DIR__ . '/tlspin.php';
 require_once __DIR__ . '/fortigate.php';   // FGT_AUTH_PROTOS / FGT_PRIV_PROTOS og fgt_get/fgt_walk
 
 const SNMPH_FILE  = 'snmphosts.json';
@@ -253,15 +254,19 @@ function snmph_poll_synology($s): array {
 // ---------------------------------------------------------------------
 function pve_get(array $h, string $path) {
     $host = strpos($h['host'], ':') !== false ? '[' . $h['host'] . ']' : $h['host'];
+    // Uten sertifikatkontroll låses forbindelsen til nøkkelen vi så første gang (tlspin.php)
+    $pin = $h['api_verify'] ? [] : tls_pin_opts('pve:' . $h['id'], $h['host'], (int)$h['api_port']);
     $ch = curl_init("https://$host:{$h['api_port']}/api2/json$path");
-    curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 10, CURLOPT_CONNECTTIMEOUT => 4, CURLOPT_FOLLOWLOCATION => false,
+    curl_setopt_array($ch, $pin + [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 10, CURLOPT_CONNECTTIMEOUT => 4, CURLOPT_FOLLOWLOCATION => false,
         CURLOPT_SSL_VERIFYPEER => (bool)$h['api_verify'], CURLOPT_SSL_VERIFYHOST => $h['api_verify'] ? 2 : 0, CURLOPT_NOPROXY => '*',
         CURLOPT_HTTPHEADER => ['Authorization: PVEAPIToken=' . $h['api_id'] . '=' . $h['api_secret'], 'Accept: application/json'],
         CURLOPT_USERAGENT => 'LinkPortal/1', CURLOPT_PROTOCOLS => CURLPROTO_HTTPS]);
     $body = curl_exec($ch);
     $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-    $err = curl_error($ch);
+    $err = curl_error($ch); $errno = curl_errno($ch);
     curl_close($ch);
+    if ($body === false && $pin) tls_pin_failed('pve:' . $h['id'], $errno, $h['name']);
+    if ($body !== false && $pin) tls_pin_ok('pve:' . $h['id']);
     if ($body === false) throw new RuntimeException('Proxmox API unreachable: ' . $err);
     if ($code === 401) throw new RuntimeException('Proxmox API: token rejected (401) – check the token ID and secret.');
     if ($code === 403) throw new RuntimeException("Proxmox API: no permission for $path (403) – give the token the PVEAuditor role on /.");

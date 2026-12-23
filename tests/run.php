@@ -1,6 +1,6 @@
 <?php
 // Link Portal – automatiske tester uten avhengigheter: php tests/run.php
-// Kjører mot en midlertidig datamappe med simulert utstyr. Rører aldri ekte data og bruker ikke nettverket.
+// Kjører mot en midlertidig datamappe med simulert utstyr. Rører aldri ekte data og bruker bare lokale forbindelser.
 declare(strict_types=1);
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
 $dir = sys_get_temp_dir() . '/lp-test-' . bin2hex(random_bytes(4));
@@ -192,6 +192,107 @@ test('notifies once when a job has stopped, and once when it runs again', functi
     status_watch($job([]), $send, $t + 960);  eq(2, count($sent), 'recovery');
     status_watch(['t' => $t - 999, 'stale' => true, 'jobs' => []], $send, $t); status_watch(['t' => $t - 999, 'stale' => true, 'jobs' => []], $send, $t + 301);
     eq(3, count($sent), 'the status collector itself');
+});
+
+echo "Push, attention list, certificates and off-site backup\n";
+require_once "$root/push.php"; require_once "$root/attention.php";
+test('push: quiet hours across midnight, urgent comes through, the rest waits', function () {
+    $day = fn(string $t) => strtotime('2026-05-04 ' . $t);
+    push_save(['enabled' => 1, 'type' => 'ntfy', 'server' => 'https://ntfy.sh', 'topic' => 'abc', 'quiet' => 1, 'from' => '22:00', 'to' => '07:00', 'urgent' => 1]);
+    foreach (['21:59' => false, '22:00' => true, '03:00' => true, '06:59' => true, '07:00' => false] as $t => $q) eq($q, push_quiet(null, $day((string)$t)), (string)$t);
+    $sent = []; $post = function ($c, $title, $msg, $prio) use (&$sent) { $sent[] = [$title, $msg, $prio]; };
+    eq('queued', push_send('A', ['one', 'two'], 'normal', $post, $day('23:00')));
+    eq('sent', push_send('B', ['down'], 'high', $post, $day('23:01'))); eq(1, count($sent));
+    eq(0, push_flush($post, $day('23:30')), 'still quiet');
+    try { push_flush(function () { throw new RuntimeException('no network'); }, $day('07:01')); } catch (RuntimeException $e) { }
+    eq(2, push_flush($post, $day('07:02')), 'kept after a failure'); eq(0, push_flush($post, $day('07:03')), 'only once');
+    eq(true, str_contains($sent[1][1], '23:00 two') && str_contains($sent[1][1], 'one'));
+});
+test('push: a stored token never follows to another server, and is never sent over http', function () {
+    $b = ['enabled' => 1, 'type' => 'ntfy', 'topic' => 'abc', 'from' => '22:00', 'to' => '07:00'];
+    push_save($b + ['server' => 'https://a.example', 'token' => 'tk_secret']); eq('600', mode('push.json'));
+    push_save($b + ['server' => 'https://a.example']); eq('tk_secret', push_conf()['token']);
+    try { push_save($b + ['server' => 'http://a.example', 'token' => 'tk_x1']); throw new LogicException('no exception'); } catch (RuntimeException $e) { }
+    push_save($b + ['server' => 'https://b.example']); eq('', push_conf()['token']);
+    push_save(['enabled' => 0] + $b);
+    @unlink(data_file('push.json'));
+});
+test('attention: a monitored outage is listed once, and is silent when acknowledged', function () {
+    global $fgCache;
+    mon_update(function ($c) { $c['monitors'] = []; $c['ack'] = []; return $c; });
+    foreach (['mon-state.json', 'watch-state.json'] as $f) @unlink(data_file($f));
+    $view = fn(bool $ok) => file_put_contents($fgCache, json_encode(['view' => ['id' => 'aa11', 'name' => 'FW', 'ok' => $ok, 'ts' => time(), 'cpu' => 1, 'mem' => 1]]));
+    $get = fn() => array_values(array_filter((array)json_decode(cli('require_once "attention.php"; @unlink(data_file("tmp/incidents-24h.json")); echo json_encode(attention_list());'), true),
+        fn($x) => str_starts_with($x['t'], 'FW')));
+    $view(true); tick('fortinet'); eq([], $get(), 'all fine');
+    $view(false); tick('fortinet'); tick('fortinet');
+    $a = $get(); eq(['FW is down'], array_column($a, 't')); eq('#monitor/incidents', $a[0]['href']);
+    mon_ack_set(array_map('strval', array_keys((array)read_json('mon-state.json', []))), 'known', 0);
+    eq([], $get(), 'acknowledged');
+    mon_update(function ($c) { $c['ack'] = []; $c['settings']['fortinet'] = 'off'; return $c; });
+    $n = count(json_decode(cli('echo json_encode(array_keys(array_filter(mon_all(false), fn($m) => $m["type"] === "fortinet")));'), true));
+    if (!$n) eq(['Not answering SNMP'], array_column($get(), 's'), 'not monitored: comes from Fleet');
+});
+test('attention: stopped jobs and a failed off-site copy are listed', function () {
+    write_json('watch-state.json', ['linkportal-backup' => ['t' => time(), 'sent' => true, 'txt' => 'Backup: Failed'], 'linkportal-sec' => ['t' => time(), 'sent' => false, 'txt' => 'x: y']]);
+    write_json('offsite.json', ['enabled' => true, 'host' => 'nas', 'user' => 'u', 'dir' => 'd', 'phrase' => 'long enough phrase']); write_json('offsite-state.json', ['t' => time(), 'ok' => false, 'msg' => 'refused']);
+    $t = array_column(attention_list(), 's', 't');
+    eq('Background job: Failed', $t['Backup'] ?? null); eq('refused', $t['Off-site backup failed'] ?? null); eq(false, isset($t['x']));
+    foreach (['watch-state.json', 'offsite.json', 'offsite-state.json'] as $f) @unlink(data_file($f));
+});
+test('certificate pinning: the API key is not sent to a device with another certificate', function () {
+    global $root, $dir;
+    $port = 0; $srv = null; $log = "$dir/tls.log";
+    $start = function (string $name) use (&$srv, &$port, $dir, $log) {
+        if ($srv) { proc_terminate($srv, 9); proc_close($srv); }
+        if (!is_file("$dir/$name.pem")) {
+            $k = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']);
+            $c = openssl_csr_sign(openssl_csr_new(['commonName' => 'pve'], $k), null, $k, 5);
+            openssl_x509_export($c, $x); openssl_pkey_export($k, $y); file_put_contents("$dir/$name.pem", $x . $y);
+        }
+        file_put_contents($log, '');
+        $code = '$c = stream_context_create(["ssl" => ["local_cert" => $argv[1]]]); $s = stream_socket_server("ssl://127.0.0.1:$argv[2]", $n, $e, STREAM_SERVER_BIND | STREAM_SERVER_LISTEN, $c); fwrite(STDOUT, stream_socket_get_name($s, false) . "\n");
+            while (true) { $x = @stream_socket_accept($s, 30); if (!$x) continue; stream_set_timeout($x, 2); $r = (string)@fread($x, 8192); file_put_contents($argv[3], $r, FILE_APPEND); if ($r !== "") { $b = "{\"data\":{\"ok\":1}}"; @fwrite($x, "HTTP/1.1 200 OK\r\nContent-Length: " . strlen($b) . "\r\nConnection: close\r\n\r\n$b"); } fclose($x); }';
+        $srv = proc_open([PHP_BINARY, '-r', $code, '--', "$dir/$name.pem", (string)$port, $log], [1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $p);
+        $port = (int)substr((string)strrchr(trim((string)fgets($p[1])), ':'), 1);
+    };
+    try {
+        $start('one');
+        $h = ['id' => 'aa', 'name' => 'pve1', 'host' => '127.0.0.1', 'api_port' => $port, 'api_verify' => false, 'api_id' => 'u@pve!t', 'api_secret' => 'TOPSECRET'];
+        eq(['ok' => 1], pve_get($h, '/version')); eq(true, str_contains(file_get_contents($log), 'TOPSECRET'), 'sent the first time');
+        $start('two');
+        try { pve_get($h, '/version'); throw new LogicException('no exception'); } catch (TlsPinChanged $e) { }
+        eq(false, str_contains(file_get_contents($log), 'TOPSECRET'), 'secret sent to the wrong device');
+        $new = tls_pins()['pve:aa']['new'];
+        $start('one'); try { tls_pin_accept('pve:aa', $new); throw new LogicException('no exception'); } catch (RuntimeException $e) { }
+        eq(['ok' => 1], pve_get($h, '/version')); eq([], tls_pins_changed(), 'the old one is back');
+        $start('two'); try { pve_get($h, '/version'); } catch (TlsPinChanged $e) { }
+        tls_pin_accept('pve:aa', $new); eq(['ok' => 1], pve_get($h, '/version'), 'approved');
+    } finally { proc_terminate($srv, 9); proc_close($srv); @unlink(data_file('tls-pins.json')); }
+});
+test('off-site backup: decrypts and checks the copy, and rejects a wrong passphrase or a damaged file', function () {
+    global $dir;
+    foreach ([0, 1, 15, 16, 17, 1048575, 1048576, 1048577, 2097152] as $n) {
+        file_put_contents("$dir/p", $p = $n ? random_bytes($n) : ''); @unlink("$dir/q"); @unlink("$dir/r");
+        fullbk_encrypt("$dir/p", "$dir/q", 'pass phrase 123'); offsite_decrypt("$dir/q", "$dir/r", 'pass phrase 123');
+        eq(true, file_get_contents("$dir/r") === $p, "$n bytes");
+    }
+    $f = fullbk_build('pass phrase 123'); offsite_decrypt($f, "$dir/ok.tar.gz", 'pass phrase 123');
+    eq(true, offsite_check("$dir/ok.tar.gz", "$dir/x1") > 1);
+    $bad = function (string $file, string $pass, string $n) use ($dir) {
+        try { @unlink("$dir/b$n.tar.gz"); offsite_decrypt($file, "$dir/b$n.tar.gz", $pass); offsite_check("$dir/b$n.tar.gz", "$dir/y$n"); } catch (RuntimeException $e) { return; }
+        throw new LogicException("accepted: $n");
+    };
+    $bad($f, 'another phrase', '1');
+    $d = file_get_contents($f); file_put_contents("$dir/cut", substr($d, 0, 16 * intdiv(strlen($d), 32))); $bad("$dir/cut", 'pass phrase 123', '2');
+});
+test('off-site backup: only our own finished files are ever cleaned up', function () {
+    foreach (['linkportal-backup-20260101-010101-abcdef.tar.gz.enc' => 1, 'linkportal-backup-20260101-010101-abcdef.tar.gz' => 0, 'x-linkportal-backup-20260101-010101-abcdef.tar.gz.enc' => 0, 'photo.jpg' => 0] as $f => $ok) eq($ok, preg_match(OFFSITE_RE, $f), $f);
+    foreach (['/a/../b', '-x', "a\"b", "a\nb"] as $d) { try { offsite_save(['host' => 'nas', 'user' => 'u', 'dir' => $d]); throw new LogicException("accepted: $d"); } catch (RuntimeException $e) { } }
+    try { offsite_save(['enabled' => 1, 'host' => 'nas', 'user' => 'u', 'dir' => 'd']); throw new LogicException('accepted without a passphrase'); } catch (RuntimeException $e) { }
+    offsite_save(['host' => 'nas', 'user' => 'u', 'dir' => 'd', 'pass' => 'pw']); offsite_save(['host' => 'other', 'user' => 'u', 'dir' => 'd']);
+    eq('', offsite_conf()['pass'], 'password follows to another server'); eq('600', mode('offsite.json'));
+    @unlink(data_file('offsite.json'));
 });
 
 echo "Rules for the pages\n";

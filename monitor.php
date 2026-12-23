@@ -905,7 +905,7 @@ function mon_notify(array $events): void {
         if (!sec_notify_configured()) return;
         $lines = array_map(fn($e) => (['down' => '🔴', 'up' => '🟢', 'warn' => '🟡'][$e['st']] ?? '•') . " {$e['name']} ({$e['target']}): {$e['msg']}", $events);
         $down = count(array_filter($events, fn($e) => $e['st'] === 'down'));
-        sec_notify_send($down ? "Link Portal: $down service" . ($down > 1 ? 's' : '') . ' down' : 'Link Portal: monitoring change', $lines, $events);
+        sec_notify_send($down ? "Link Portal: $down service" . ($down > 1 ? 's' : '') . ' down' : 'Link Portal: monitoring change', $lines, $events, null, $down ? 'high' : 'normal');
     } catch (Throwable $e) {
         lplog('monitor', 'warn', 'Notification could not be sent: ' . $e->getMessage());
     }
