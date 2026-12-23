@@ -58,7 +58,7 @@ function update_json(string $name, callable $fn, bool $backup = false): array {
 }
 
 /** Datafiler med passord, nøkler eller tokens: bare portalens egen bruker kan lese dem */
-const SECRET_JSON = ['fortigate.json', 'unifi.json', 'meraki.json', 'snmphosts.json', 'mail.json', 'nvd.json', 'agents.json'];
+const SECRET_JSON = ['fortigate.json', 'unifi.json', 'meraki.json', 'snmphosts.json', 'mail.json', 'nvd.json', 'agents.json', 'push.json', 'offsite.json'];
 
 /**
  * Er filen ødelagt (tom eller ugyldig JSON), må den ikke bare overskrives: den legges til side som
@@ -685,9 +685,16 @@ function page_head(string $title, string $nav = '', string $right = '', array $o
 <html lang="<?= h($GLOBALS['LP_LANG'] ?? 'no') ?>">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title><?= h($title) ?> – <?= h($site) ?></title>
-<link rel="icon" href="data:,">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="<?= h(str_cut($site, 24)) ?>">
+<meta name="theme-color" content="#f3f6fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#090d16" media="(prefers-color-scheme: dark)">
 <link rel="stylesheet" href="style.css?v=<?= asset_v('style.css') ?>">
 <script src="theme.js?v=<?= asset_v('theme.js') ?>"></script>
 </head>

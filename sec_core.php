@@ -566,28 +566,33 @@ function sec_offline_events(): array {
 
 // ---------- Varsler (webhook: Teams Workflows, Slack eller generisk JSON) ----------
 function sec_portal_url(): string { return rtrim((string)setting('base_url', ''), '/'); }
-/** Er minst én varslingskanal satt opp (webhook eller e-post)? */
+/** Er minst én varslingskanal satt opp (webhook, e-post eller push)? */
 function sec_notify_configured(): bool {
     require_once __DIR__ . '/mail.php';
-    return (sec_settings()['notify']['url'] ?? '') !== '' || mail_ready();
+    require_once __DIR__ . '/push.php';
+    return (sec_settings()['notify']['url'] ?? '') !== '' || mail_ready() || push_ready();
 }
 
-/** Send til alle kanaler som er satt opp. Feiler bare hvis ingen kanal fikk sendt. */
-function sec_notify_send(string $title, array $lines, array $raw = [], ?string $only = null): void {
+/** Send til alle kanaler som er satt opp. Feiler bare hvis ingen kanal fikk sendt. $prio (high|normal|low) styrer push og stille timer. */
+function sec_notify_send(string $title, array $lines, array $raw = [], ?string $only = null, string $prio = 'normal'): void {
     require_once __DIR__ . '/mail.php';
+    require_once __DIR__ . '/push.php';
     $n = sec_settings()['notify'];
     $errors = []; $sent = 0;
-    if ($only !== 'mail' && ($n['url'] ?? '') !== '') {
+    if (in_array($only, [null, 'webhook'], true) && ($n['url'] ?? '') !== '') {
         try { sec_webhook_send($title, $lines, $raw); $sent++; } catch (Throwable $e) { $errors[] = 'Webhook: ' . $e->getMessage(); }
     }
-    if ($only !== 'webhook' && mail_ready()) {
+    if (in_array($only, [null, 'mail'], true) && mail_ready()) {
         try {
             $link = sec_portal_url() !== '' ? sec_portal_url() . '/security.php' : '';
             mail_send($title, implode("\n", $lines) . ($link ? "\n\n$link\n" : "\n") . "\n– Link Portal");
             $sent++;
         } catch (Throwable $e) { $errors[] = 'E-mail: ' . $e->getMessage(); }
     }
-    if (!$sent) throw new RuntimeException($errors ? implode(' · ', $errors) : 'No notification channel is set up (webhook or e-mail).');
+    if ($only === null && push_ready()) {
+        try { push_send($title, $lines, $prio); $sent++; } catch (Throwable $e) { $errors[] = 'Push: ' . $e->getMessage(); }
+    }
+    if (!$sent) throw new RuntimeException($errors ? implode(' · ', $errors) : 'No notification channel is set up (webhook, e-mail or push).');
     if ($errors) lplog('sikkerhet', 'warn', 'Notification partly failed: ' . implode(' · ', $errors));
 }
 
@@ -625,7 +630,7 @@ function sec_notify_run(): string {
     }
     $since = max((int)$st['notified'], time() - 86400);
     $minRank = sev_rank((string)$n['min_sev']);
-    $lines = []; $raw = [];
+    $lines = []; $raw = []; $prio = 'normal';
     foreach (array_reverse(sec_events($since + 1, 500)) as $e) {
         $x = isset($e['fid']) ? (sec_store()[$e['fid']] ?? null) : null;
         $kev = $x ? (bool)array_intersect((array)$x['cves'], array_keys(sec_kev())) : false;
@@ -637,6 +642,7 @@ function sec_notify_run(): string {
             default    => false,
         };
         if (!$want) continue;
+        if ($kev || ($e['sev'] ?? '') === 'critical') $prio = 'high';
         $raw[] = $e;
         $lines[] = match ($e['type']) {
             'new'      => '🆕 ' . (VULN_SEV_NO[$e['sev']] ?? '') . ($kev ? ' · KEV' : '') . ": {$e['title']}" . ($asset ? " – $asset" : ''),
@@ -647,7 +653,7 @@ function sec_notify_run(): string {
     }
     $sent = '';
     if ($lines) {
-        sec_notify_send(count($lines) === 1 ? 'Link Portal: new security event' : 'Link Portal: ' . count($lines) . ' new security events', array_slice($lines, 0, 40), $raw);
+        sec_notify_send(count($lines) === 1 ? 'Link Portal: new security event' : 'Link Portal: ' . count($lines) . ' new security events', array_slice($lines, 0, 40), $raw, null, $prio);
         $sent = count($lines) . ' hendelser sendt';
     }
     // Daglig oppsummering
@@ -660,7 +666,7 @@ function sec_notify_run(): string {
                 "Score {$s['score']['score']}/100 ({$s['score']['grade']}) · {$s['assets']} devices",
                 "Open findings: {$c['critical']} critical, {$c['high']} high, {$c['medium']} medium, {$c['low']} low",
                 "Actively exploited (KEV): {$s['kev']} · Overdue: {$s['overdue']} · New last 24 h: {$s['new24']}",
-            ]);
+            ], [], null, 'low');
             $sent .= ($sent ? ', ' : '') . 'daglig oppsummering';
         }
         $st = read_json('sec-state.json', []); $st['digest'] = date('Y-m-d');

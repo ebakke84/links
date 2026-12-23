@@ -2,6 +2,17 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.32.0 – 2026-12-23
+
+- **Needs a look:** the Overview starts with a short list of what is wrong right now – ongoing incidents, warnings, failed disks, VPN and SD-WAN down, stopped background jobs, changed certificates and a failed off-site backup. It disappears when everything is fine. Click a line to go there, or dismiss it in this browser until it is fixed. Acknowledged issues and maintenance stay silent, and pending updates are not listed.
+- **Push to your phone** (`Security → Settings → Push to your phone`): ntfy (ntfy.sh or your own server) or Pushover, with quiet hours. Messages wait and arrive together when the quiet hours are over; outages, stopped jobs and critical or exploited findings can still come through.
+- **Off-site backup** (`Admin → Data → Off-site copy`): sends the nightly backup to another machine, for example a Synology, over SFTP. The copy is always encrypted. After the upload it is fetched back, compared, decrypted and unpacked, so you know that it can be used. The host key is remembered, and nothing is sent if it changes.
+- **Certificates are remembered** for Proxmox and local UniFi controllers where verification is off. If the certificate changes, the API key is not sent, you get a notification, and the new certificate must be approved in admin.
+- **App icon:** add the portal to the Home Screen on the phone and it opens in full screen with its own icon.
+- **Monitor on the phone:** each check is a card instead of a wide table, and the topology map is hidden until you ask for it.
+- **Larger text and buttons on the phone:** no text under 12 px, buttons are easier to hit, and fields no longer make the iPhone zoom in.
+- **Fixes:** the status label on Synology and Proxmox cards had no colour for *Attention* and *Problem*, the side menu cast a shadow over the left edge on phones, and the outage marking in a chart could go outside the chart.
+
 ## 1.31.0 – 2026-12-22
 
 - **Safer storage:** a value with invalid characters could empty a data file, and a damaged file was silently overwritten at the next save. Now the old file stays untouched if saving fails, a damaged file is kept as `<file>.broken-<time>` and the last valid backup is restored, and it is logged. Files with passwords, keys and tokens are always mode 0600 (the Synology/Proxmox file became group-readable when a host was removed).

@@ -24,6 +24,7 @@ const STATUS_UNITS = [
     'linkportal-scan'      => ['Network scan', 'nmap + Nuclei on the schedule in Security → Settings, or Scan now', 'skann'],
     'linkportal-scan-stop' => ['Stop scan', 'Stops a running scan (Stop in Security)', 'skann'],
     'linkportal-backup'    => ['Backup', 'Full backup of the data folder', 'system:backup'],
+    'linkportal-offsite'   => ['Off-site backup', 'Sends the backup to another machine over SFTP and tests that it can be read back', 'system:off-site'],
     'linkportal-tls-renew' => ['Certificate renewal', 'Renews the self-signed certificate when needed', ''],
     'linkportal-dns-sync'  => ['DNS sync', 'Reloads the resolver after a change in Admin → DNS', 'dns'],
     'linkportal-dns'       => ['DNS resolver', 'PowerDNS Recursor for the VPN clients', 'dns'],
@@ -151,7 +152,7 @@ function status_badge(): string {
 }
 
 // ---- Vakthund: si fra når en bakgrunnsjobb stopper ----
-const WATCH_UNITS = ['linkportal-mon', 'linkportal-fgt', 'linkportal-unifi', 'linkportal-meraki', 'linkportal-snmp', 'linkportal-sec', 'linkportal-backup'];
+const WATCH_UNITS = ['linkportal-mon', 'linkportal-fgt', 'linkportal-unifi', 'linkportal-meraki', 'linkportal-snmp', 'linkportal-sec', 'linkportal-backup', 'linkportal-offsite'];
 const WATCH_AFTER = 300;   // må ha vart så lenge, så én mislykket kjøring eller en oppgradering ikke varsler
 
 /** Det som er galt nå: [nøkkel => tekst]. Bare stoppet, feilet eller forsinket – ikke utstyr som er nede. */
@@ -194,7 +195,7 @@ function status_watch(?array $m = null, ?callable $send = null, ?int $now = null
             $send ??= function (array $lines) {
                 require_once __DIR__ . '/vuln.php';
                 require_once __DIR__ . '/sec_core.php';
-                if (sec_notify_configured()) sec_notify_send('Link Portal: background jobs', $lines);
+                if (sec_notify_configured()) sec_notify_send('Link Portal: background jobs', $lines, [], null, preg_grep('/^🔴/u', $lines) ? 'high' : 'normal');
             };
             $send($lines);
         } catch (Throwable $e) { lplog('system', 'warn', 'Notification could not be sent: ' . $e->getMessage()); }

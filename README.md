@@ -34,7 +34,12 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `incidents.php` | Monitor → Incidents: grupperer samtidige og avhengige utfall til hendelser med rotårsak og MTTR (bygges fra monitorloggen, mellomlagres 30 s) |
 | `store.php` | SQLite-databasen `linkportal.db`: funn, enheter, hendelser og overvåkingshistorikk |
 | `backup.php`, `bin/backup.php` | Full backup av datamappen – nedlasting i Admin → Data og daglig kopi (systemd: `linkportal-backup.timer`) |
+| `offsite.php`, `bin/offsite.php` | Kryptert kopi av backupen til en annen maskin over SFTP, med prøvelesing (systemd: `linkportal-offsite.timer`) |
 | `mail.php` | E-postvarsling via SMTP (STARTTLS/TLS) |
+| `push.php` | Pushvarsler til mobilen (ntfy eller Pushover) med stille timer |
+| `attention.php` | «Needs a look» øverst på forsiden |
+| `tlspin.php` | Husker sertifikatet til Proxmox og lokale UniFi-kontrollere når sertifikatkontrollen er av |
+| `manifest.webmanifest`, `icons/` | App-ikon og fullskjerm når portalen legges på Hjem-skjermen |
 | `fgt_vulns.php` | Kjente CVE-er i FortiOS (NVD) som kilde i Sikkerhet |
 | `unifi.php`, `bin/unifi-collect.php` | UniFi-kontrollere: forsidekort, enheter i overvåkingen og fastvarefunn (systemd: `linkportal-unifi.timer`) |
 | `agent.php`, `agents.php`, `vuln.php` | Mottak fra agentene, behandling av rapporter (OSV.dev) og felles funksjoner for funn |
@@ -105,7 +110,7 @@ Hengelåsen øverst bestemmer om lenkene kan endres. Er den låst, vises verken 
 - **Hjelp:** små **?**-knapper ved valg og knapper som ikke sier seg selv – klikk for forklaring.
 - **Sårbarheter** har flyttet til egen side: **Security & EOL** i sidemenyen. Se [Sikkerhet-siden](#sikkerhet-siden).
 - **DNS** (når intern DNS er installert): legg til og slett soner, legg inn A- og CNAME-poster, og test oppslag mot DNS-serveren. Se [Intern DNS](#intern-dns).
-- **Data:** eksport og import av lenker (lim inn JSON, også fra den gamle portalen), gjenoppretting fra backup og oppdatering av MAC-produsentlisten.
+- **Data:** eksport og import av lenker (lim inn JSON, også fra den gamle portalen), gjenoppretting fra backup, full backup, kopi til en annen maskin (se [Data og backup](#data-og-backup)) og oppdatering av MAC-produsentlisten.
 
 ---
 
@@ -121,6 +126,7 @@ Skriptet installerer selv det som mangler, med `apt --no-upgrade`. Pakker som al
 |---|---|---|
 | `php-fpm` (PHP 8.1+) | Kjører PHP-koden | Bare hvis ingen PHP-FPM ≥ 8.1 finnes. Ellers brukes eksisterende versjon. |
 | `php<versjon>-curl` | Statussjekk av nettsider og nedlasting av MAC-lista | Hvis den mangler for valgt PHP-versjon |
+| `openssh-client` | Kopi av backupen til en annen maskin (`sftp`) | Hvis `sftp` mangler |
 | `iputils-ping`, `dnsutils` | Ping, statussjekk og DNS-verktøyet | Hvis `ping` eller `nslookup` mangler |
 | `certbot` | Let's Encrypt | Bare med `--tls letsencrypt`, og bare hvis certbot ikke finnes fra før |
 | `curl` | Nedlasting og kontroll | Hvis den mangler |
@@ -252,10 +258,10 @@ Skriptet har de samme kontrollene som UniFi Spec og stopper med en forklaring **
 | Kode | `/var/www/linkportal`, bare appfilene, eid av root og skrivebeskyttet (644/755) |
 | Data | `/var/lib/linkportal` (750, `linkportal`): `links.json`, `settings.json`, `backups/`, `sessions/`, `oui.csv`, og etter hvert agenter, overvåking, Sikkerhet, FortiGate-historikk og systemlogg (`log/`) |
 | PHP-FPM | Egen pool med `open_basedir`. `exec` er på, fordi ping og nslookup trenger den. `shell_exec`, `system`, `proc_open`, `popen` o.l. er av. Det samme er `display_errors`, `allow_url_fopen` og filopplasting. |
-| nginx | Egen fil `sites-available/linkportal`. **Bare** `index.php`, `api.php`, `admin.php`, `security.php`, `agent.php` (og agentskriptene og CA-en ved selvsignert), `style.css`, `app.js`, `theme.js` og `vendor/diff.min.js` kan nås, og alt annet gir 404. Sikkerhetsheadere og HSTS (ved SSL), rate limiting på API og admin, og access-logg uten query-string. |
+| nginx | Egen fil `sites-available/linkportal`. **Bare** `index.php`, `api.php`, `admin.php`, `security.php`, `agent.php` (og agentskriptene og CA-en ved selvsignert), `style.css`, `app.js`, `theme.js`, `vendor/diff.min.js`, `manifest.webmanifest` og app-ikonene kan nås, og alt annet gir 404. App-ikonene (bare bilder) hentes uten basic auth, fordi telefonen ikke logger inn når den lager ikonet. Sikkerhetsheadere og HSTS (ved SSL), rate limiting på API og admin, og access-logg uten query-string. |
 | Basic auth | `/etc/nginx/linkportal.htpasswd` (SHA-512, root:www-data 640) |
 | Logrotate | `/etc/logrotate.d/linkportal` for PHP-feilloggen |
-| systemd-timere | `linkportal-mon.timer` (overvåking, hvert minutt), `linkportal-status.timer` (status til Admin → Status, hvert minutt), `linkportal-fgt.timer` (FortiGate, hvert minutt), `linkportal-unifi.timer` (UniFi, hvert minutt – henter etter intervallet i Admin → UniFi), `linkportal-backup.timer` (full backup, hver natt), `linkportal-sec.timer` (Sikkerhet, hver time), `linkportal-tls-renew.timer` (bare med `--tls selfsigned`, hver uke) og skannerens timere (bare med `--scanner`). Se alle med `systemctl list-timers 'linkportal-*'`. |
+| systemd-timere | `linkportal-mon.timer` (overvåking, hvert minutt), `linkportal-status.timer` (status til Admin → Status, hvert minutt), `linkportal-fgt.timer` (FortiGate, hvert minutt), `linkportal-unifi.timer` (UniFi, hvert minutt – henter etter intervallet i Admin → UniFi), `linkportal-backup.timer` (full backup, hver natt), `linkportal-offsite.timer` (kopi til en annen maskin, hver natt – gjør ingenting før det er slått på i Admin → Data), `linkportal-sec.timer` (Sikkerhet, hver time), `linkportal-tls-renew.timer` (bare med `--tls selfsigned`, hver uke) og skannerens timere (bare med `--scanner`). Se alle med `systemctl list-timers 'linkportal-*'`. |
 | Kontroll | Til slutt sjekker skriptet at interne filer og datafiler **ikke** kan nås, og at siden krever innlogging. |
 
 ---
@@ -633,6 +639,22 @@ Bruker du bare basic auth (ingen `--site-allow`), trenger du ikke `--agent-allow
 
 ## Fleet og forsiden
 
+### Needs a look
+
+Øverst på forsiden står det som er galt akkurat nå, de fem viktigste først. Er alt i orden, er lista borte.
+
+- **Med:** pågående hendelser, advarsler fra Monitoring, feil på utstyret (disk, RAID, vifte, ZFS, full lagring, VPN, SD-WAN, HA), kontrollere som ikke svarer, stoppede bakgrunnsjobber, endret sertifikat, og kopi av backupen som har feilet eller er over 3 døgn gammel.
+- **Ikke med:** kvitterte feil (*Known issue*), utstyr i vedlikehold og ventende oppdateringer (de står i Security).
+- Klikk en linje for å gå rett til saken. **×** skjuler den i denne nettleseren til feilen er borte; «N dismissed» viser de skjulte igjen.
+- Er utstyret med i Monitoring, kommer «nede» derfra og vises én gang. Lista oppdateres hvert 30. sekund og følger site-filteret.
+
+### På telefonen
+
+- **App-ikon:** åpne portalen i Safari, trykk **Del → Legg til på Hjem-skjerm**. Den åpnes da i fullskjerm. (Android/Chrome: **⋮ → Legg til på startsiden**.) Du må fortsatt logge inn med basic auth hvis det er på.
+- **Monitor** viser ett kort per sjekk. Topologikartet er skjult til du trykker **Topology**.
+
+### Fleet
+
 Med mange sites og brannmurer blir forsiden fort uoversiktlig. Derfor vises bare det som er **stjernemerket (★) i Fleet** på forsiden – alt annet finnes i **Fleet** (venstremenyen, `#fleet`, eller «Fleet» med Ctrl+K).
 
 - **Fleet** er én tabell over alt: hver FortiGate (CPU, RAM, VPN, FortiSwitch/FortiAP og Starlink-status), hver UniFi-site og hvert Meraki-nettverk (enheter online, klienter, fastvare), og hver Synology og Proxmox (CPU, RAM, lagring, temperatur, VM-er). Det som har problemer, står øverst, med første problem i klartekst og antall åpne sikkerhetsfunn (bare antall og verste alvorlighet – detaljene ligger i Security). Øverst er én rute per plattform med antall og hvor mange som har problemer; klikk for å filtrere.
@@ -652,13 +674,22 @@ Legg til verter under **Admin → Synology & Proxmox**. `linkportal-snmp.timer` 
 
 - **Felles over SNMP:** CPU (`ssCpuIdle`), last, minne (UCD-SNMP), volumer/filsystemer (`hrStorageTable`, faste disker), nettverkstrafikk på fysiske grensesnitt (IF-MIB), oppetid. Historikk lagres i 7 dager (ett punkt i minuttet).
 - **Synology** (SYNOLOGY-SYSTEM/DISK/RAID-MIB): modell, serienummer, DSM-versjon, om en DSM-oppdatering er klar, systemstatus, strømforsyning, vifter, temperatur, hver disk (status og temperatur) og hvert lagringsområde (normal/degraded/crashed …). Slå på SNMP i DSM: *Control Panel → Terminal & SNMP → SNMP*.
-- **Proxmox VE** over SNMP gir bare verten (net-snmp på noden). Debians standard-`snmpd.conf` viser bare systemgruppen (`view systemonly`), så legg til `view all included .1` og `rouser <bruker> authpriv -V all` (v2c: `rocommunity <community> <portal-ip> -V all`) – ellers ser portalen bare navn og oppetid, og melder det som et problem. Med en **skrivebeskyttet API-token** (rollen PVEAuditor, oppskrift i admin) leses i tillegg – hvert 5. minutt – Proxmox VE-versjon, noder, alle VM-er og containere (status, CPU, RAM, oppetid), ventende pakkeoppdateringer per node og ZFS-helse. TLS-sertifikatet sjekkes bare hvis du huker av (Proxmox bruker selvsignert sertifikat som standard).
+- **Proxmox VE** over SNMP gir bare verten (net-snmp på noden). Debians standard-`snmpd.conf` viser bare systemgruppen (`view systemonly`), så legg til `view all included .1` og `rouser <bruker> authpriv -V all` (v2c: `rocommunity <community> <portal-ip> -V all`) – ellers ser portalen bare navn og oppetid, og melder det som et problem. Med en **skrivebeskyttet API-token** (rollen PVEAuditor, oppskrift i admin) leses i tillegg – hvert 5. minutt – Proxmox VE-versjon, noder, alle VM-er og containere (status, CPU, RAM, oppetid), ventende pakkeoppdateringer per node og ZFS-helse. TLS-sertifikatet sjekkes bare hvis du huker av (Proxmox bruker selvsignert sertifikat som standard) – ellers huskes det, se [Når sertifikatkontrollen er av](#når-sertifikatkontrollen-er-av).
 - **Forsiden** (når stjernemerket): kort med CPU/RAM-ringer, lagring, temperatur/disker (Synology) eller VM-er/oppdateringer (Proxmox), volumstolper og problemer. **Detaljvinduet**: tilgjengelighet, grafer for CPU/minne, nettverk, temperatur og kjørende VM-er (1 t–7 d), lagringsområder og disker eller noder og VM-er, volumer og hendelser.
 - **Klynger:** legger du til flere noder i samme Proxmox-klynge, viser hver vert bare sin egen node og VM-ene der, så ingenting telles dobbelt. Noder du ikke har lagt til, vises under den første verten.
 - **Avbrutte lesinger:** mangler disk-, RAID- eller statusverdier som fantes sist (tidsavbrudd), beholdes de forrige i inntil 5 målinger, så en degradert RAID ikke ser ut som løst.
 - **Hendelser** (detaljvinduet og systemloggen, kilde «Synology & Proxmox»): svarer ikke/igjen, omstart, ny versjon, nye og løste problemer (degradert RAID, krasjet disk, DSM-oppdatering, ZFS, node offline, volum over 90 %), VM startet/stoppet.
 - **Overvåking:** hver vert blir en sjekk (svarer på SNMP). Velg «Hosts and Proxmox VMs» for også å overvåke VM-er og containere som har vært i gang – de avhenger av verten (*Unreachable* når verten er nede). Vedlikeholdsvindu: `synology`, `proxmox` eller vertsnavnet.
 - **Sikkerhet** (kilden «Synology & Proxmox», kan slås av i Security → Settings): vertene registreres som enheter med modell, serienummer og versjon. Funn: DSM-oppdatering klar (medium), degradert/krasjet lagringsområde og krasjet disk (high), strøm-/vifte-/systemfeil (medium), ventende Proxmox-pakkeoppdateringer (low, medium fra 25), ZFS-pool som ikke er ONLINE (high), og **Proxmox VE end of life** fra endoflife.date (`proxmox-ve`). Synology DSM finnes ikke på endoflife.date, så livssyklus for DSM vurderes ikke – DSM-oppdateringer fanges av «update available».
+
+### Når sertifikatkontrollen er av
+
+Gjelder Proxmox-API-et og lokale UniFi-kontrollere med selvsignert sertifikat. Første gang leser portalen den offentlige nøkkelen i sertifikatet (uten å sende noe hemmelig) og husker den i `tls-pins.json`. Etter det godtas bare den nøkkelen.
+
+- Viser enheten et annet sertifikat, **sendes ikke API-nøkkelen**. Du får ett varsel, og saken står øverst på forsiden.
+- Har du byttet sertifikatet selv, trykker du **Trust the new certificate** i Admin → Synology & Proxmox eller Admin → UniFi. Gammelt og nytt fingeravtrykk vises, og bare det du ser, blir godkjent.
+- Har enheten et ekte sertifikat som fornyes jevnlig (f.eks. Let's Encrypt), bør du heller slå **på** sertifikatkontrollen.
+- Den aller første forbindelsen er ikke beskyttet, så legg til enheten fra et nett du stoler på.
 
 ## Overvåking (Monitor)
 
@@ -709,7 +740,7 @@ Legg til verter under **Admin → Synology & Proxmox**. `linkportal-snmp.timer` 
 
 ### Når en bakgrunnsjobb stopper
 
-Portalen passer også på seg selv: har overvåkingen, en innsamler (FortiGate, UniFi, Meraki, Synology/Proxmox), sikkerhetsjobben, backupen eller statusinnsamlingen vært stoppet, feilet eller forsinket i 5 minutter, sendes ett varsel (samme kanaler og av/på-valg som Monitoring), og ett når den går igjen. `linkportal-mon` og `linkportal-status` passer på hverandre. Er hele serveren nede, kan den selvsagt ikke varsle.
+Portalen passer også på seg selv: har overvåkingen, en innsamler (FortiGate, UniFi, Meraki, Synology/Proxmox), sikkerhetsjobben, backupen, kopien av backupen eller statusinnsamlingen vært stoppet, feilet eller forsinket i 5 minutter, sendes ett varsel (samme kanaler og av/på-valg som Monitoring), og ett når den går igjen. `linkportal-mon` og `linkportal-status` passer på hverandre. Er hele serveren nede, kan den selvsagt ikke varsle.
 
 ## Sikkerhet-siden
 
@@ -801,6 +832,13 @@ Cisco Meraki settes opp under **Admin → Meraki** med en vanlig Meraki Dashboar
 Webhook til **Microsoft Teams** (Workflows / «Post to a channel when a webhook request is received»), **Slack** eller generisk JSON. Varsler om nye og gjenåpnede funn fra valgt alvorlighet, alltid om KEV (valgfritt), utløpte godkjenninger og agenter som har vært borte lenger enn valgt antall timer – samlet i én melding per time. Valgfri daglig oppsummering. Webhook-adressen lagres bare på serveren.
 
 **E-post (SMTP)** kan brukes i tillegg til eller i stedet for webhooken – både for Sikkerhet og overvåking. Sett opp server, port, sikkerhet (STARTTLS, TLS eller ingen), brukernavn/passord, avsender og mottakere under **Security → Settings → E-mail (SMTP)**, og trykk **Send test e-mail**. Passordet lagres bare i `mail.json` (0600) og vises aldri igjen. Innlogging uten kryptering blir avvist.
+
+**Push til mobilen** settes opp under **Security → Settings → Push to your phone**, og får de samme varslene som webhook og e-post:
+
+- **ntfy:** installer ntfy-appen, velg *Subscribe to topic* og skriv inn topic-navnet fra portalen. På ntfy.sh kan **alle som kjenner topic-navnet, lese meldingene** (navn på utstyr og tjenester, og IP-adresser). Behold det lange tilfeldige navnet portalen foreslår, eller bruk egen ntfy-server med token.
+- **Pushover:** lag en *application* på pushover.net og lim inn application token og user key.
+- **Quiet hours:** varsler i tidsrommet venter og kommer samlet når det er over. Med «Let outages and critical findings through» kommer utfall, stoppede jobber, endret sertifikat, og kritiske eller aktivt utnyttede funn likevel med en gang.
+- Trykk **Send test** etter lagring. Nøklene ligger bare i `push.json` (0600) og vises aldri igjen.
 
 ### Kunder og lokasjoner
 
@@ -930,9 +968,29 @@ sudo ./install.sh --restore /var/backups/linkportal/linkportal-backup-20261216-0
 ```
 Skriptet dekrypterer (passfrase fra `--backup-pass-file`, `/etc/linkportal-backup.pass` eller spørsmål), sjekker innholdet, stopper timerne, flytter den nåværende datamappen til `/var/lib/linkportal.pre-restore-<tid>` og pakker ut. TLS- og backupoppsettet på denne serveren beholdes. Den gamle mappen kan slettes når alt virker.
 
+### Kopi på en annen maskin
+
+**Admin → Data → Off-site copy** sender backupen til en annen maskin over SFTP hver natt (ca. 03:20), f.eks. en Synology. Da har du den også om serveren ryker.
+
+- **Alltid kryptert.** Er de lokale backupene kryptert med `--backup-pass-file`, brukes samme passfrase, ellers velger du en i skjemaet. **Oppbevar passfrasen et annet sted enn på serveren** – uten den kan ikke kopien åpnes.
+- **Prøves hver gang:** kopien hentes tilbake, sammenlignes, dekrypteres og pakkes ut, og JSON-filer og databaser kontrolleres. Først da står det *Sent and tested*.
+- **Rydding:** de 14 nyeste beholdes (kan endres). Bare filer med portalens eget filnavn slettes.
+- **Vertsnøkkelen** til mottakeren huskes første gang. Endres den, sendes ingenting før du trykker **Forget**.
+- Feiler jobben, får du varsel, og det står øverst på forsiden.
+
+Oppsett på Synology:
+
+1. *Control Panel → File Services → FTP* → slå på **SFTP** (port 22).
+2. Lag en bruker som bare har skrivetilgang til én delt mappe, f.eks. `backup`, og tillat **SFTP** for den under *Applications*.
+3. Fyll inn adresse, bruker, passord og mappe (`/backup/linkportal`) i portalen, og trykk **Save and test**. Laster du siden på nytt etter et minutt, ser du resultatet.
+
+Vil du bruke SSH-nøkkel i stedet for passord, står portalens offentlige nøkkel nederst på kortet etter første forsøk.
+
+Gjenopprett med samme kommando som over: kopier filen tilbake til en server og kjør `sudo ./install.sh --restore FIL`.
+
 ## Lokal testing
 
-**Automatiske tester:** `php tests/run.php` kjører testene mot en midlertidig datamappe med simulert utstyr (ingen avhengigheter, ikke noe nettverk, rører aldri ekte data). De dekker lagring og filrettigheter, avhengigheter i overvåkingen, hendelser og kvittering, Synology/Proxmox-lesing og klynger, Fleet, vakthunden, CSP-reglene og at `install.sh` tar med alle filene. GitHub kjører dem sammen med syntakssjekk på hver PR (`.github/workflows/test.yml`).
+**Automatiske tester:** `php tests/run.php` kjører testene mot en midlertidig datamappe med simulert utstyr (ingen avhengigheter, bare lokale forbindelser, rører aldri ekte data). De dekker lagring og filrettigheter, avhengigheter i overvåkingen, hendelser og kvittering, Synology/Proxmox-lesing og klynger, Fleet, vakthunden, push og stille timer, «Needs a look», sertifikatlåsing, kryptert kopi av backupen, CSP-reglene og at `install.sh` tar med alle filene. GitHub kjører dem sammen med syntakssjekk på hver PR (`.github/workflows/test.yml`).
 
 ```bash
 export LINKPORTAL_DATA=/tmp/linkportal-test

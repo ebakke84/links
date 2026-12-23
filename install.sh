@@ -35,7 +35,7 @@ SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly SRC_DIR
 # Valgfrie filer: signerte agentoppdateringer (lages med bin/sign-agent.sh på en maskin du stoler på)
 readonly OPT_FILES=(agent/signing-pub.pem agent/signing-pub.xml agent/linkportal-agent.sh.sig agent/linkportal-agent.ps1.sig)
-readonly APP_FILES=(index.php api.php admin.php lib.php dns.php fortigate.php scanner.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE bin/set-password.php bin/scan.php bin/fgt-collect.php agent.php agents.php vuln.php starlink.php agent/linkportal-agent.sh agent/linkportal-agent.ps1 security.php sec_core.php sources/net.php sources/agents.php views/sec-net.php views/sec-agents.php bin/sec-maint.php CHANGELOG.md monitor.php bin/mon-check.php backup.php bin/backup.php store.php mail.php fgt_vulns.php sources/fortinet.php unifi.php sources/unifi.php bin/unifi-collect.php meraki.php sources/meraki.php bin/meraki-collect.php snmphost.php sources/snmphost.php bin/snmp-collect.php fleet.php eol.php status.php bin/status-collect.php views/adm-status.php incidents.php)
+readonly APP_FILES=(index.php api.php admin.php lib.php dns.php fortigate.php scanner.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE bin/set-password.php bin/scan.php bin/fgt-collect.php agent.php agents.php vuln.php starlink.php agent/linkportal-agent.sh agent/linkportal-agent.ps1 security.php sec_core.php sources/net.php sources/agents.php views/sec-net.php views/sec-agents.php bin/sec-maint.php CHANGELOG.md monitor.php bin/mon-check.php backup.php bin/backup.php store.php mail.php fgt_vulns.php sources/fortinet.php unifi.php sources/unifi.php bin/unifi-collect.php meraki.php sources/meraki.php bin/meraki-collect.php snmphost.php sources/snmphost.php bin/snmp-collect.php fleet.php eol.php status.php bin/status-collect.php views/adm-status.php incidents.php attention.php tlspin.php push.php offsite.php bin/offsite.php manifest.webmanifest icons/icon-180.png icons/icon-192.png icons/icon-512.png)
 # Navn vi bruker i nginx sin felles http-kontekst – må ikke finnes fra før
 readonly NGINX_NAMES='linkportal_(post_key|post|admin|api|ssl|noquery|from_proxy|https)'
 
@@ -480,6 +480,7 @@ check_tools() {
     command -v curl >/dev/null || { PKGS+=(curl); plan "installere curl"; }
     command -v ping >/dev/null || { PKGS+=(iputils-ping); plan "installere iputils-ping (ping og statussjekk)"; }
     command -v nslookup >/dev/null || { PKGS+=(dnsutils); plan "installere dnsutils (nslookup for DNS-verktøyet)"; }
+    command -v sftp >/dev/null || { PKGS+=(openssh-client); plan "installere openssh-client (sftp til kopi av backupen på en annen maskin)"; }
     if [[ -n $IMPORT_LINKS ]]; then
         [[ -r $IMPORT_LINKS ]] || die "finner ikke filen for --import-links: $IMPORT_LINKS"
         if [[ -s $LINKS ]]; then
@@ -736,7 +737,7 @@ deploy_code() {
     step "Kode → $APP_DIR"
     local new=$APP_DIR.new old=$APP_DIR.old f
     rm -rf "$new" "$old"
-    install -d -o root -g root -m 755 "$new" "$new/bin" "$new/vendor" "$new/agent" "$new/sources" "$new/views"
+    install -d -o root -g root -m 755 "$new" "$new/bin" "$new/vendor" "$new/agent" "$new/sources" "$new/views" "$new/icons"
     for f in "${APP_FILES[@]}"; do install -o root -g root -m 644 "$SRC_DIR/$f" "$new/$f"; done
     local nopt=0
     for f in "${OPT_FILES[@]}"; do [[ -f $SRC_DIR/$f ]] && { install -o root -g root -m 644 "$SRC_DIR/$f" "$new/$f"; nopt=$((nopt + 1)); }; done
@@ -903,6 +904,9 @@ app_server_body() {
     echo "    location = /app.js             { expires 1h; }"
     echo "    location = /theme.js           { expires 1h; }"
     echo "    location = /vendor/diff.min.js { expires 7d; }"
+    echo "    location = /manifest.webmanifest { default_type application/manifest+json; expires 1h; }"
+    echo "    # App-ikonet: telefonen henter det uten innlogging (bare et bilde)"
+    echo "    location ~ ^/icons/icon-(180|192|512)\\.png\$ { auth_basic off; expires 7d; }"
     echo
     echo "    location / {"
     echo "        return 404;"
@@ -1260,7 +1264,7 @@ verify() {
     [[ $TLS == selfsigned ]] && k=(--cacert "$TLS_DIR/ca.crt")
     local base="$scheme://$DOMAIN"
     _get() { curl -s "${k[@]}" --resolve "$DOMAIN:$port:127.0.0.1" -o /dev/null -w '%{http_code}' --max-time 10 "$base/$1" 2>/dev/null || true; }
-    for f in lib.php config.php bin/set-password.php .git/config README.md install.sh deploy/php-fpm-linkportal.conf links.json settings.json dns.json dns.php fortigate.php fortigate.json scanner.php scan.json bin/scan.php agents.php agents.json accepted.json vuln.php bin/fgt-collect.php starlink.php sec_core.php sources/net.php views/sec-net.php bin/sec-maint.php sec-findings.json monitor.php monitors.json bin/mon-check.php backup.php bin/backup.php backup.json store.php linkportal.db mail.php mail.json fgt_vulns.php sources/fortinet.php nvd.json unifi.php sources/unifi.php unifi.json bin/unifi-collect.php meraki.php sources/meraki.php meraki.json bin/meraki-collect.php snmphost.php sources/snmphost.php snmphosts.json bin/snmp-collect.php fleet.php eol.php eol.json status.php bin/status-collect.php views/adm-status.php incidents.php sys-status.json; do
+    for f in lib.php config.php bin/set-password.php .git/config README.md install.sh deploy/php-fpm-linkportal.conf links.json settings.json dns.json dns.php fortigate.php fortigate.json scanner.php scan.json bin/scan.php agents.php agents.json accepted.json vuln.php bin/fgt-collect.php starlink.php sec_core.php sources/net.php views/sec-net.php bin/sec-maint.php sec-findings.json monitor.php monitors.json bin/mon-check.php backup.php bin/backup.php backup.json store.php linkportal.db mail.php mail.json fgt_vulns.php sources/fortinet.php nvd.json unifi.php sources/unifi.php unifi.json bin/unifi-collect.php meraki.php sources/meraki.php meraki.json bin/meraki-collect.php snmphost.php sources/snmphost.php snmphosts.json bin/snmp-collect.php fleet.php eol.php eol.json status.php bin/status-collect.php views/adm-status.php incidents.php sys-status.json attention.php tlspin.php tls-pins.json push.php push.json push-queue.json offsite.php offsite.json offsite-state.json offsite_key offsite_key.pub offsite_known_hosts bin/offsite.php; do
         code=$(_get "$f"); if [[ $code == 200 ]]; then warn "/$f svarer 200 – skal ikke være tilgjengelig!"; bad=1; fi
     done
     (( bad == 0 )) && ok "interne filer er ikke tilgjengelige"
@@ -1937,6 +1941,76 @@ remove_backup() {
     ok "automatiske backuper er slått av (eksisterende filer i $BACKUP_DIR er beholdt)"
 }
 
+# Kopi av backupen på en annen maskin over SFTP. Settes opp i Admin → Data; jobben gjør ingenting før det er slått på der.
+readonly OFF_UNIT=/etc/systemd/system/linkportal-offsite.service
+readonly OFF_TIMER=/etc/systemd/system/linkportal-offsite.timer
+readonly OFF_PATH=/etc/systemd/system/linkportal-offsite.path
+
+setup_offsite() {
+    local f
+    for f in "$OFF_UNIT" "$OFF_TIMER" "$OFF_PATH"; do [[ -e $f ]] && ! has_marker "$f" && die "$f finnes og er ikke laget av dette skriptet"; done
+    write_file "$OFF_UNIT" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – kopi av backupen til en annen maskin
+After=network-online.target linkportal-backup.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=$APP_USER
+Group=$APP_USER
+Environment=LINKPORTAL_DATA=$DATA_DIR
+ExecStart=/usr/bin/php$PHPV $APP_DIR/bin/offsite.php
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=$DATA_DIR
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=3600
+UNIT
+    write_file "$OFF_TIMER" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – kopi av backupen til en annen maskin hver natt
+
+[Timer]
+OnCalendar=*-*-* 03:20:00
+RandomizedDelaySec=600
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+    write_file "$OFF_PATH" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – «Send now» fra admin
+
+[Path]
+PathChanged=$DATA_DIR/offsite.trigger
+Unit=linkportal-offsite.service
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable --quiet --now linkportal-offsite.timer linkportal-offsite.path
+    ok "linkportal-offsite: kopi av backupen til en annen maskin (slås på i Admin → Data)"
+}
+
+remove_offsite() {
+    has_marker "$OFF_UNIT" || return 0
+    systemctl disable --now --quiet linkportal-offsite.timer linkportal-offsite.path 2>/dev/null || true
+    local f; for f in "$OFF_TIMER" "$OFF_PATH" "$OFF_UNIT"; do has_marker "$f" && rm -f "$f"; done
+    systemctl daemon-reload
+}
+
 # Gjenopprett datamappa fra en full backup. Den gamle datamappa flyttes til side, ingenting slettes.
 restore_backup() {
     step "Gjenopprett fra $RESTORE"
@@ -1964,7 +2038,7 @@ restore_backup() {
     local created; created=$(tar -xzOf "$tgz" manifest.json | sed -n 's/.*"created": *\([0-9]*\).*/\1/p')
     echo "  Backup fra $(date -d "@${created:-0}" '+%d.%m.%Y %H:%M' 2>/dev/null || echo ukjent tid), $(tar -xzOf "$tgz" manifest.json | sed -n 's/.*"files": *\([0-9]*\).*/\1/p') filer"
     confirm "Erstatte datamappa $DATA_DIR med innholdet i backupen?" || die "avbrutt – ingenting er endret"
-    local timers=(linkportal-mon.timer linkportal-unifi.timer linkportal-meraki.timer linkportal-snmp.timer linkportal-sec.timer linkportal-fgt.timer linkportal-backup.timer linkportal-scan.timer) t
+    local timers=(linkportal-mon.timer linkportal-unifi.timer linkportal-meraki.timer linkportal-snmp.timer linkportal-sec.timer linkportal-fgt.timer linkportal-backup.timer linkportal-offsite.timer linkportal-scan.timer) t
     for t in "${timers[@]}"; do systemctl stop "$t" 2>/dev/null || true; done
     local old="$DATA_DIR.pre-restore-$(date +%Y%m%d-%H%M%S)"
     mv "$DATA_DIR" "$old"
@@ -2471,6 +2545,7 @@ uninstall() {
     remove_fgt_collector
     remove_sec_maint
     remove_backup
+    remove_offsite
     [[ $PURGE == yes ]] && rm -f "$BK_PASS"   # backupfilene i $BACKUP_DIR slettes ikke
     remove_monitor
     remove_tls_renew
@@ -2537,6 +2612,7 @@ main() {
     setup_sec_maint
     setup_monitor
     if [[ $BACKUP == yes ]]; then setup_backup; else remove_backup; fi
+    setup_offsite
     save_conf
     verify
     verify_dns

@@ -280,12 +280,18 @@ if ($api === 'meraki_net') {
 // ---------------------------------------------------------------------
 if ($api === 'fleet') {
     require_once __DIR__ . '/sec_core.php';
-    require __DIR__ . '/fleet.php';
+    require_once __DIR__ . '/fleet.php';
     out(['rows' => fleet_rows(), 'ts' => time()]);
+}
+if ($api === 'attention') {   // øverst på forsiden: bare navn og feil som også vises i Fleet og Monitor
+    require_once __DIR__ . '/vuln.php';
+    require_once __DIR__ . '/sec_core.php';
+    require_once __DIR__ . '/attention.php';
+    out(['items' => array_slice(attention_list(), 0, 100), 'ts' => time()]);
 }
 if ($api === 'pin') {
     if ($method !== 'POST') fail(405, 'Only POST');
-    require __DIR__ . '/fleet.php';
+    require_once __DIR__ . '/fleet.php';
     $in = json_decode((string)file_get_contents('php://input'), true);
     if (!is_array($in) || !is_string($in['id'] ?? null)) fail(400, 'Invalid format');
     try { $p = pins_set($in['id'], !empty($in['on'])); } catch (InvalidArgumentException $e) { fail(400, $e->getMessage()); }
@@ -296,7 +302,7 @@ if ($api === 'pin') {
 //  Synology / Proxmox – fra bufferen til linkportal-snmp.timer (ingen SNMP herfra)
 // ---------------------------------------------------------------------
 if ($api === 'snmphosts') {
-    require __DIR__ . '/fleet.php';
+    require_once __DIR__ . '/fleet.php';
     $pins = pins_all();
     out(['hosts' => array_values(array_map('snmph_view', array_filter(snmph_hosts(), fn($h) => isset($pins['snmp:' . $h['id']]))))]);
 }
@@ -311,7 +317,7 @@ if ($api === 'snmp_detail') {
 
 if ($api === 'fgt') {
     require __DIR__ . '/fortigate.php';
-    require __DIR__ . '/fleet.php';
+    require_once __DIR__ . '/fleet.php';
     // Forsiden: bare stjernemerkede (hver av dem spørres over SNMP). Starlink-visningen: alle med Starlink.
     $pins = pins_all();
     $devs = ($_GET['scope'] ?? '') === 'starlink'
