@@ -36,7 +36,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `backup.php`, `bin/backup.php` | Full backup av datamappen – nedlasting i Admin → Data og daglig kopi (systemd: `linkportal-backup.timer`) |
 | `offsite.php`, `bin/offsite.php` | Kryptert kopi av backupen til en annen maskin over SFTP, med prøvelesing (systemd: `linkportal-offsite.timer`) |
 | `mail.php` | E-postvarsling via SMTP (STARTTLS/TLS) |
-| `webcheck.php`, `sources/web.php`, `views/sec-web.php` | Security → Web services: sjekk av nettjenester valgt fra Links |
+| `webcheck.php`, `webserver.php`, `sources/web.php`, `views/sec-web.php` | Security → Web services: sjekk av nettjenester valgt fra Links |
 | `push.php` | Pushvarsler til mobilen (ntfy eller Pushover) med stille timer |
 | `attention.php` | «Needs a look» øverst på forsiden |
 | `tlspin.php` | Husker sertifikatet til Proxmox og lokale UniFi-kontrollere når sertifikatkontrollen er av |
@@ -823,7 +823,24 @@ Trafikk som tas opp i dag, kan dekrypteres når kvantedatamaskinene blir store n
 
 - **Ready** = nettleserne får det. **Partial** = tjenesten kan det, men velger noe annet. **Not ready** = kan det ikke, og gir et funn (lav).
 - **Målestokk:** [NSMs kryptografiske anbefalinger](https://nsm.no/kvantemigrasjon). Det finnes ingen offisiell godkjenning som heter «PQC compliant» for nettsteder. Strengere krav, som CNSA 2.0 i USA (ML-KEM-1024), sjekkes ikke, men valgt gruppe vises.
-- **Slik rettes det:** nginx og Apache trenger OpenSSL 3.5 eller nyere (Debian 13 og Ubuntu 26.04 har det). En `ssl_ecdh_curve`-linje uten `X25519MLKEM768` slår det av. Avsluttes TLS i en brannmur, lastbalanserer eller CDN, er det der det må slås på.
+- **Slik rettes det:** åpne tjenesten på kortet. Under **Server** står det hva den kjører, og stegene for akkurat den typen med kommandoer. Portalen endrer ingenting på serveren.
+
+| Server | Hva som trengs |
+|---|---|
+| nginx, Apache | OpenSSL 3.5 eller nyere (Ubuntu 26.04, Debian 13), og ingen `ssl_ecdh_curve` / `SSLOpenSSLConfCmd Groups` uten `X25519MLKEM768` |
+| IIS | Windows Server 2025 med KB5099536 (juli 2026) eller nyere, og `Enable-TlsEccCurve -Name "X25519_MLKEM768" -Position 0`. Eldre Windows Server kan det ikke |
+| Caddy / Traefik | Caddy 2.10 / Traefik 3.4.2 eller 2.11.26, eller nyere. På som standard |
+| HAProxy | Bygget med OpenSSL 3.5 eller AWS-LC, og `ssl-default-bind-curves` |
+| Java / Node.js | JDK 27 / Node.js 24.5 eller nyere |
+| FortiGate | FortiOS 7.6.5 for adminsiden og agentless VPN, 8.0 for virtual server |
+| CDN og skytjenester | Cloudflare, CloudFront, AWS-lastbalanserer, Azure Front Door, Akamai: innstilling hos leverandøren |
+
+- **Slik finner portalen servertypen**, sikreste kilde først:
+  1. **Agenten** på maskinen med samme IP: hvilken prosess som lytter på porten, operativsystemet og OpenSSL-versjonen. Kjører tjenesten i en container, brukes ikke OpenSSL-versjonen til verten.
+  2. **Svaret fra tjenesten** (`Server` og lignende headere). Kan være skjult, eller komme fra noe bak en proxy.
+  3. **Utstyr i portalen** med samme adresse (FortiGate, Proxmox, Synology).
+
+  Stemmer det ikke, velger du typen selv på tjenesten.
 - **Slik sjekkes det:** portalen sender starten på et TLS 1.3-håndtrykk og leser hva tjenesten velger. Det virker også når OpenSSL på portalserveren er for gammel til å kunne ML-KEM.
 
 ### Livssyklus (End of life)

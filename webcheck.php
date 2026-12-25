@@ -9,6 +9,7 @@
 // web-check.json, og sources/web.php gjør det om til enheter og funn i Security.
 declare(strict_types=1);
 require_once __DIR__ . '/monitor.php';
+require_once __DIR__ . '/webserver.php';
 
 const WEBC_FILE   = 'web-check.json';   // targets[ref] => resultat, internal[vert] => bool, ran => tid
 const WEBC_EVERY  = 86400;
@@ -271,7 +272,7 @@ function webc_headers(array $hd, bool $https): array {
 function webc_check(array $t, array $prev = [], ?int $now = null): array {
     $now ??= time();
     $internal = webc_internal($t['host']) ?? (bool)($prev['internal'] ?? false);
-    $r = ['ts' => $now, 'ok' => false, 'err' => '', 'internal' => $internal, 'tls' => $prev['tls'] ?? null, 'cert' => $prev['cert'] ?? null, 'pqc' => $prev['pqc'] ?? null, 'f' => (array)($prev['f'] ?? [])];
+    $r = ['ts' => $now, 'ok' => false, 'err' => '', 'internal' => $internal, 'tls' => $prev['tls'] ?? null, 'cert' => $prev['cert'] ?? null, 'pqc' => $prev['pqc'] ?? null, 'srv' => $prev['srv'] ?? null, 'f' => (array)($prev['f'] ?? [])];
     $uh = str_contains($t['host'], ':') ? "[{$t['host']}]" : $t['host'];
     $def = $t['port'] === ($t['https'] ? 443 : 80);
     $url = ($t['https'] ? 'https' : 'http') . "://$uh" . ($def ? '' : ":{$t['port']}") . $t['path'];
@@ -335,6 +336,7 @@ function webc_check(array $t, array $prev = [], ?int $now = null): array {
         $set(['plain' => $endsHttps ? false : [$internal ? 'low' : 'medium', 'Not encrypted', 'The service is used over http. Passwords and content can be read and changed on the way.', 'Set up https, and redirect http to it.']]);
     }
     if ($last !== null && $last['code'] < 500) $set(webc_headers($last['h'], $endsHttps));
+    if ($first !== null || empty($prev['srv'])) $r['srv'] = webs_detect($t, array_merge((array)($first['h'] ?? []), (array)($last['h'] ?? [])));
     $r['ok'] = true;
     if ($first !== null) $r['err'] = '';
     return $r;
@@ -352,7 +354,7 @@ function webc_run(bool $force = false): string {
     $sel = webc_targets(); $st = (array)(webc_state()['targets'] ?? []);
     if (!$sel) return 'not set up';
     $due = array_filter($sel, fn($t) => $force || (int)($st[$t['ref']]['tried'] ?? 0) < $start - WEBC_EVERY + 1800
-        || ($t['https'] && !array_key_exists('pqc', (array)$st[$t['ref']])));   // sjekket før PQC kom med
+        || ($t['https'] && !array_key_exists('srv', (array)($st[$t['ref']] ?? []))));   // sjekket før PQC og servertype kom med
     uasort($due, fn($a, $b) => (int)($st[$a['ref']]['tried'] ?? 0) <=> (int)($st[$b['ref']]['tried'] ?? 0));
     $t0 = microtime(true); $n = 0; $bad = 0;
     foreach ($due as $ref => $t) {

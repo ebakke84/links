@@ -296,7 +296,7 @@ test('off-site backup: only our own finished files are ever cleaned up', functio
 });
 
 echo "Web services\n";
-require_once "$root/webcheck.php";
+require_once "$root/webcheck.php"; require_once "$root/agents.php";
 test('web services: certificate rules', function () {
     $now = 1800000000; $d = 86400;
     $c = fn(array $x = []) => $x + ['validFrom_time_t' => $now - 30 * $d, 'validTo_time_t' => $now + 60 * $d, 'subject' => ['CN' => 'a.example'], 'issuer' => ['CN' => 'CA'],
@@ -342,6 +342,37 @@ test('web services: a real TLS 1.3 server answers the question about key exchang
         $q = pqc_probe($t, 'TLS 1.3');
         eq(true, $q !== null && $q['tls13'] && str_contains($q['cipher'], 'AES')); eq(OPENSSL_VERSION_NUMBER >= 0x30500000 ? 'ready' : 'no', pqc_state($q));
     } finally { proc_terminate($srv, 9); proc_close($srv); }
+});
+test('web services: the server type is read from headers, CDN first', function () {
+    $d = function (array $h) { $r = webs_from_headers(array_map(fn($x) => [$x], $h)); return $r ? trim("{$r['id']} {$r['ver']} {$r['os']} {$r['openssl']}") : null; };
+    foreach (['nginx/1.24.0 (Ubuntu)' => 'nginx 1.24.0 Ubuntu', 'nginx' => 'nginx', 'Apache/2.4.58 (Ubuntu) OpenSSL/3.0.13' => 'apache 2.4.58 Ubuntu 3.0.13', 'Apache' => 'apache', 'Apache-Coyote/1.1' => 'java', 'Microsoft-IIS/10.0' => 'iis 10.0',
+              'Microsoft-HTTPAPI/2.0' => 'iis', 'Kestrel' => 'kestrel', 'Caddy' => 'caddy', 'pve-api-daemon/3.0' => 'proxmox', 'cloudflare' => 'cloudflare', 'awselb/2.0' => 'alb', 'ApacheX' => null, 'gunicorn' => null] as $s => $w) eq($w, preg_replace('/  +/', ' ', $d(['server' => $s]) ?? '') ?: null, $s);
+    eq('cloudflare', $d(['server' => 'nginx/1.24.0', 'cf-ray' => 'x'])); eq('iis', $d(['x-powered-by' => 'ASP.NET'])); eq('nginx', $d(['server' => 'nginx', 'x-powered-by' => 'ASP.NET'])); eq(null, $d([]));
+});
+test('web services: the agent decides which server ends TLS, and which OpenSSL it has', function () {
+    $mk = function (string $id, string $ip, string $proc, array $pk, array $meta = []) {
+        agents_update(function ($c) use ($id) { $c['agents'][$id] = ['name' => '', 'hostname' => $id]; return $c; });
+        agent_save_data($id, ['report' => ['meta' => $meta + ['hostname' => "h-$id", 'ips' => "$ip/24,fe80::1", 'os_id' => 'ubuntu', 'os_name' => 'Ubuntu 24.04'], 'ports' => [['proto' => 'tcp', 'address' => '127.0.0.1', 'port' => '443', 'process' => 'caddy'], ['proto' => 'tcp', 'address' => '0.0.0.0', 'port' => '443', 'process' => $proc]], 'packages' => $pk]]);
+    };
+    $ossl = fn(string $v) => [['name' => 'libssl3t64', 'version' => $v]];
+    $mk('aaaaaaaaaaa1', '10.9.0.1', 'haproxy', $ossl('3.0.13-0ubuntu3.4')); $mk('aaaaaaaaaaa2', '10.9.0.2', 'docker-proxy', $ossl('3.5.5-1')); $mk('aaaaaaaaaaa3', '10.9.0.3', 'nginx', []); $mk('aaaaaaaaaaa4', '10.9.0.3', 'apache2', []);
+    $mk('aaaaaaaaaaa5', '10.9.0.5', 'System', [], ['os_id' => 'windows', 'os_family' => 'windows', 'os_name' => 'Windows Server 2022', 'os_build' => '20348']);
+    $g = fn(string $ip, array $h = []) => webs_detect(['host' => $ip, 'port' => 443], $h);
+    $r = $g('10.9.0.1', ['server' => ['nginx/1.26.0']]); eq(['haproxy', '3.0.13', 'agent'], [$r['id'], $r['openssl'], $r['how']], 'the process on the port, not what is behind it');
+    $r = $g('10.9.0.2', ['server' => ['nginx/1.24.0']]); eq(['nginx', '', 'header'], [$r['id'], $r['openssl'], $r['how']], 'a container has its own OpenSSL');
+    eq('', $g('10.9.0.3')['id'], 'two machines with the same address'); $r = $g('10.9.0.5'); eq(['iis', 20348], [$r['id'], $r['build']]);
+    agents_update(function ($c) { $c['agents'] = []; return $c; });
+});
+test('web services: advice fits the server and what is missing', function () {
+    $no = ['tls13' => true, 'group' => 'X25519', 'pq' => '', 'cipher' => 'AES-256-GCM']; $part = ['pq' => 'X25519MLKEM768'] + $no; $old = ['tls13' => false, 'group' => ''] + $no;
+    $s = fn(string $id, array $x = []) => webs_effective($x + ['id' => $id, 'how' => 'header'], '-');
+    $has = fn(array $srv, array $q, string $t) => str_contains(webs_guide_text($srv, $q), $t);
+    eq(true, $has($s('nginx', ['ver' => '1.24.0', 'os' => 'Ubuntu']), $no, 'suggests Ubuntu 24.04')); eq(false, $has($s('nginx', ['ver' => '1.24.0', 'os' => 'Ubuntu']), $no, 'ssl_ecdh_curve'), 'no setting helps on an old OpenSSL');
+    eq(true, $has($s('nginx', ['openssl' => '3.5.5']), $no, 'ssl_ecdh_curve X25519MLKEM768')); eq(true, $has($s('nginx', ['openssl' => '3.5.5']), $no, 'not been restarted'));
+    eq(false, $has($s('nginx'), $part, 'nginx -V'), 'partial: the library is fine'); eq(true, $has($s('apache'), $old, 'SSLProtocol')); eq(false, $has($s('apache'), $no, 'SSLProtocol'));
+    eq(true, $has($s('iis', ['build' => 20348]), $no, 'Windows Server 2025 is required')); eq(false, $has($s('iis', ['build' => 20348]), $no, 'Enable-TlsEccCurve')); eq(true, $has($s('iis', ['build' => 26100]), $no, 'Enable-TlsEccCurve'));
+    eq(true, $has($s('fortigate', ['ver' => '7.4.8']), $no, 'FortiOS 7.4.8 does not support it')); eq(true, $has($s('fortigate', ['ver' => '7.6.10']), $no, 'FortiOS 7.6.10 supports it'));
+    foreach (array_merge(array_keys(WEBS_TYPES), ['']) as $id) foreach ([$no, $part, $old] as $q) { $g = webs_guide($s($id), $q); eq(true, count($g['steps']) > 0, "steps for $id"); eq(true, strlen(webs_guide_text($s($id), $q)) > 60, $id); }
 });
 test('web services: findings follow the service – kept when it is away, resolved when fixed, gone when deselected', function () {
     $links = [['id' => 'w1', 'title' => 'Web', 'url' => 'https://127.0.0.1:1/x', 'client' => 'Oslo'], ['id' => 'w2', 'title' => 'Same', 'url' => 'https://127.0.0.1:1/y'], ['id' => 'w3', 'title' => 'SSH', 'url' => 'ssh://127.0.0.1']];

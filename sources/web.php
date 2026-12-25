@@ -22,9 +22,10 @@ sec_register_source([
             $where = $t['host'] . ':' . $t['port'];
             // IP-en er ikke med: flere tjenester deler ofte adresse, og skal ikke slås sammen til én enhet
             $assets[] = ['ref' => $ref, 'name' => $t['name'], 'ips' => [], 'os' => 'Web service', 'seen' => (int)$r['ts'], 'ip_match' => false,
-                'data' => ['address' => $where, 'group' => $t['client'], 'tls' => (string)($r['tls']['best'] ?? ''), 'certificate' => !empty($r['cert']['end']) ? $r['cert']['issuer'] . ', expires ' . date('d.m.Y', $r['cert']['end']) : '']];
+                'data' => ['address' => $where, 'server' => webs_label(webs_effective($r['srv'] ?? null, $ref)), 'group' => $t['client'], 'tls' => (string)($r['tls']['best'] ?? ''), 'certificate' => !empty($r['cert']['end']) ? $r['cert']['issuer'] . ', expires ' . date('d.m.Y', $r['cert']['end']) : '']];
             foreach ((array)$r['f'] as $k => $f) {
                 if (!is_array($f)) continue;
+                if ($k === 'pqc' && !empty($r['pqc'])) $f[3] = webs_guide_text(webs_effective($r['srv'] ?? null, $ref), $r['pqc']);
                 $findings[] = ['key' => "$ref|$k", 'ref' => $ref, 'kind' => 'web', 'severity' => $f[0], 'cves' => [], 'title' => "$f[1]: {$t['name']}", 'detail' => $f[2], 'fix' => $f[3], 'where' => $where];
             }
         }

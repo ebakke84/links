@@ -244,6 +244,15 @@ if ($a !== '') {
                 if ($n) webc_trigger();
                 flash($n ? "Saved. $n service" . ($n === 1 ? ' is' : 's are') . ' being checked now – reload the page in a few minutes.' : 'Saved. No services are checked.');
                 break;
+            case 'web_srv':
+                require_once __DIR__ . '/webcheck.php';
+                $ref = (string)($_POST['ref'] ?? '');
+                if (!isset(webc_targets()[$ref])) throw new RuntimeException('The service is no longer in the list.');
+                webs_set($ref, (string)($_POST['srv'] ?? ''));
+                sec_sync('web', null, true);
+                flash('Server type saved.');
+                $back = 'security.php?t=web&pqc=' . rawurlencode($ref) . '#pqc';
+                break;
             case 'web_now':
                 require_once __DIR__ . '/webcheck.php';
                 if (!webc_targets()) throw new RuntimeException('Choose at least one service first.');

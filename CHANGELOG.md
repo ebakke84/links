@@ -6,6 +6,7 @@ Changes in broad strokes, newest first. Updated for every version.
 
 - **Web services** (`Security & EOL → Web services`): choose services from your links and have them checked once a day, seen from the portal server. Finds certificates that have expired, expire soon, are for another name, are not trusted or are weak, outdated TLS versions, access without encryption, missing HSTS and security headers, cookies without protection and servers that show their software version. Findings get deadlines, acceptance, notifications and a place in the report like everything else in Security. It only makes ordinary connections and page views, and does not look for holes or try passwords.
 - **Quantum-safe encryption (PQC):** shows for each web service whether browsers get quantum-safe key exchange (TLS 1.3 with X25519MLKEM768) or not, with a checklist of what is missing and how to fix it. Services that are not ready get a low finding. Measured against the recommendations from NSM.
+- **Steps for your server:** the portal finds out what each web service runs (nginx, Apache, IIS, Caddy, Traefik, HAProxy, Java, Node.js, FortiGate, Proxmox, Synology or a CDN) from the agent on the machine, the response or the equipment set up in the portal, and shows what to do there to get quantum-safe key exchange, with commands. You can also choose the type yourself.
 
 ## 1.32.0 – 2026-12-23
 
