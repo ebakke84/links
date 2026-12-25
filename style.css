@@ -2101,3 +2101,14 @@ a.att-go { cursor:pointer; }
   #mon tr.mon-row td:nth-child(6) { grid-column:2; grid-row:3; align-self:end; text-align:right; }
   #mon tr:has(> td.empty) { display:block; } #mon td.empty { display:block; }
 }
+/* Security → Web services */
+.web-f { display:flex; align-items:center; gap:8px; padding:2px 0; }
+.web-pick-bar { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:6px; }
+.web-pick { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:8px 18px; }
+.web-pick .web-host { display:block; }
+@media (max-width:760px) {
+  .web-tbl, .web-tbl tbody { display:block; } .web-tbl thead { display:none; }
+  .web-tbl tr { display:block; padding:12px 0; border-bottom:1px solid var(--line); } .web-tbl tr[hidden] { display:none; } .web-tbl tr:last-child { border-bottom:0; }
+  .web-tbl td, .web-tbl td.nowrap { display:block; width:auto; padding:3px 20px; border:0; }
+  .web-tbl td[data-l]::before { content:attr(data-l) ': '; color:var(--mut); }
+}

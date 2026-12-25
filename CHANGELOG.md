@@ -2,6 +2,10 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.33.0 – 2026-12-25
+
+- **Web services** (`Security & EOL → Web services`): choose services from your links and have them checked once a day, seen from the portal server. Finds certificates that have expired, expire soon, are for another name, are not trusted or are weak, outdated TLS versions, access without encryption, missing HSTS and security headers, cookies without protection and servers that show their software version. Findings get deadlines, acceptance, notifications and a place in the report like everything else in Security. It only makes ordinary connections and page views, and does not look for holes or try passwords.
+
 ## 1.32.0 – 2026-12-23
 
 - **Needs a look:** the Overview starts with a short list of what is wrong right now – ongoing incidents, warnings, failed disks, VPN and SD-WAN down, stopped background jobs, changed certificates and a failed off-site backup. It disappears when everything is fine. Click a line to go there, or dismiss it in this browser until it is fixed. Acknowledged issues and maintenance stay silent, and pending updates are not listed.

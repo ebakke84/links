@@ -36,6 +36,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `backup.php`, `bin/backup.php` | Full backup av datamappen – nedlasting i Admin → Data og daglig kopi (systemd: `linkportal-backup.timer`) |
 | `offsite.php`, `bin/offsite.php` | Kryptert kopi av backupen til en annen maskin over SFTP, med prøvelesing (systemd: `linkportal-offsite.timer`) |
 | `mail.php` | E-postvarsling via SMTP (STARTTLS/TLS) |
+| `webcheck.php`, `sources/web.php`, `views/sec-web.php` | Security → Web services: sjekk av nettjenester valgt fra Links |
 | `push.php` | Pushvarsler til mobilen (ntfy eller Pushover) med stille timer |
 | `attention.php` | «Needs a look» øverst på forsiden |
 | `tlspin.php` | Husker sertifikatet til Proxmox og lokale UniFi-kontrollere når sertifikatkontrollen er av |
@@ -261,7 +262,7 @@ Skriptet har de samme kontrollene som UniFi Spec og stopper med en forklaring **
 | nginx | Egen fil `sites-available/linkportal`. **Bare** `index.php`, `api.php`, `admin.php`, `security.php`, `agent.php` (og agentskriptene og CA-en ved selvsignert), `style.css`, `app.js`, `theme.js`, `vendor/diff.min.js`, `manifest.webmanifest` og app-ikonene kan nås, og alt annet gir 404. App-ikonene (bare bilder) hentes uten basic auth, fordi telefonen ikke logger inn når den lager ikonet. Sikkerhetsheadere og HSTS (ved SSL), rate limiting på API og admin, og access-logg uten query-string. |
 | Basic auth | `/etc/nginx/linkportal.htpasswd` (SHA-512, root:www-data 640) |
 | Logrotate | `/etc/logrotate.d/linkportal` for PHP-feilloggen |
-| systemd-timere | `linkportal-mon.timer` (overvåking, hvert minutt), `linkportal-status.timer` (status til Admin → Status, hvert minutt), `linkportal-fgt.timer` (FortiGate, hvert minutt), `linkportal-unifi.timer` (UniFi, hvert minutt – henter etter intervallet i Admin → UniFi), `linkportal-backup.timer` (full backup, hver natt), `linkportal-offsite.timer` (kopi til en annen maskin, hver natt – gjør ingenting før det er slått på i Admin → Data), `linkportal-sec.timer` (Sikkerhet, hver time), `linkportal-tls-renew.timer` (bare med `--tls selfsigned`, hver uke) og skannerens timere (bare med `--scanner`). Se alle med `systemctl list-timers 'linkportal-*'`. |
+| systemd-timere | `linkportal-mon.timer` (overvåking, hvert minutt), `linkportal-status.timer` (status til Admin → Status, hvert minutt), `linkportal-fgt.timer` (FortiGate, hvert minutt), `linkportal-unifi.timer` (UniFi, hvert minutt – henter etter intervallet i Admin → UniFi), `linkportal-backup.timer` (full backup, hver natt), `linkportal-offsite.timer` (kopi til en annen maskin, hver natt – gjør ingenting før det er slått på i Admin → Data), `linkportal-sec.timer` (Sikkerhet, hver time, og nettjenestene én gang i døgnet), `linkportal-tls-renew.timer` (bare med `--tls selfsigned`, hver uke) og skannerens timere (bare med `--scanner`). Se alle med `systemctl list-timers 'linkportal-*'`. |
 | Kontroll | Til slutt sjekker skriptet at interne filer og datafiler **ikke** kan nås, og at siden krever innlogging. |
 
 ---
@@ -752,6 +753,7 @@ Portalen passer også på seg selv: har overvåkingen, en innsamler (FortiGate, 
 | **Findings** | Alle funn fra alle kilder i én liste. Filtrer på status, alvorlighet, kilde, kunde, lokasjon, KEV, over frist og fritekst/CVE. Velg flere og godkjenn eller gjenåpne på én gang. CSV-eksport. Hvert funn har egen side med detaljer, ansvarlig, notat og historikk |
 | **Devices** | Én enhet per maskin, satt sammen fra skann og agenter. Navn, hvor kritisk den er, lokasjon, merker og notat. Viser porter sett utenfra og porter som lytter på maskinen – og hvilke som lytter men ikke nås av skannet |
 | **Network scan** | Som før (status live, Skann nå/Stopp, mål, tidsplan), nå med kolonnen **Enhet**: har IP-en en agent, vises det med lenke og antall sikkerhetsoppdateringer; ser maskinen ut som en server/PC (SSH, RDP, SMB) uten agent, står det «ingen agent». Pluss **Sammenlign skanninger** mellom to lagrede kjøringer |
+| **Web services** | Nettjenester valgt fra **Links**, sjekket én gang i døgnet: sertifikat, TLS-versjoner, ukryptert tilgang og sikkerhetsheadere. Se [Nettjenester](#nettjenester-web-services) |
 | **Agents** | Som før, med lenke til enheten (alle funn, også fra skann) |
 | **Report** | Utskriftsvennlig rapport (Skriv ut / PDF) for en periode og eventuelt én kunde: score, sammendrag, nye og løste funn, viktigste åpne funn, enheter og akseptert risiko |
 | **Settings** | Frister, varsling (webhook og e-post), KEV/EPSS, leverandørsårbarheter (FortiOS, UniFi), kunder og lokasjoner, og hvilke kilder som er i bruk |
@@ -785,6 +787,26 @@ For hver FortiGate under **Admin → FortiGate** leses FortiOS-versjonen over SN
 - Feiler oppslaget, beholdes forrige svar – funnene blir ikke løst av en nettfeil.
 - Uten API-nøkkel tillater NVD 5 kall per 30 sekunder, som holder godt for noen få versjoner. En gratis nøkkel kan legges inn under **Security → Settings → Vendor vulnerabilities** (lagres bare i `nvd.json`, 0600).
 - Serveren må nå `services.nvd.nist.gov` (HTTPS ut). Hele listen er noen hundre CVE-er og hentes i noen få kall.
+
+### Nettjenester (Web services)
+
+**Security → Web services** sjekker tjenester du velger fra **Links**, sett fra portalserveren. Ingen er med før du velger dem. **Select all external** velger alle lenker som peker ut på internett. Velg bare tjenester du drifter selv – feil hos andre får du ikke rettet, og de trekker bare ned scoren.
+
+| Sjekk | Alvorlighet (ekstern / intern) |
+|---|---|
+| Sertifikatet er utløpt | høy |
+| Sertifikatet utløper innen 14 dager (kortlevde: når en firedel av tiden er igjen) | middels |
+| Sertifikatet gjelder et annet navn | høy / lav |
+| Selvsignert sertifikat, eller ukjent utsteder / manglende mellomsertifikat | middels / lav |
+| RSA-nøkkel under 2048 bit, eller SHA-1/MD5-signatur | middels |
+| Godtar TLS 1.0 eller 1.1 (høy hvis det er det beste tjenesten har) | middels |
+| Svarer uten kryptering | middels / lav |
+| Mangler HSTS eller sikkerhetsheadere, informasjonskapsler uten `Secure`/`HttpOnly`, eller viser programvareversjon | lav |
+
+- **Skånsom:** noen få tilkoblinger og sidevisninger per tjeneste, én gang i døgnet. Den leter ikke etter hull, prøver ikke passord og ser ikke etter skjulte sider. Den finner derfor ikke kjente sårbarheter (CVE-er) i programvaren bak.
+- **Kan ikke sjekkes:** SSLv2, SSLv3 og gamle chiffer som RC4 og 3DES, fordi OpenSSL på serveren ikke støtter dem lenger.
+- Er en tjeneste nede, beholdes funnene til den svarer igjen. Tar du den bort fra valget, slettes de.
+- Kjøres av `linkportal-sec.timer`, og med en gang når du lagrer eller trykker **Check now** (`linkportal-sec-now.path`). Resultatet ligger i `web-check.json`.
 
 ### Livssyklus (End of life)
 
@@ -990,7 +1012,7 @@ Gjenopprett med samme kommando som over: kopier filen tilbake til en server og k
 
 ## Lokal testing
 
-**Automatiske tester:** `php tests/run.php` kjører testene mot en midlertidig datamappe med simulert utstyr (ingen avhengigheter, bare lokale forbindelser, rører aldri ekte data). De dekker lagring og filrettigheter, avhengigheter i overvåkingen, hendelser og kvittering, Synology/Proxmox-lesing og klynger, Fleet, vakthunden, push og stille timer, «Needs a look», sertifikatlåsing, kryptert kopi av backupen, CSP-reglene og at `install.sh` tar med alle filene. GitHub kjører dem sammen med syntakssjekk på hver PR (`.github/workflows/test.yml`).
+**Automatiske tester:** `php tests/run.php` kjører testene mot en midlertidig datamappe med simulert utstyr (ingen avhengigheter, bare lokale forbindelser, rører aldri ekte data). De dekker lagring og filrettigheter, avhengigheter i overvåkingen, hendelser og kvittering, Synology/Proxmox-lesing og klynger, Fleet, vakthunden, push og stille timer, «Needs a look», sertifikatlåsing, nettjenester, kryptert kopi av backupen, CSP-reglene og at `install.sh` tar med alle filene. GitHub kjører dem sammen med syntakssjekk på hver PR (`.github/workflows/test.yml`).
 
 ```bash
 export LINKPORTAL_DATA=/tmp/linkportal-test

@@ -15,6 +15,7 @@ I dag finnes:
 | `unifi.php` | `unifi` | Enheter og tilgjengelige fastvareoppdateringer fra UniFi-kontrollere (Integration API) |
 | `meraki.php` | `meraki` | Cisco Meraki-enheter, fastvareavvik og enheter i *alerting* |
 | `snmphost.php` | `snmp` | Synology og Proxmox (SNMP + valgfritt Proxmox-API): enheter, DSM-oppdatering, lagrings-/diskfeil, maskinvarefeil, Proxmox-pakkeoppdateringer, ZFS-helse og Proxmox VE-livssyklus |
+| `web.php` | `web` | Nettjenester valgt fra Links: sertifikat, TLS-versjoner, HSTS, ukryptert tilgang, sikkerhetsheadere og informasjonskapsler (`webcheck.php`) |
 
 ## En kilde
 

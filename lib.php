@@ -140,6 +140,21 @@ function load_links(): array {
     return array_values(array_filter($d, 'is_array'));
 }
 
+// Sjekker om hostnavnet matcher SAN/CN (inkl. wildcard *.domene.no)
+function cert_name_match(string $host, array $names): bool {
+    $h = strtolower($host);
+    foreach ($names as $n) {
+        $n = strtolower($n);
+        if ($n === $h) return true;
+        if (strpos($n, '*.') === 0) {
+            $suffix = substr($n, 1);
+            if (strlen($h) > strlen($suffix) && substr($h, -strlen($suffix)) === $suffix
+                && strpos(substr($h, 0, -strlen($suffix)), '.') === false) return true;
+        }
+    }
+    return false;
+}
+
 /** Kutter en UTF-8-streng til maks $max tegn (uten å kreve mbstring) */
 function str_cut(string $s, int $max): string {
     return preg_match('/^.{0,' . $max . '}/us', $s, $m) ? $m[0] : substr($s, 0, $max);
@@ -502,6 +517,7 @@ const LOG_ACTIONS = [
     'unifi_save' => 'UniFi controller saved', 'unifi_delete' => 'UniFi controller removed', 'unifi_test' => 'UniFi controller tested', 'unifi_settings' => 'UniFi settings saved',
     'meraki_save' => 'Meraki account saved', 'meraki_delete' => 'Meraki account removed', 'meraki_test' => 'Meraki account tested', 'meraki_settings' => 'Meraki settings saved',
     'vendor_save' => 'Vendor vulnerability settings saved', 'vendor_now' => 'Vendor vulnerabilities checked manually', 'mail_save' => 'E-mail settings saved', 'mail_test' => 'Test e-mail sent',
+    'web_save' => 'Web services to check saved', 'web_now' => 'Web services checked manually',
     'mon_maint_add' => 'Maintenance window added', 'mon_maint_delete' => 'Maintenance window removed',
     'mon_pick' => 'Services from the network scan added to monitoring', 'mon_settings' => 'Monitoring settings saved', 'mon_run' => 'Monitoring run manually',
 ];

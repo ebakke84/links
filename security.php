@@ -14,7 +14,7 @@ require_once __DIR__ . '/dns.php';
 admin_session_start();
 $GLOBALS['LP_LANG'] = 'en';   // Sikkerhet er kun på engelsk
 
-const SEC_TABS = ['oversikt' => 'Overview', 'funn' => 'Findings', 'enheter' => 'Devices', 'net' => 'Network scan', 'agents' => 'Agents', 'rapport' => 'Report', 'innst' => 'Settings'];
+const SEC_TABS = ['oversikt' => 'Overview', 'funn' => 'Findings', 'enheter' => 'Devices', 'net' => 'Network scan', 'web' => 'Web services', 'agents' => 'Agents', 'rapport' => 'Report', 'innst' => 'Settings'];
 $t = isset(SEC_TABS[$_GET['t'] ?? '']) ? $_GET['t'] : 'oversikt';
 $authed = !empty($_SESSION['admin']);
 $a = (string)($_POST['a'] ?? '');
@@ -236,6 +236,19 @@ if ($a !== '') {
                 $mc = mail_conf();
                 mail_send('Link Portal: test e-mail', "E-mail notifications from Link Portal work.\n\nSent " . date('d.m.Y H:i') . ' from ' . gethostname() . '.', null, $mc + ['enabled' => true]);
                 flash('Test e-mail sent to ' . implode(', ', (array)$mc['to']) . '.');
+                break;
+            case 'web_save':
+                require_once __DIR__ . '/webcheck.php';
+                webc_save((array)($_POST['links'] ?? []));
+                $n = count(webc_targets());
+                if ($n) webc_trigger();
+                flash($n ? "Saved. $n service" . ($n === 1 ? ' is' : 's are') . ' being checked now – reload the page in a few minutes.' : 'Saved. No services are checked.');
+                break;
+            case 'web_now':
+                require_once __DIR__ . '/webcheck.php';
+                if (!webc_targets()) throw new RuntimeException('Choose at least one service first.');
+                webc_trigger();
+                flash('The services are being checked now – reload the page in a few minutes.');
                 break;
             case 'feeds_save':
                 sec_save_settings(['feeds' => ['kev' => isset($_POST['kev']), 'epss' => isset($_POST['epss'])] + sec_settings()['feeds']]);
@@ -469,7 +482,7 @@ if ($t === 'oversikt'):
     <?php // Ikon og kort handling per type funn
     $fixKind = fn(string $k) => match ($k) {
         'update' => ['download', 'Install updates'], 'eol' => ['warn', 'Plan upgrade'], 'firmware' => ['wifi', 'Update firmware'],
-        'check' => ['lock', 'Harden'], 'port', 'net' => ['grid', 'Review exposure'], default => ['shield', 'Patch'],
+        'check', 'web' => ['lock', 'Harden'], 'port', 'net' => ['grid', 'Review exposure'], default => ['shield', 'Patch'],
     }; ?>
     <table class="list admin sec-list mini fix-first"><tbody>
     <?php foreach ($top as $x): [$fxIco, $fxAct] = $fixKind((string)$x['kind']); ?>
@@ -927,6 +940,10 @@ elseif ($t === 'enheter'):
 // =====================================================================
 elseif ($t === 'net'):
     include __DIR__ . '/views/sec-net.php';
+
+// =====================================================================
+elseif ($t === 'web'):
+    include __DIR__ . '/views/sec-web.php';
 
 // =====================================================================
 elseif ($t === 'agents'):

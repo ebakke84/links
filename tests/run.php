@@ -295,6 +295,43 @@ test('off-site backup: only our own finished files are ever cleaned up', functio
     @unlink(data_file('offsite.json'));
 });
 
+echo "Web services\n";
+require_once "$root/webcheck.php";
+test('web services: certificate rules', function () {
+    $now = 1800000000; $d = 86400;
+    $c = fn(array $x = []) => $x + ['validFrom_time_t' => $now - 30 * $d, 'validTo_time_t' => $now + 60 * $d, 'subject' => ['CN' => 'a.example'], 'issuer' => ['CN' => 'CA'],
+        'extensions' => ['subjectAltName' => 'DNS:a.example, DNS:*.b.example, IP Address:192.0.2.1'], 'signatureTypeSN' => 'RSA-SHA256', 'key_type' => OPENSSL_KEYTYPE_RSA, 'key_bits' => 2048];
+    $on = fn(array $cert, string $host = 'a.example', bool $int = false, int $v = 0) => array_map(fn($f) => $f[0], array_filter(webc_cert($cert, $host, $int, $v, $now)));
+    eq([], $on($c())); eq([], $on($c(), 'x.b.example')); eq([], $on($c(), '192.0.2.1'));
+    eq(['cert-name' => 'high'], $on($c(), 'x.y.b.example')); eq(['cert-name' => 'low'], $on($c(), 'nas.local', true));
+    eq(['cert-expired' => 'high'], $on($c(['validTo_time_t' => $now - 1]), 'a.example', false, 10));
+    eq(['cert-expiring' => 'medium'], $on($c(['validFrom_time_t' => $now - 77 * $d, 'validTo_time_t' => $now + 13 * $d])));
+    eq([], $on($c(['validFrom_time_t' => $now - 3 * $d, 'validTo_time_t' => $now + 3 * $d])), 'a six-day certificate halfway');
+    eq(['cert-trust' => 'medium'], $on($c(), 'a.example', false, 20));
+    eq(['cert-trust' => 'medium'], $on($c(['issuer' => ['CN' => 'a.example']]), 'other', false, 18), 'self-signed is one finding, not two');
+    eq(['cert-weak' => 'medium'], $on($c(['key_bits' => 1024]), 'a.example', false, 66)); eq(['cert-weak' => 'medium'], $on($c(['signatureTypeSN' => 'ecdsa-with-SHA1'])));
+});
+test('web services: header rules', function () {
+    $on = fn(array $h, bool $s = true) => array_keys(array_filter(webc_headers($h, $s)));
+    $ok = ['x-content-type-options' => ['nosniff'], 'content-security-policy' => ["default-src 'self'; frame-ancestors 'none'"]];
+    eq([], $on($ok + ['server' => ['nginx'], 'set-cookie' => ['sid=1; Secure; HttpOnly', 'XSRF-TOKEN=1; secure', 'lang=no; Secure']]));
+    eq(['headers'], $on([])); eq(['cookies'], $on($ok + ['set-cookie' => ['lang=no']])); eq(['cookies'], $on($ok + ['set-cookie' => ['PHPSESSID=1; Path=/']], false)); eq(['version'], $on($ok + ['server' => ['nginx/1.24.0']]));
+    eq('https://a/x/z', webc_abs('https://a/x/y', 'z')); eq('https://a:8443/z', webc_abs('https://a:8443/x/', '/z')); eq('https://b/', webc_abs('https://a/', '//b/')); eq('https://a/z', webc_abs('https://a', 'z'));
+});
+test('web services: findings follow the service – kept when it is away, resolved when fixed, gone when deselected', function () {
+    $links = [['id' => 'w1', 'title' => 'Web', 'url' => 'https://127.0.0.1:1/x', 'client' => 'Oslo'], ['id' => 'w2', 'title' => 'Same', 'url' => 'https://127.0.0.1:1/y'], ['id' => 'w3', 'title' => 'SSH', 'url' => 'ssh://127.0.0.1']];
+    write_json('links.json', ['links' => $links]);
+    webc_save(['w1', 'w2', 'w3', 'nope']); eq(['w1', 'w2'], webc_selected()); eq(1, count(webc_targets()));
+    $ref = 'https:127.0.0.1:1'; $f = ['ts' => time(), 'ok' => true, 'f' => ['hsts' => ['low', 'No HSTS', 'd', 'x'], 'plain' => false]];
+    $set = function (array $r) use ($ref) { update_json(WEBC_FILE, function ($d) use ($ref, $r) { $d['targets'][$ref] = $r; return $d; }); sec_sync('web', null, true); };
+    $st = fn() => array_values(array_map(fn($x) => $x['title'] . ' ' . $x['status'], array_filter(sec_findings(['status' => 'all']), fn($x) => $x['src'] === 'web')));
+    $set($f); eq(['No HSTS: Web open'], $st());
+    eq('1 checked, 1 not reached', webc_run(true)); sec_sync('web', null, true); eq(['No HSTS: Web open'], $st(), 'kept while not reached'); eq('fresh', webc_run(), 'not tried again before tomorrow');
+    $set(['f' => ['hsts' => false]] + $f); eq(['No HSTS: Web resolved'], $st());
+    webc_save([]); eq([], $st()); eq([], array_filter(sec_assets(true), fn($a) => isset($a['links']['web']))); eq([], webc_state()['targets']);
+    @unlink(data_file('links.json')); @unlink(data_file(WEBC_FILE));
+});
+
 echo "Rules for the pages\n";
 test('no inline style, inline script or foreign CDN (strict CSP)', function () use ($root) {
     foreach (array_merge(glob("$root/*.php"), glob("$root/views/*.php"), ["$root/app.js"]) as $f) {

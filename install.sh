@@ -35,7 +35,7 @@ SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly SRC_DIR
 # Valgfrie filer: signerte agentoppdateringer (lages med bin/sign-agent.sh på en maskin du stoler på)
 readonly OPT_FILES=(agent/signing-pub.pem agent/signing-pub.xml agent/linkportal-agent.sh.sig agent/linkportal-agent.ps1.sig)
-readonly APP_FILES=(index.php api.php admin.php lib.php dns.php fortigate.php scanner.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE bin/set-password.php bin/scan.php bin/fgt-collect.php agent.php agents.php vuln.php starlink.php agent/linkportal-agent.sh agent/linkportal-agent.ps1 security.php sec_core.php sources/net.php sources/agents.php views/sec-net.php views/sec-agents.php bin/sec-maint.php CHANGELOG.md monitor.php bin/mon-check.php backup.php bin/backup.php store.php mail.php fgt_vulns.php sources/fortinet.php unifi.php sources/unifi.php bin/unifi-collect.php meraki.php sources/meraki.php bin/meraki-collect.php snmphost.php sources/snmphost.php bin/snmp-collect.php fleet.php eol.php status.php bin/status-collect.php views/adm-status.php incidents.php attention.php tlspin.php push.php offsite.php bin/offsite.php manifest.webmanifest icons/icon-180.png icons/icon-192.png icons/icon-512.png)
+readonly APP_FILES=(index.php api.php admin.php lib.php dns.php fortigate.php scanner.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE bin/set-password.php bin/scan.php bin/fgt-collect.php agent.php agents.php vuln.php starlink.php agent/linkportal-agent.sh agent/linkportal-agent.ps1 security.php sec_core.php sources/net.php sources/agents.php views/sec-net.php views/sec-agents.php bin/sec-maint.php CHANGELOG.md monitor.php bin/mon-check.php backup.php bin/backup.php store.php mail.php fgt_vulns.php sources/fortinet.php unifi.php sources/unifi.php bin/unifi-collect.php meraki.php sources/meraki.php bin/meraki-collect.php snmphost.php sources/snmphost.php bin/snmp-collect.php fleet.php eol.php status.php bin/status-collect.php views/adm-status.php incidents.php attention.php tlspin.php push.php offsite.php bin/offsite.php webcheck.php sources/web.php views/sec-web.php manifest.webmanifest icons/icon-180.png icons/icon-192.png icons/icon-512.png)
 # Navn vi bruker i nginx sin felles http-kontekst – må ikke finnes fra før
 readonly NGINX_NAMES='linkportal_(post_key|post|admin|api|ssl|noquery|from_proxy|https)'
 
@@ -1264,7 +1264,7 @@ verify() {
     [[ $TLS == selfsigned ]] && k=(--cacert "$TLS_DIR/ca.crt")
     local base="$scheme://$DOMAIN"
     _get() { curl -s "${k[@]}" --resolve "$DOMAIN:$port:127.0.0.1" -o /dev/null -w '%{http_code}' --max-time 10 "$base/$1" 2>/dev/null || true; }
-    for f in lib.php config.php bin/set-password.php .git/config README.md install.sh deploy/php-fpm-linkportal.conf links.json settings.json dns.json dns.php fortigate.php fortigate.json scanner.php scan.json bin/scan.php agents.php agents.json accepted.json vuln.php bin/fgt-collect.php starlink.php sec_core.php sources/net.php views/sec-net.php bin/sec-maint.php sec-findings.json monitor.php monitors.json bin/mon-check.php backup.php bin/backup.php backup.json store.php linkportal.db mail.php mail.json fgt_vulns.php sources/fortinet.php nvd.json unifi.php sources/unifi.php unifi.json bin/unifi-collect.php meraki.php sources/meraki.php meraki.json bin/meraki-collect.php snmphost.php sources/snmphost.php snmphosts.json bin/snmp-collect.php fleet.php eol.php eol.json status.php bin/status-collect.php views/adm-status.php incidents.php sys-status.json attention.php tlspin.php tls-pins.json push.php push.json push-queue.json offsite.php offsite.json offsite-state.json offsite_key offsite_key.pub offsite_known_hosts bin/offsite.php; do
+    for f in lib.php config.php bin/set-password.php .git/config README.md install.sh deploy/php-fpm-linkportal.conf links.json settings.json dns.json dns.php fortigate.php fortigate.json scanner.php scan.json bin/scan.php agents.php agents.json accepted.json vuln.php bin/fgt-collect.php starlink.php sec_core.php sources/net.php views/sec-net.php bin/sec-maint.php sec-findings.json monitor.php monitors.json bin/mon-check.php backup.php bin/backup.php backup.json store.php linkportal.db mail.php mail.json fgt_vulns.php sources/fortinet.php nvd.json unifi.php sources/unifi.php unifi.json bin/unifi-collect.php meraki.php sources/meraki.php meraki.json bin/meraki-collect.php snmphost.php sources/snmphost.php snmphosts.json bin/snmp-collect.php fleet.php eol.php eol.json status.php bin/status-collect.php views/adm-status.php incidents.php sys-status.json attention.php tlspin.php tls-pins.json push.php push.json push-queue.json offsite.php offsite.json offsite-state.json offsite_key offsite_key.pub offsite_known_hosts bin/offsite.php webcheck.php web-check.json sources/web.php views/sec-web.php; do
         code=$(_get "$f"); if [[ $code == 200 ]]; then warn "/$f svarer 200 – skal ikke være tilgjengelig!"; bad=1; fi
     done
     (( bad == 0 )) && ok "interne filer er ikke tilgjengelige"
@@ -1803,11 +1803,12 @@ UNIT
 # ============================================================
 readonly SEC_UNIT=/etc/systemd/system/linkportal-sec.service
 readonly SEC_TIMER=/etc/systemd/system/linkportal-sec.timer
+readonly SEC_PATH=/etc/systemd/system/linkportal-sec-now.path
 
 setup_sec_maint() {
     step "Sikkerhet: vedlikehold hver time"
     local f
-    for f in "$SEC_UNIT" "$SEC_TIMER"; do
+    for f in "$SEC_UNIT" "$SEC_TIMER" "$SEC_PATH"; do
         [[ -e $f ]] && ! has_marker "$f" && die "$f finnes og er ikke laget av dette skriptet"
     done
     write_file "$SEC_UNIT" root:root 644 <<UNIT
@@ -1833,6 +1834,18 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 Nice=10
 TimeoutStartSec=600
 UNIT
+    write_file "$SEC_PATH" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – sjekk nettjenestene med en gang («Check now» i Security)
+
+[Path]
+PathChanged=$DATA_DIR/webcheck.trigger
+Unit=linkportal-sec.service
+
+[Install]
+WantedBy=multi-user.target
+UNIT
     write_file "$SEC_TIMER" root:root 644 <<UNIT
 # $MARKER
 [Unit]
@@ -1847,15 +1860,15 @@ Persistent=true
 WantedBy=timers.target
 UNIT
     systemctl daemon-reload
-    systemctl enable --quiet --now linkportal-sec.timer
+    systemctl enable --quiet --now linkportal-sec.timer linkportal-sec-now.path
     systemctl start --no-block linkportal-sec.service 2>/dev/null || true   # første kjøring med en gang (synk etter oppgradering)
     ok "linkportal-sec.timer: hver time (henter CISA KEV fra cisa.gov og EPSS fra api.first.org – kan slås av i Security › Settings)"
 }
 
 remove_sec_maint() {
     has_marker "$SEC_UNIT" || return 0
-    systemctl disable --now --quiet linkportal-sec.timer 2>/dev/null || true
-    local f; for f in "$SEC_TIMER" "$SEC_UNIT"; do has_marker "$f" && rm -f "$f"; done
+    systemctl disable --now --quiet linkportal-sec-now.path linkportal-sec.timer 2>/dev/null || true
+    local f; for f in "$SEC_PATH" "$SEC_TIMER" "$SEC_UNIT"; do has_marker "$f" && rm -f "$f"; done
     systemctl daemon-reload
 }
 
