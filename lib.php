@@ -509,7 +509,7 @@ const LOG_ACTIONS = [
     'scan_now' => 'Scan started manually', 'scan_stop' => 'Scan stopped', 'device_name' => 'Device name set',
     'accept' => 'Finding accepted', 'unaccept' => 'Acceptance removed', 'f_bulk' => 'Findings accepted/reopened', 'f_note' => 'Note/owner on finding',
     'asset_save' => 'Device saved', 'asset_delete' => 'Device removed',
-    'agent_rename' => 'Agent renamed', 'agent_delete' => 'Agent deleted', 'agent_check' => '“Check now” on agent', 'agent_allow' => 'Allowed networks for agents changed', 'agent_rotate' => 'New enrolment key for agents',
+    'agent_rename' => 'Agent renamed', 'agent_delete' => 'Agent deleted', 'agent_pull_add' => 'Agent added (the portal connects)', 'agent_pull_save' => 'Agent address changed', 'agent_pull_renew' => 'New install file for agent', 'agent_pull_file' => 'Install file for agent downloaded', 'agent_pull_test' => 'Connection to agent tested', 'agent_check' => '“Check now” on agent', 'agent_allow' => 'Allowed networks for agents changed', 'agent_rotate' => 'New enrolment key for agents',
     'sla_save' => 'Deadlines saved', 'notify_save' => 'Notifications saved', 'notify_test' => 'Test notification sent', 'feeds_save' => 'KEV/EPSS options saved', 'feeds_now' => 'KEV/EPSS fetched manually',
     'sync_now' => 'Security synced manually', 'customer_add' => 'Customer added', 'customer_delete' => 'Customer removed', 'site_add' => 'Site added', 'site_save' => 'Site saved', 'site_delete' => 'Site removed',
     'news_seen' => "What's new read",

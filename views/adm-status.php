@@ -18,7 +18,7 @@ $c = $m['count']; $nJobs = count($m['jobs']); $nSvcs = count($m['svcs']);
 $dd = data_dir();
 $free = @disk_free_space($dd); $tot = @disk_total_space($dd);
 $db = @filesize(data_file(STORE_FILE)); $bk = fullbk_list()[0] ?? null; $bkc = fullbk_conf();
-$tls = portal_tls(); $ag = agents_list(); $agOn = count(array_filter($ag, fn($a) => $a['online']));
+$tls = portal_tls(); $ag = agents_active(); $agOn = count(array_filter($ag, fn($a) => $a['online']));
 $certLeft = (int)($tls['cert_not_after'] ?? 0) ? (int)$tls['cert_not_after'] - time() : null;
 ?>
 <div class="card st-head" data-autoreload="60">

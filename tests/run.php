@@ -388,6 +388,60 @@ test('web services: findings follow the service – kept when it is away, resolv
     @unlink(data_file('links.json')); @unlink(data_file(WEBC_FILE));
 });
 
+echo "Agents the portal connects to\n";
+require_once "$root/agent_pull.php";
+test('agent pull: adding, addresses and the install file', function () {
+    foreach (['https://a.no', 'a b', '', '-a.no', 'a..no', '12345'] as $h) { try { pull_clean_host($h); throw new LogicException("accepted: $h"); } catch (RuntimeException) { } }
+    eq(['srv.example.no', '192.0.2.1', '2001:db8::1'], array_map('pull_clean_host', ['SRV.example.no', '192.0.2.1', '[2001:db8::1]']));
+    $in = ['name' => "Kåre's $(id) `x`", 'os' => 'linux', 'host' => '192.0.2.1', 'port' => '28443', 'allow' => '198.51.100.7, 10.0.0.0/8'];
+    $id = pull_add($in); $a = agents_conf()['agents'][$id];
+    eq('600', mode('agents.json')); eq(28443, $a['pull']['lport']);
+    try { pull_add($in); throw new LogicException('same address and port twice'); } catch (RuntimeException) { }
+    foreach (['linux' => 'sh', 'windows' => 'ps1'] as $os => $ext) {
+        [$f, $b] = pull_installer(['os_family' => $os] + $a);
+        eq(1, preg_match('/^linkportal-agent-[a-z0-9-]+\.' . $ext . '$/', $f), $f); eq(true, str_contains($b, $a['pull']['secret'])); eq(false, str_contains($b, '$(id)'));
+        eq(true, str_contains($b, substr(base64_encode(file_get_contents(dirname(__DIR__) . '/agent/linkportal-agent.' . $ext)), 0, 100)));
+    }
+    eq(true, pull_file_open($a)); write_json(pull_state_file($id), ['ok' => 1]); eq(false, pull_file_open($a), 'the key is not handed out again after the first answer');
+    pull_renew($id, ['lport' => '9000', 'allow' => '']); $n = agents_conf()['agents'][$id];
+    eq([true, true, 9000, '192.0.2.1'], [pull_file_open($n), $n['pull']['secret'] !== $a['pull']['secret'], $n['pull']['lport'], $n['pull']['host']]);
+    // En vanlig agent med samme vertsnavn får sin egen id, og kan ikke overta denne
+    agents_update(function ($d) use ($id) { $d['agents'][$id]['hostname'] = 'same'; return $d; });
+    [$p] = agent_enroll(agents_enroll_key(), ['hostname' => 'same', 'os_family' => 'linux'], '192.0.2.9');
+    eq(true, $p !== $id); eq(null, agents_conf()['agents'][$p]['pull'] ?? null); agent_delete($p); agent_delete($id); eq([], agents_conf()['agents']);
+});
+test('agent pull: the portal and the real Linux listener understand each other', function () use ($root) {
+    foreach (['bash', 'openssl', 'gzip', 'awk'] as $c) if (trim((string)shell_exec("command -v $c")) === '') { echo "        (skipped: no $c)\n"; return; }
+    $sh = file_get_contents("$root/agent/linkportal-agent.sh");
+    eq(1, preg_match("/serve\.new\" <<'EOF'\n(.*?)\nEOF\n/s", $sh, $m)); $dir = sys_get_temp_dir() . '/lp-pull-' . bin2hex(random_bytes(4));
+    foreach (['', '/keys', '/out', '/spool'] as $x) mkdir($dir . $x, 0700);
+    file_put_contents("$dir/serve", $m[1]);
+    eq(1, preg_match('/\npull_key\(\).*?\n(?=last_run\(\))/s', $sh, $fn));
+    $srv = stream_socket_server('tcp://127.0.0.1:0'); $port = (int)substr(strrchr(stream_socket_get_name($srv, false), ':'), 1); fclose($srv);
+    $id = pull_add(['name' => 'x', 'os' => 'linux', 'host' => '127.0.0.1', 'port' => $port]); $a = agents_conf()['agents'][$id];
+    // Nøkler og innhold lages av agentens egne funksjoner (uten root: «install» byttes med cp)
+    $rep = "LPAGENT 14\n@meta\nhostname=srv\nos_family=linux\nips=10.0.0.5/24\n@packages\n" . str_repeat("pæk\t1\n", 5000);
+    file_put_contents("$dir/rep", $rep); file_put_contents("$dir/st", "version=14\nboot=5\nlast_run=7\ntransport=portal\nsign=none\n");
+    file_put_contents("$dir/mk", "set -uo pipefail\ninstall() { cp \"\${@: -2:1}\" \"\${@: -1}\"; }\nPULL_USER=x PULL_DIR=$dir SECRET={$a['pull']['secret']}\n" . $fn[0]
+        . "pull_pads \"\$(pull_key req)\" $dir/keys/req; pull_pads \"\$(pull_key res)\" $dir/keys/res; echo $id > $dir/keys/id; seal status $dir/st && seal report $dir/rep\n");
+    exec('bash ' . escapeshellarg("$dir/mk") . ' 2>&1', $o, $rc); eq(0, $rc, implode("\n", $o));
+    file_put_contents("$dir/srv.php", '<?php $s = stream_socket_server("tcp://127.0.0.1:' . $port . '"); while ($c = @stream_socket_accept($s, 20)) { proc_close(proc_open(["bash", "' . $dir . '/serve"], [$c, $c, ["file", "' . $dir . '/log", "a"]], $x, null, ["LPA_DIR" => "' . $dir . '", "REMOTE_ADDR" => "127.0.0.1", "PATH" => getenv("PATH")])); fclose($c); }');
+    $p = proc_open([PHP_BINARY, "$dir/srv.php"], [['file', '/dev/null', 'r'], ['file', '/dev/null', 'w'], ['file', '/dev/null', 'w']], $x);
+    try {
+        for ($i = 0; $i < 50 && !($t = @fsockopen('127.0.0.1', $port)); $i++) usleep(100000);
+        if ($t) fclose($t);
+        eq('', pull_collect($id)); $st = pull_state($id); $c = agent_contact($id); $d = agent_data($id); $g = agents_conf()['agents'][$id];
+        eq([14, 'portal', 'srv', '10.0.0.5', 5000, true], [$c['version'], $g['transport'], $g['hostname'], $g['ip'], count($d['report']['packages']), agent_online($g)]); eq('pæk', $d['report']['packages'][4999]['name']);
+        eq([$id], pull_unprocessed());
+        $r = pull_talk($a + ['id' => $id], true, $st['have']); eq(null, $r['report'], 'the same report is not sent twice'); eq(true, is_file("$dir/spool/run"));
+        $body = pull_update_body($a, 15); pull_talk($a, false, $st['have'], $body); eq(true, file_get_contents("$dir/spool/update") === $body);
+        foreach ([['pull' => ['secret' => str_repeat('0', 64)] + $a['pull']], ['id' => str_repeat('0', 12)]] as $w) { try { pull_talk($w + $a, true, 0); throw new LogicException('answered the wrong key'); } catch (RuntimeException $e) { eq(true, str_contains($e->getMessage(), 'without answering'), $e->getMessage()); } }
+        foreach (["198.51.100.7\n" => false, "127.0.0.0/8\n" => true, "128.0.0.0/1\n10.0.0.0/8\n" => false, "0.0.0.0/0\n" => true] as $al => $ok) {
+            file_put_contents("$dir/keys/allow", $al); $got = true; try { pull_talk($a, false, 0); } catch (RuntimeException) { $got = false; } eq($ok, $got, trim($al));
+        }
+    } finally { proc_terminate($p, 9); proc_close($p); exec('rm -rf ' . escapeshellarg($dir)); agent_delete($id); }
+});
+
 echo "Rules for the pages\n";
 test('no inline style, inline script or foreign CDN (strict CSP)', function () use ($root) {
     foreach (array_merge(glob("$root/*.php"), glob("$root/views/*.php"), ["$root/app.js"]) as $f) {

@@ -19,6 +19,7 @@ const STATUS_UNITS = [
     'linkportal-fgt'       => ['FortiGate collector', 'Logs CPU, memory, traffic, SD-WAN, VPN and Starlink (SNMPv3)', 'fortigate'],
     'linkportal-unifi'     => ['UniFi collector', 'Reads the UniFi controllers (Integration API / Site Manager)', 'unifi'],
     'linkportal-meraki'    => ['Meraki collector', 'Reads Cisco Meraki organizations (Dashboard API v1)', 'meraki'],
+    'linkportal-agent-pull' => ['Agent connections', 'Connects to the agents that cannot contact the portal themselves', 'agent'],
     'linkportal-snmp'      => ['Synology & Proxmox collector', 'Reads Synology NAS and Proxmox VE over SNMP (and the Proxmox API)', 'snmp'],
     'linkportal-sec'       => ['Security maintenance', 'Syncs findings, CISA KEV/EPSS, deadlines and alerts', 'sikkerhet'],
     'linkportal-scan'      => ['Network scan', 'nmap + Nuclei on the schedule in Security → Settings, or Scan now', 'skann'],
@@ -152,7 +153,7 @@ function status_badge(): string {
 }
 
 // ---- Vakthund: si fra når en bakgrunnsjobb stopper ----
-const WATCH_UNITS = ['linkportal-mon', 'linkportal-fgt', 'linkportal-unifi', 'linkportal-meraki', 'linkportal-snmp', 'linkportal-sec', 'linkportal-backup', 'linkportal-offsite'];
+const WATCH_UNITS = ['linkportal-mon', 'linkportal-fgt', 'linkportal-unifi', 'linkportal-meraki', 'linkportal-snmp', 'linkportal-agent-pull', 'linkportal-sec', 'linkportal-backup', 'linkportal-offsite'];
 const WATCH_AFTER = 300;   // må ha vart så lenge, så én mislykket kjøring eller en oppgradering ikke varsler
 
 /** Det som er galt nå: [nøkkel => tekst]. Bare stoppet, feilet eller forsinket – ikke utstyr som er nede. */

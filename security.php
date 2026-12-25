@@ -5,6 +5,7 @@ declare(strict_types=1);
 require __DIR__ . '/lib.php';
 require __DIR__ . '/scanner.php';
 require __DIR__ . '/agents.php';
+require __DIR__ . '/agent_pull.php';
 require __DIR__ . '/sec_core.php';
 require_once __DIR__ . '/status.php';
 require_once __DIR__ . '/backup.php';
@@ -179,9 +180,40 @@ if ($a !== '') {
             case 'agent_check':
                 $ids = ($_POST['id'] ?? '') === 'all' ? array_keys(agents_conf()['agents']) : [(string)($_POST['id'] ?? '')];
                 agents_request_check($ids);
+                pull_trigger();
                 flash(count($ids) > 1 ? 'All agents check within a couple of minutes.' : 'The agent checks within a couple of minutes. The page updates by itself.');
                 if (count($ids) > 1) $back = 'security.php?t=agents';
                 break;
+            // Portalen kobler til agenten (agent_pull.php)
+            case 'agent_pull_add':
+                $back = 'security.php?t=agents&id=' . pull_add($_POST);
+                flash('Added. Follow the steps below to install the agent.');
+                break;
+            case 'agent_pull_save':
+                pull_save((string)($_POST['id'] ?? ''), $_POST);
+                pull_trigger();
+                flash('Address saved. The portal connects there from now on.');
+                break;
+            case 'agent_pull_renew':
+                pull_renew((string)($_POST['id'] ?? ''), $_POST);
+                flash('A new install file is ready. The portal reaches the agent again when you have run it on the server.');
+                break;
+            case 'agent_pull_test':
+                $pe = pull_collect((string)($_POST['id'] ?? ''));
+                pull_trigger();   // regner ut funnene hvis det kom en ny rapport
+                if ($pe !== '') throw new RuntimeException($pe);
+                flash('The portal reaches the agent.');
+                break;
+            case 'agent_pull_file':
+                $pa = agents_conf()['agents'][(string)($_POST['id'] ?? '')] ?? [];
+                if (!$pa || !pull_file_open($pa)) throw new RuntimeException('The install file can only be downloaded until the agent has answered. Create a new one below.');
+                [$pf, $pb] = pull_installer($pa);
+                lplog('admin', 'info', LOG_ACTIONS['agent_pull_file'], ['agent' => agent_display($pa)]);
+                header('Content-Type: application/octet-stream');
+                header('Cache-Control: no-store');
+                header('Content-Disposition: attachment; filename="' . $pf . '"');
+                header('Content-Length: ' . strlen($pb));
+                echo $pb; exit;
             case 'agent_allow':
                 $list = agents_clean_allow((string)($_POST['allow'] ?? ''));
                 agents_set_allow($list);
@@ -386,7 +418,7 @@ $railStatus = [
     'lvl' => $scnt['fail'] ? 'fail' : ($scnt['warn'] || ($sm['stale'] && $sm['t']) ? 'warn' : ($sm['t'] ? 'ok' : 'idle')),
     'label' => $scnt['fail'] ? $scnt['fail'] . ' failed' : ($scnt['warn'] ? $scnt['warn'] . ' warning' . ($scnt['warn'] > 1 ? 's' : '') : ($sm['t'] ? ($scnt['ok'] + $scnt['run']) . ' jobs/svcs OK' : 'Status pending')),
 ];
-$rAg = agents_list(); $rAgOn = count(array_filter($rAg, fn($x) => $x['online']));
+$rAg = agents_active(); $rAgOn = count(array_filter($rAg, fn($x) => $x['online']));
 $rBk = fullbk_list()[0] ?? null; $rBkc = fullbk_conf();
 $rDnsSvc = null;
 foreach ($sm['svcs'] as $sv) if (str_starts_with($sv['id'], 'linkportal-dns')) { $rDnsSvc = $sv; break; }
@@ -446,7 +478,7 @@ if ($t === 'oversikt'):
         $ports = array_column((array)($x['data']['net']['ports'] ?? []), 'port');
         return (bool)array_intersect($ports, [22, 3389, 445, 5985, 5986]);
     });
-    $agOff = array_filter(agents_list(), fn($x) => !$x['online']); ?>
+    $agOff = array_filter(agents_active(), fn($x) => !$x['online']); ?>
 <div class="sec-hero-grid">
   <?php // Dekning: andel av maskinene som har agent eller ikke ser ut som en server/PC uten agent. Sist vurdert: nyeste «sist sett» i funnlageret.
   $cov = $assets ? (int)round(100 * (count($assets) - count($noAgent)) / count($assets)) : null;

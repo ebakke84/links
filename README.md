@@ -43,6 +43,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `manifest.webmanifest`, `icons/` | App-ikon og fullskjerm når portalen legges på Hjem-skjermen |
 | `fgt_vulns.php` | Kjente CVE-er i FortiOS (NVD) som kilde i Sikkerhet |
 | `unifi.php`, `bin/unifi-collect.php` | UniFi-kontrollere: forsidekort, enheter i overvåkingen og fastvarefunn (systemd: `linkportal-unifi.timer`) |
+| `agent_pull.php`, `bin/agent-pull.php` | Agenter portalen kobler til selv, hvert minutt (systemd: `linkportal-agent-pull.timer`, og `.path` ved «Check now» og «Test connection») |
 | `agent.php`, `agents.php`, `vuln.php` | Mottak fra agentene, behandling av rapporter (OSV.dev) og felles funksjoner for funn |
 | `eol.php` | Livssyklus fra endoflife.date for operativsystemene og FortiOS (innebygd tabell som reserve) |
 | `agent/` | Agentene: `linkportal-agent.sh` (Linux) og `linkportal-agent.ps1` (Windows) |
@@ -502,6 +503,72 @@ powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url https:/
 - Linux: `/usr/local/sbin/linkportal-agent`, `/etc/linkportal-agent.conf` (600), `linkportal-agent.timer` (hvert minutt; cron hvis systemd mangler) og en apt-hook i `/etc/apt/apt.conf.d/99linkportal-agent`.
 - Windows: `C:\ProgramData\LinkPortalAgent` (bare SYSTEM og administratorer har tilgang) og den planlagte oppgaven «Link Portal Agent» som SYSTEM hvert 2. minutt.
 
+### Når serveren ikke når portalen: portalen kobler til agenten
+
+Vanligvis kontakter agenten portalen. For enkelte servere kan du snu det: agenten lytter på én TCP-port, brannmuren der serveren står sender porten inn til den (NAT), og portalen kobler til hvert minutt. Andre agenter berøres ikke.
+
+1. **Security → Agents → Add agent → The portal connects to the agent.** Fyll inn navn, system, adressen portalen skal koble til (offentlig IP eller vertsnavn) og porten (forslag: 28443). «The agent answers only» er adressen *serveren* ser at portalen kommer fra, normalt den offentlige IP-en til nettet portalen står i.
+2. **Last ned installasjonsfilen** og kopier den til serveren. Den inneholder agenten og nøkkelen til denne ene serveren, så ikke del den. Den kan bare lastes ned til agenten har svart første gang.
+3. **Kjør den på serveren.** Linux: `sudo bash linkportal-agent-NAVN.sh` (krever systemd, OpenSSL 1.1.1+ og gzip; filen sletter seg selv etterpå). Windows, i PowerShell som administrator: `powershell -ExecutionPolicy Bypass -File .\linkportal-agent-NAVN.ps1` (slett filen selv).
+4. **Åpne lokalt på serveren.** Windows: installasjonen lager regelen «Link Portal Agent» i Windows-brannmuren. Linux: er ufw eller firewalld på, viser installasjonen kommandoen, men den kjører den ikke.
+5. **Lag port-forward i brannmuren**, med bare portalens offentlige adresse som kilde. Trykk så **Test connection**.
+
+Eksempel på FortiGate (bytt ut adresser, grensesnitt og navn):
+
+```
+config firewall address
+    edit "linkportal"
+        set subnet 198.51.100.7 255.255.255.255
+    next
+end
+config firewall service custom
+    edit "tcp-28443"
+        set tcp-portrange 28443
+    next
+end
+config firewall vip
+    edit "linkportal-web01"
+        set extip 203.0.113.10
+        set extintf "wan1"
+        set portforward enable
+        set extport 28443
+        set mappedip "10.0.0.10"
+        set mappedport 28443
+    next
+end
+config firewall policy
+    edit 0
+        set name "linkportal-web01"
+        set srcintf "wan1"
+        set dstintf "internal"
+        set srcaddr "linkportal"
+        set dstaddr "linkportal-web01"
+        set action accept
+        set schedule "always"
+        set service "tcp-28443"
+    next
+end
+```
+
+Flere servere bak samme adresse trenger hver sin port utvendig. Porten på serveren kan være den samme (feltet «Port on the server»).
+
+**Sikkerhet:**
+- Hver agent har sin egen tilfeldige 256-bits nøkkel. Portalen lagrer den i `agents.json` (0600), agenten i `/etc/linkportal-agent.conf` (600) eller `C:\ProgramData\LinkPortalAgent`.
+- Begge sider beviser at de har nøkkelen (HMAC-SHA256, med et nytt tilfeldig tall hver gang). Innholdet er kryptert med AES-256. Den som ikke har nøkkelen, får ikke noe svar. Protokollen er portalens egen, ikke TLS, og en nøkkel som kommer på avveie, kan også åpne trafikk noen har tatt opp før. Bytt den da med **New install file**.
+- Delen som lytter, er en egen liten fil som kjører som brukeren `lpagent` (Windows: LOCAL SERVICE). Den kan ikke lese rapporten, lage en falsk en eller få noe installert. På Linux er den også avskjermet av systemd; i containere der noe av dette ikke finnes, sier installasjonen fra om hva den kjører uten.
+- Oppdateringer leveres over samme forbindelse og sjekkes av agenten selv, både med nøkkelen og mot signaturen når du signerer.
+
+**Feilsøking:** siden til agenten viser siste feil fra tilkoblingen. På serveren viser `sudo linkportal-agent --status` om lytteren går, og hvem den har avvist (Windows: `C:\ProgramData\LinkPortalAgentPull\spool\refused.log`).
+
+| Portalen sier | Sjekk |
+|---|---|
+| `No answer from …` | Port-forward, regelen i brannmuren og den lokale brannmuren på serveren |
+| `Connection refused by …` | Kjører agenten, og går port-forward til riktig port på serveren? |
+| `… closed the connection without answering` | Er portalens adresse riktig i «The agent answers only»? Er det den siste installasjonsfilen som er kjørt? |
+| `The agent answers, but its own job has not run since …` | `systemctl status linkportal-agent.timer` på Linux, oppgaven «Link Portal Agent» på Windows |
+
+**Check now** tar 2–4 minutter her, fordi portalen først må levere beskjeden og så hente rapporten. For å bytte en agent som er installert fra før: legg den til på nytt med dette valget, kjør filen på serveren, og slett den gamle i portalen. For å gå tilbake: kjør den vanlige kommandoen fra «Add agent». Da fjernes lytteren.
+
 ### Feilsøking
 
 En agent regnes som **på nett** når portalen har hørt fra den de siste 10 minuttene. Agenten spør hvert minutt (Windows: annethvert) og sender samtidig versjon, når maskinen startet, siste rapport og siste feil. Full rapport sendes hver time. Omstarter, feil agenten melder og når kontakten kommer tilbake, havner i systemloggen (**Admin → System log**, kilde «Agenter»). Detaljsiden for agenten viser «sist kontakt», «sist rapport», når maskinen startet og siste feil.
@@ -515,7 +582,7 @@ sudo /usr/local/sbin/linkportal-agent --status
 ```
 
 ```
-Agent        : v13, portal https://portal.example.no (https-pinned)
+Agent        : v14, portal https://portal.example.no (https-pinned)
 Timer        : enabled / active
 Next         : Tue 2026-12-15 07:31:00 CET
 Last run     : Tue 2026-12-15 07:30:04 CET (status 0)

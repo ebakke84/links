@@ -2,6 +2,12 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.34.0 – 2026-12-25
+
+- **The portal can connect to the agent** (`Security & EOL → Agents → Add agent → The portal connects to the agent`): for servers that cannot reach the portal. The agent listens on one TCP port, the firewall where the server is forwards the port to it (NAT), and the portal connects every minute. Everything works as for other agents: reports, *Check now*, the agent log, online status and signed updates. You download one install file per server, so the server needs no contact with the portal.
+- The content is encrypted, both sides prove who they are with a key that only that agent and the portal have, and anyone else who connects gets no answer. The part that listens runs as its own user without access to the report or to updates.
+- Agents that contact the portal themselves work as before. All agents get version 14.
+
 ## 1.33.0 – 2026-12-25
 
 - **Web services** (`Security & EOL → Web services`): choose services from your links and have them checked once a day, seen from the portal server. Finds certificates that have expired, expire soon, are for another name, are not trusted or are weak, outdated TLS versions, access without encryption, missing HSTS and security headers, cookies without protection and servers that show their software version. Findings get deadlines, acceptance, notifications and a place in the report like everything else in Security. It only makes ordinary connections and page views, and does not look for holes or try passwords.
