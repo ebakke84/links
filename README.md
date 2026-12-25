@@ -801,12 +801,30 @@ For hver FortiGate under **Admin → FortiGate** leses FortiOS-versjonen over SN
 | RSA-nøkkel under 2048 bit, eller SHA-1/MD5-signatur | middels |
 | Godtar TLS 1.0 eller 1.1 (høy hvis det er det beste tjenesten har) | middels |
 | Svarer uten kryptering | middels / lav |
+| Ikke kvantesikker nøkkelutveksling (PQC), se under | lav |
 | Mangler HSTS eller sikkerhetsheadere, informasjonskapsler uten `Secure`/`HttpOnly`, eller viser programvareversjon | lav |
 
 - **Skånsom:** noen få tilkoblinger og sidevisninger per tjeneste, én gang i døgnet. Den leter ikke etter hull, prøver ikke passord og ser ikke etter skjulte sider. Den finner derfor ikke kjente sårbarheter (CVE-er) i programvaren bak.
 - **Kan ikke sjekkes:** SSLv2, SSLv3 og gamle chiffer som RC4 og 3DES, fordi OpenSSL på serveren ikke støtter dem lenger.
 - Er en tjeneste nede, beholdes funnene til den svarer igjen. Tar du den bort fra valget, slettes de.
 - Kjøres av `linkportal-sec.timer`, og med en gang når du lagrer eller trykker **Check now** (`linkportal-sec-now.path`). Resultatet ligger i `web-check.json`.
+
+#### Kvantesikker kryptering (PQC)
+
+Trafikk som tas opp i dag, kan dekrypteres når kvantedatamaskinene blir store nok («harvest now, decrypt later»). Kortet **Quantum-safe encryption (PQC)** viser per tjeneste hva en nettleser får, og hva som mangler:
+
+| Punkt | Krav? |
+|---|---|
+| TLS 1.3 | Ja. Kvantesikker nøkkelutveksling finnes bare der |
+| Hybrid nøkkelutveksling: `X25519MLKEM768` (eller en annen med ML-KEM-768/1024), og at tjenesten faktisk velger den | Ja |
+| 256-bits chiffer | Nei, bare informasjon. NSM har AES-256 som førstevalg, men regner AES-128 som sikkert nok |
+| TLS 1.2 er fortsatt på | Nei, bare informasjon. Gamle klienter som bruker det, er ikke beskyttet |
+| Sertifikat med kvantesikker signatur | Nei, bare informasjon. Nettleserne støtter det ikke ennå, og signaturen kan ikke brukes til å dekryptere opptak |
+
+- **Ready** = nettleserne får det. **Partial** = tjenesten kan det, men velger noe annet. **Not ready** = kan det ikke, og gir et funn (lav).
+- **Målestokk:** [NSMs kryptografiske anbefalinger](https://nsm.no/kvantemigrasjon). Det finnes ingen offisiell godkjenning som heter «PQC compliant» for nettsteder. Strengere krav, som CNSA 2.0 i USA (ML-KEM-1024), sjekkes ikke, men valgt gruppe vises.
+- **Slik rettes det:** nginx og Apache trenger OpenSSL 3.5 eller nyere (Debian 13 og Ubuntu 26.04 har det). En `ssl_ecdh_curve`-linje uten `X25519MLKEM768` slår det av. Avsluttes TLS i en brannmur, lastbalanserer eller CDN, er det der det må slås på.
+- **Slik sjekkes det:** portalen sender starten på et TLS 1.3-håndtrykk og leser hva tjenesten velger. Det virker også når OpenSSL på portalserveren er for gammel til å kunne ML-KEM.
 
 ### Livssyklus (End of life)
 

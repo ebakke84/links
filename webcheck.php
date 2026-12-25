@@ -1,5 +1,5 @@
 <?php
-// Link Portal – sjekk av nettjenestene i Links sett fra portalen: sertifikat, TLS-versjoner, kryptert tilgang og sikkerhetsheadere
+// Link Portal – sjekk av nettjenestene i Links sett fra portalen: sertifikat, TLS-versjoner, kvantesikker nøkkelutveksling (PQC), kryptert tilgang og sikkerhetsheadere
 //
 // Bare det en vanlig nettleser også gjør: noen TLS-håndtrykk og inntil et par sidevisninger per tjeneste, én gang i døgnet.
 // Det testes ikke etter hull, passord eller skjulte sider. Du velger selv hvilke lenker som er med (Security → Web services),
@@ -91,6 +91,110 @@ function webc_tls(array $t, int $method, float $timeout = 6): array {
     return ['ok' => microtime(true) - $t0 > $timeout - 0.5 ? null : false, 'err' => 'no TLS connection'];
 }
 
+// ---------------------------------------------------------------------
+//  Kvantesikker nøkkelutveksling (PQC)
+// ---------------------------------------------------------------------
+// Vi sender samme slags ClientHello som nettleserne, med nøkler for både X25519MLKEM768 og X25519, og leser hvilken gruppe
+// og hvilket chiffer serveren velger. Nøklene er tilfeldige, men gyldige, og håndtrykket fullføres ikke. Derfor virker det
+// også når OpenSSL på portalserveren er for gammel til å kunne ML-KEM selv.
+const PQC_GROUPS  = [0x11EC => 'X25519MLKEM768', 0x11EB => 'SecP256r1MLKEM768', 0x11ED => 'SecP384r1MLKEM1024', 0x0201 => 'MLKEM768', 0x0202 => 'MLKEM1024'];
+const PQC_CLASSIC = [0x001D => 'X25519', 0x0017 => 'P-256', 0x0018 => 'P-384'];
+const PQC_CIPHERS = [0x1301 => 'AES-128-GCM', 0x1302 => 'AES-256-GCM', 0x1303 => 'ChaCha20-Poly1305'];
+
+/** En tilfeldig, gyldig offentlig nøkkel for ML-KEM-768 (FIPS 203): 768 tall under 3329, pakket i 12 bit, og 32 byte frø */
+function pqc_mlkem_key(): string {
+    $o = '';
+    for ($i = 0; $i < 384; $i++) { $a = random_int(0, 3328); $b = random_int(0, 3328); $o .= chr($a & 255) . chr($a >> 8 | ($b & 15) << 4) . chr($b >> 4); }
+    return $o . random_bytes(32);
+}
+/** ClientHello med gruppene i den rekkefølgen de er gitt. Uten nøkler ($keys = false) må serveren svare hvilken gruppe den vil ha (RFC 8446 4.2.8) */
+function pqc_hello(string $host, array $groups, bool $keys = true): string {
+    $v = fn(string $s, int $n) => ($n === 1 ? chr(strlen($s)) : pack('n', strlen($s))) . $s;   // lengde foran innholdet
+    $ext = fn(int $t, string $s) => pack('n', $t) . $v($s, 2);
+    $e = filter_var($host, FILTER_VALIDATE_IP) ? '' : $ext(0, $v("\0" . $v($host, 2), 2));
+    $e .= $ext(10, $v(pack('n*', ...$groups), 2));
+    $e .= $ext(13, $v(pack('n*', 0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601, 0x0807), 2));
+    $e .= $ext(16, $v($v('h2', 1) . $v('http/1.1', 1), 2)) . $ext(43, $v(pack('n', 0x0304), 1)) . $ext(45, $v("\1", 1)) ;
+    $ks = '';
+    if ($keys) foreach ($groups as $g) $ks .= match ($g) { 0x11EC => pack('n', $g) . $v(pqc_mlkem_key() . random_bytes(32), 2), 0x001D => pack('n', $g) . $v(random_bytes(32), 2), default => '' };
+    $e .= $ext(51, $v($ks, 2));
+    $b = "\3\3" . random_bytes(32) . $v(random_bytes(32), 1) . $v(pack('n*', ...array_keys(PQC_CIPHERS)), 2) . "\1\0" . $v($e, 2);
+    $hs = "\1" . substr(pack('N', strlen($b)), 1) . $b;
+    return "\x16\3\1" . $v($hs, 2);
+}
+/** Svaret: ['group' => int, 'cipher' => int], false når serveren sa nei, null når svaret ikke er forståelig */
+function pqc_answer(string $d): array|false|null {
+    if ($d === '' || $d[0] === "\x15") return false;   // lukket uten svar, eller alert
+    if (strlen($d) < 48 || $d[0] !== "\x16" || $d[5] !== "\2") return null;
+    $p = 5 + 4 + 2 + 32; $p += 1 + ord($d[$p]);
+    if (strlen($d) < $p + 5) return null;
+    $r = ['group' => 0, 'cipher' => unpack('n', $d, $p)[1]];
+    $p += 3; $end = $p + 2 + unpack('n', $d, $p)[1]; $p += 2; $v13 = false;
+    if ($end > strlen($d)) return null;
+    while ($p + 4 <= $end) {
+        ['t' => $t, 'l' => $l] = unpack('nt/nl', $d, $p); $p += 4;
+        if ($p + $l > $end) return null;
+        if ($t === 51 && $l >= 2) $r['group'] = unpack('n', $d, $p)[1];
+        if ($t === 43 && $l === 2) $v13 = unpack('n', $d, $p)[1] === 0x0304;
+        $p += $l;
+    }
+    return $v13 && $r['group'] ? $r : false;
+}
+function pqc_ask(array $t, array $groups, bool $keys = true, float $timeout = 6): array|false|null {
+    $s = @stream_socket_client('tcp://' . (str_contains($t['host'], ':') ? "[{$t['host']}]" : $t['host']) . ":{$t['port']}", $no, $err, $timeout);
+    if (!$s) return null;
+    stream_set_timeout($s, (int)$timeout);
+    @fwrite($s, pqc_hello($t['host'], $groups, $keys));
+    $d = ''; $need = 5; $t0 = microtime(true);
+    while (strlen($d) < $need && microtime(true) - $t0 < $timeout) {
+        $x = @fread($s, $need - strlen($d));
+        if ($x === false || $x === '') { if (feof($s) || stream_get_meta_data($s)['timed_out']) break; continue; }
+        $d .= $x;
+        if (strlen($d) >= 5 && $need === 5) $need = 5 + min(16640, unpack('n', $d, 3)[1]);
+    }
+    $slow = stream_get_meta_data($s)['timed_out'];
+    fclose($s);
+    return $slow ? null : pqc_answer($d);
+}
+/** Hva tjenesten gjør, eller null når det ikke kunne avgjøres. $best = beste TLS-versjon fra det vanlige håndtrykket */
+function pqc_probe(array $t, string $best): ?array {
+    if ($best !== 'TLS 1.3') return ['tls13' => false, 'group' => '', 'pq' => '', 'cipher' => ''];
+    $like = [0x11EC, ...array_keys(PQC_CLASSIC)];   // slik nettleserne spør
+    $a = pqc_ask($t, $like) ?: pqc_ask($t, $like, false);
+    if (!$a) return null;
+    $pq = PQC_GROUPS[$a['group']] ?? '';
+    if ($pq === '') {   // valgte en vanlig gruppe: kan den kvantesikker i det hele tatt?
+        $b = pqc_ask($t, array_keys(PQC_GROUPS));
+        if ($b === null) return null;
+        $pq = $b ? (PQC_GROUPS[$b['group']] ?? '') : '';
+    }
+    return ['tls13' => true, 'group' => PQC_GROUPS[$a['group']] ?? PQC_CLASSIC[$a['group']] ?? sprintf('0x%04x', $a['group']), 'pq' => $pq, 'cipher' => PQC_CIPHERS[$a['cipher']] ?? sprintf('0x%04x', $a['cipher'])];
+}
+/** ready = nettleserne får kvantesikker nøkkelutveksling, partial = tjenesten kan det, men velger det ikke, no = kan ikke */
+function pqc_state(array $q): string { return $q['pq'] === '' ? 'no' : ($q['group'] === $q['pq'] ? 'ready' : 'partial'); }
+
+/** Punktene i sjekklista: [navn, ok|bad|info, det vi så, hva som må gjøres] */
+function pqc_list(array $q): array {
+    $st = pqc_state($q); $c256 = str_contains($q['cipher'], '256') || str_starts_with($q['cipher'], 'ChaCha');
+    $l = [$q['tls13'] ? ['TLS 1.3', 'ok', 'Used.', ''] : ['TLS 1.3', 'bad', 'Not offered. Quantum-safe key exchange only exists for TLS 1.3.', 'Turn on TLS 1.3 (ssl_protocols TLSv1.2 TLSv1.3 in nginx).']];
+    $l[] = match ($st) {
+        'ready' => ['Hybrid key exchange', 'ok', "{$q['group']} is used with current browsers.", ''],
+        'partial' => ['Hybrid key exchange', 'bad', "The service supports {$q['pq']}, but chooses {$q['group']} when a browser offers both.", 'Put X25519MLKEM768 first in the list of groups, or remove the list so that the default is used.'],
+        default => ['Hybrid key exchange', 'bad', ($q['group'] !== '' ? "The service uses {$q['group']}, which a quantum computer could break. " : '') . 'X25519MLKEM768 is not supported.',
+            'Enable X25519MLKEM768 where TLS ends (web server, firewall, load balancer or CDN). nginx and Apache need OpenSSL 3.5 or newer, included in Debian 13 and Ubuntu 26.04. An ssl_ecdh_curve line without X25519MLKEM768 turns it off.'],
+    };
+    if ($q['cipher'] !== '') $l[] = $c256 ? ['256-bit cipher', 'ok', "{$q['cipher']} is used.", '']
+        : ['256-bit cipher', 'info', "{$q['cipher']} is used with current browsers. NSM prefers 256 bits, but regards 128 as secure enough, so this does not count as missing.", 'To prefer 256 bits in nginx: ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256;'];
+    if (!empty($q['tls12'])) $l[] = ['TLS 1.2', 'info', 'Still accepted. Old clients that use it are not protected against later decryption.', 'Turn it off only when no old clients need it.'];
+    $l[] = ['Certificate', 'info', 'The signature is not quantum-safe, and browsers do not support such public certificates yet. It cannot be used to decrypt recorded traffic, so it can wait.', ''];
+    return $l;
+}
+/** Funnet i Security */
+function pqc_finding(array $q): array|false {
+    $bad = array_filter(pqc_list($q), fn($x) => $x[1] === 'bad');
+    return $bad ? ['low', 'Not quantum-safe (PQC)', 'Traffic recorded today can be decrypted when large enough quantum computers exist. Missing: ' . implode(' ', array_map(fn($x) => "$x[0]: $x[2]", $bad)), implode(' ', array_column($bad, 3))] : false;
+}
+
 /** Én sidevisning uten å følge videresending. Bare headerne brukes. */
 function webc_get(string $url, bool $verify = false): array {
     $hd = []; $n = 0;
@@ -167,7 +271,7 @@ function webc_headers(array $hd, bool $https): array {
 function webc_check(array $t, array $prev = [], ?int $now = null): array {
     $now ??= time();
     $internal = webc_internal($t['host']) ?? (bool)($prev['internal'] ?? false);
-    $r = ['ts' => $now, 'ok' => false, 'err' => '', 'internal' => $internal, 'tls' => $prev['tls'] ?? null, 'cert' => $prev['cert'] ?? null, 'f' => (array)($prev['f'] ?? [])];
+    $r = ['ts' => $now, 'ok' => false, 'err' => '', 'internal' => $internal, 'tls' => $prev['tls'] ?? null, 'cert' => $prev['cert'] ?? null, 'pqc' => $prev['pqc'] ?? null, 'f' => (array)($prev['f'] ?? [])];
     $uh = str_contains($t['host'], ':') ? "[{$t['host']}]" : $t['host'];
     $def = $t['port'] === ($t['https'] ? 443 : 80);
     $url = ($t['https'] ? 'https' : 'http') . "://$uh" . ($def ? '' : ":{$t['port']}") . $t['path'];
@@ -196,6 +300,8 @@ function webc_check(array $t, array $prev = [], ?int $now = null): array {
             ? ['high', 'Only outdated encryption', "The best the service offers is $best. It was retired in 2021 (RFC 8996), and browsers refuse it.", 'Turn on TLS 1.2 and 1.3, and turn off everything older.']
             : ['medium', 'Accepts outdated TLS versions', 'The service still accepts ' . implode(' and ', $has) . ', which were retired in 2021 (RFC 8996).', 'Allow only TLS 1.2 and 1.3, for example ssl_protocols TLSv1.2 TLSv1.3 in nginx.']]);
         elseif (!in_array(null, $old, true)) $set(['tls-old' => false]);
+        $q = pqc_probe($t, $best);
+        if ($q) { $q['tls12'] = $best === 'TLS 1.3' && webc_tls($t, STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT)['ok'] === true; $r['pqc'] = $q; $set(['pqc' => pqc_finding($q)]); }
     }
 
     // Siden selv: følg videresending på samme vert, men ikke til andre tjenester
@@ -245,7 +351,8 @@ function webc_run(bool $force = false): string {
     $force = $force || webc_pending(); $start = time();
     $sel = webc_targets(); $st = (array)(webc_state()['targets'] ?? []);
     if (!$sel) return 'not set up';
-    $due = array_filter($sel, fn($t) => $force || (int)($st[$t['ref']]['tried'] ?? 0) < $start - WEBC_EVERY + 1800);
+    $due = array_filter($sel, fn($t) => $force || (int)($st[$t['ref']]['tried'] ?? 0) < $start - WEBC_EVERY + 1800
+        || ($t['https'] && !array_key_exists('pqc', (array)$st[$t['ref']])));   // sjekket før PQC kom med
     uasort($due, fn($a, $b) => (int)($st[$a['ref']]['tried'] ?? 0) <=> (int)($st[$b['ref']]['tried'] ?? 0));
     $t0 = microtime(true); $n = 0; $bad = 0;
     foreach ($due as $ref => $t) {

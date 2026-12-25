@@ -6,7 +6,7 @@
     $wopen = [];
     foreach (sec_findings(['status' => 'open']) as $x) if ($x['src'] === 'web') $wopen[$x['ref']][] = $x; ?>
 <div class="card">
-  <div class="card-head"><h2>Web services <?= help("Checks the services you choose from Links once a day, seen from the portal server: certificate (expiry, name, issuer, key), TLS versions, HSTS, access without encryption, security headers, cookies and shown software versions.\nIt only does what a browser does: a few connections and page views. It does not look for holes, try passwords or search for hidden pages.\nFindings get deadlines, acceptance and notifications like the rest of Security.") ?></h2>
+  <div class="card-head"><h2>Web services <?= help("Checks the services you choose from Links once a day, seen from the portal server: certificate (expiry, name, issuer, key), TLS versions, quantum-safe key exchange, HSTS, access without encryption, security headers, cookies and shown software versions.\nIt only does what a browser does: a few connections and page views. It does not look for holes, try passwords or search for hidden pages.\nFindings get deadlines, acceptance and notifications like the rest of Security.") ?></h2>
     <?php if ($won): ?><form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="web_now"><input type="hidden" name="t" value="web"><button class="btn small primary"<?= webc_pending() ? ' disabled' : '' ?>><?= webc_pending() ? 'Checking …' : 'Check now' ?></button></form><?php endif; ?></div>
   <?php if (!$won): ?><p class="muted">No services are checked yet. Choose them from your links below.</p><?php else: ?>
   <table class="list admin tt web-tbl" data-filter="Filter services …">
@@ -22,6 +22,21 @@
     <?php endforeach; ?></tbody>
   </table><?php endif; ?>
 </div>
+
+<?php $wq = array_filter($won, fn($x) => $x['https']);
+if ($wq): $wqn = ['ready' => 0, 'partial' => 0, 'no' => 0]; foreach ($wq as $ref => $x) if (!empty($wres[$ref]['pqc'])) $wqn[pqc_state($wres[$ref]['pqc'])]++; ?>
+<div class="card" id="pqc">
+  <h2>Quantum-safe encryption (PQC) <?= help("Someone can record encrypted traffic today and decrypt it when large enough quantum computers exist (“harvest now, decrypt later”). TLS 1.3 with the hybrid key exchange X25519MLKEM768 protects against that.\nThe portal asks the service the way a current browser does, and reads which key exchange and cipher it chooses.\nReady: browsers get quantum-safe key exchange. Partial: the service can do it, but chooses something else. Not ready: it cannot do it.") ?></h2>
+  <p class="muted small">Measured against the recommendations from NSM: TLS 1.3, and ML-KEM-768 or ML-KEM-1024 combined with a classical key exchange. There is no official “PQC compliant” approval for websites. <b><?= $wqn['ready'] ?></b> ready · <b><?= $wqn['partial'] ?></b> partial · <b><?= $wqn['no'] ?></b> not ready</p>
+  <?php foreach ($wq as $ref => $x): $q = $wres[$ref]['pqc'] ?? null; $qs = $q ? pqc_state($q) : ''; ?>
+  <details class="pqc"><summary><span class="tag <?= ['ready' => 'ok-t', 'partial' => 'warn', 'no' => 'gone'][$qs] ?? '' ?>"><?= ['ready' => 'Ready', 'partial' => 'Partial', 'no' => 'Not ready'][$qs] ?? 'Not known' ?></span> <strong><?= h($x['name']) ?></strong> <span class="muted small mono brk"><?= h($q ? implode(' · ', array_filter([$q['tls13'] ? 'TLS 1.3' : 'no TLS 1.3', $q['group'], $q['cipher']])) : $x['host']) ?></span></summary>
+    <?php if (!$q): ?><p class="muted small">The service has not been checked yet, or did not give a clear answer.</p><?php else: ?>
+    <ul class="pqc-list"><?php foreach (pqc_list($q) as [$n, $lv, $seen, $do]): ?>
+      <li><span class="tag <?= ['ok' => 'ok-t', 'bad' => 'gone', 'info' => ''][$lv] ?>"><?= ['ok' => 'OK', 'bad' => 'Missing', 'info' => 'Info'][$lv] ?></span><div><b><?= h($n) ?></b> – <?= h($seen) ?><?= $do !== '' ? '<div class="muted small brk"><b>' . ($lv === 'bad' ? 'Fix' : 'Optional') . ':</b> ' . h($do) . '</div>' : '' ?></div></li>
+    <?php endforeach; ?></ul><?php endif; ?></details>
+  <?php endforeach; ?>
+</div>
+<?php endif; ?>
 
 <div class="card" id="web-pick">
   <h2>Choose from Links</h2>

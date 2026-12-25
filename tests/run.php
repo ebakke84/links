@@ -318,6 +318,31 @@ test('web services: header rules', function () {
     eq(['headers'], $on([])); eq(['cookies'], $on($ok + ['set-cookie' => ['lang=no']])); eq(['cookies'], $on($ok + ['set-cookie' => ['PHPSESSID=1; Path=/']], false)); eq(['version'], $on($ok + ['server' => ['nginx/1.24.0']]));
     eq('https://a/x/z', webc_abs('https://a/x/y', 'z')); eq('https://a:8443/z', webc_abs('https://a:8443/x/', '/z')); eq('https://b/', webc_abs('https://a/', '//b/')); eq('https://a/z', webc_abs('https://a', 'z'));
 });
+test('web services: quantum-safe key exchange is read from the answer', function () {
+    $hrr = function (int $group, int $cipher = 0x1302, bool $v13 = true): string {
+        $e = pack('nnn', 51, 2, $group) . ($v13 ? pack('nnn', 43, 2, 0x0304) : '');
+        $b = "\3\3" . str_repeat('R', 32) . "\x20" . str_repeat('S', 32) . pack('n', $cipher) . "\0" . pack('n', strlen($e)) . $e;
+        return "\x16\3\3" . pack('n', strlen($b) + 4) . "\2" . substr(pack('N', strlen($b)), 1) . $b;
+    };
+    eq(['group' => 0x11EC, 'cipher' => 0x1301], pqc_answer($hrr(0x11EC, 0x1301))); eq(false, pqc_answer($hrr(0x11EC, 0x1301, false)), 'not TLS 1.3');
+    eq(false, pqc_answer("\x15\3\3\0\2\2\x28")); eq(false, pqc_answer('')); eq(null, pqc_answer('HTTP/1.1 400 Bad Request' . str_repeat(' ', 60))); eq(null, pqc_answer(substr($hrr(0x11EC), 0, -3)), 'cut off');
+    $q = fn(string $g, string $pq, string $c = 'AES-256-GCM', bool $v = true) => ['tls13' => $v, 'group' => $g, 'pq' => $pq, 'cipher' => $c];
+    eq(['ready', 'partial', 'no', 'no'], array_map('pqc_state', [$q('X25519MLKEM768', 'X25519MLKEM768'), $q('X25519', 'X25519MLKEM768'), $q('X25519', ''), $q('', '', '', false)]));
+    eq(false, pqc_finding($q('X25519MLKEM768', 'X25519MLKEM768', 'AES-128-GCM')), '128 bits is information, not a finding');
+    eq('low', pqc_finding($q('X25519', ''))[0]); eq(true, str_contains(pqc_finding($q('', '', '', false))[2], 'TLS 1.3: Not offered'));
+});
+test('web services: a real TLS 1.3 server answers the question about key exchange', function () {
+    global $dir;
+    $k = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']); $c = openssl_csr_sign(openssl_csr_new(['commonName' => 'localhost'], $k), null, $k, 5);
+    openssl_x509_export($c, $x); openssl_pkey_export($k, $y); file_put_contents("$dir/pqc.pem", $x . $y);
+    $code = '$c = stream_context_create(["ssl" => ["local_cert" => $argv[1]]]); $s = stream_socket_server("ssl://127.0.0.1:0", $n, $e, STREAM_SERVER_BIND | STREAM_SERVER_LISTEN, $c); fwrite(STDOUT, stream_socket_get_name($s, false) . "\n"); while (true) { $x = @stream_socket_accept($s, 30); if ($x) fclose($x); }';
+    $srv = proc_open([PHP_BINARY, '-r', $code, '--', "$dir/pqc.pem"], [1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $p);
+    try {
+        $t = webc_target(['id' => 'x', 'title' => 'x', 'url' => 'https://' . trim((string)fgets($p[1])) . '/']);
+        $q = pqc_probe($t, 'TLS 1.3');
+        eq(true, $q !== null && $q['tls13'] && str_contains($q['cipher'], 'AES')); eq(OPENSSL_VERSION_NUMBER >= 0x30500000 ? 'ready' : 'no', pqc_state($q));
+    } finally { proc_terminate($srv, 9); proc_close($srv); }
+});
 test('web services: findings follow the service – kept when it is away, resolved when fixed, gone when deselected', function () {
     $links = [['id' => 'w1', 'title' => 'Web', 'url' => 'https://127.0.0.1:1/x', 'client' => 'Oslo'], ['id' => 'w2', 'title' => 'Same', 'url' => 'https://127.0.0.1:1/y'], ['id' => 'w3', 'title' => 'SSH', 'url' => 'ssh://127.0.0.1']];
     write_json('links.json', ['links' => $links]);

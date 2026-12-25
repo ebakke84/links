@@ -2106,6 +2106,12 @@ a.att-go { cursor:pointer; }
 .web-pick-bar { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:6px; }
 .web-pick { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:8px 18px; }
 .web-pick .web-host { display:block; }
+.pqc { border-top:1px solid var(--line); }
+.pqc summary { padding:11px 0; cursor:pointer; }
+.pqc summary .tag { display:inline-block; min-width:74px; margin:0 6px 0 2px; text-align:center; }
+.pqc-list { list-style:none; margin:0 0 12px; padding:0; display:grid; gap:10px; }
+.pqc-list li { display:flex; gap:10px; align-items:flex-start; font-size:13.5px; line-height:1.5; }
+.pqc-list .tag { flex:none; min-width:62px; margin:1px 0 0; text-align:center; }
 @media (max-width:760px) {
   .web-tbl, .web-tbl tbody { display:block; } .web-tbl thead { display:none; }
   .web-tbl tr { display:block; padding:12px 0; border-bottom:1px solid var(--line); } .web-tbl tr[hidden] { display:none; } .web-tbl tr:last-child { border-bottom:0; }
