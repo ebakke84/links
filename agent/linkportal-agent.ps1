@@ -15,6 +15,9 @@
   Plain http:// requires -AllowHttp.
   Signed updates: -SignFp FINGERPRINT pins the portal signing key (see Add agent); without it the key is pinned on first use.
 
+  For servers that cannot reach the portal, the portal can connect to the agent instead: choose it under "Add agent" and run
+  the install file from there (-Install -Pull). The agent then listens on one TCP port and never calls the portal.
+
   Other options:  -Run (send now)   -Poll (what the task runs)   -Print (show the report)   -Uninstall
 #>
 [CmdletBinding()]
@@ -30,11 +33,17 @@ param(
     [switch]$Insecure,
     [string]$CaSha256 = '',
     [string]$SignFp = '',
-    [switch]$AllowHttp
+    [switch]$AllowHttp,
+    [switch]$Pull,
+    [string]$Id = '',
+    [int]$Port = 0,
+    [string]$Allow = '',
+    [string]$Secret = '',
+    [string]$SignKeyFile = ''
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = 13
+$AgentVersion = 14
 $Dir      = Join-Path $env:ProgramData 'LinkPortalAgent'
 $ConfFile = Join-Path $Dir 'agent.conf'
 $Script   = Join-Path $Dir 'linkportal-agent.ps1'
@@ -100,12 +109,12 @@ function Test-Signed([string]$file, [string]$uri) {
     finally { Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue }
 }
 
-function Clean($s) {
+function ConvertTo-Cell($s) {
     if ($null -eq $s) { return '' }
     return (([string]$s) -replace '[\t\r\n]+', ' ').Trim()
 }
 function Row { param([Parameter(ValueFromRemainingArguments = $true)] $Fields)
-    return (($Fields | ForEach-Object { Clean $_ }) -join "`t")
+    return (($Fields | ForEach-Object { ConvertTo-Cell $_ }) -join "`t")
 }
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -145,6 +154,7 @@ function Install-PortalCA([string]$base, [string]$fp) {
     Write-Log 'the portal CA was added to Trusted Root Certification Authorities'
 }
 function Get-Transport($c) {
+    if ($c['PULL'] -eq '1') { return 'portal' }
     if ($c['URL'] -notlike 'https://*') { return 'http' }
     if ($c['INSECURE'] -eq '1') { return 'https-unverified' }
     if ($c['CA_SHA256'] -and (Test-PortalCA $c['CA_SHA256'])) { return 'https-pinned' }
@@ -185,6 +195,10 @@ function Read-Conf {
         $i = $l.IndexOf('=')
         if ($i -gt 0) { $c[$l.Substring(0, $i)] = $l.Substring($i + 1) }
     }
+    if ($c['PULL'] -eq '1') {
+        if ($c['SECRET'] -notmatch '^[a-f0-9]{64}$' -or $c['ID'] -notmatch '^[a-f0-9]{12}$' -or -not $c['PORT']) { throw "$ConfFile is incomplete - run the install file from the portal again." }
+        return $c
+    }
     if (-not $c['URL'] -or -not $c['TOKEN']) { throw "$ConfFile is incomplete - run -Install again." }
     return $c
 }
@@ -218,23 +232,23 @@ function Get-Meta {
     try { $last = Get-HotFix -ErrorAction Stop | Where-Object { $_.InstalledOn } | Sort-Object InstalledOn -Descending | Select-Object -First 1 } catch { }
 
     $lines = @('@meta')
-    $lines += 'hostname=' + (Clean $env:COMPUTERNAME.ToLower())
-    $lines += 'fqdn=' + (Clean ($cs.DNSHostName + $(if ($cs.PartOfDomain) { '.' + $cs.Domain } else { '' }))).ToLower()
+    $lines += 'hostname=' + (ConvertTo-Cell $env:COMPUTERNAME.ToLower())
+    $lines += 'fqdn=' + (ConvertTo-Cell ($cs.DNSHostName + $(if ($cs.PartOfDomain) { '.' + $cs.Domain } else { '' }))).ToLower()
     $lines += 'os_family=windows'
     $lines += 'os_id=windows'
-    $lines += 'os_name=' + (Clean ("{0} {1}" -f $os.Caption.Replace('Microsoft ', ''), $disp))
-    $lines += 'os_version=' + (Clean $os.Version)
-    $lines += 'os_build=' + (Clean $os.BuildNumber)
-    $lines += 'os_ubr=' + (Clean $cv.UBR)
-    $lines += 'kernel=' + (Clean ('{0}.{1}' -f $os.BuildNumber, $cv.UBR))
-    $lines += 'arch=' + (Clean $os.OSArchitecture)
+    $lines += 'os_name=' + (ConvertTo-Cell ("{0} {1}" -f $os.Caption.Replace('Microsoft ', ''), $disp))
+    $lines += 'os_version=' + (ConvertTo-Cell $os.Version)
+    $lines += 'os_build=' + (ConvertTo-Cell $os.BuildNumber)
+    $lines += 'os_ubr=' + (ConvertTo-Cell $cv.UBR)
+    $lines += 'kernel=' + (ConvertTo-Cell ('{0}.{1}' -f $os.BuildNumber, $cv.UBR))
+    $lines += 'arch=' + (ConvertTo-Cell $os.OSArchitecture)
     $lines += 'uptime=' + [int]((Get-Date) - $os.LastBootUpTime).TotalSeconds
-    $lines += 'virt=' + (Clean ('{0} {1}' -f $cs.Manufacturer, $cs.Model))
-    $lines += 'cpu=' + (Clean ('{0} ({1} cores)' -f $cpu.Name, $cs.NumberOfLogicalProcessors))
+    $lines += 'virt=' + (ConvertTo-Cell ('{0} {1}' -f $cs.Manufacturer, $cs.Model))
+    $lines += 'cpu=' + (ConvertTo-Cell ('{0} ({1} cores)' -f $cpu.Name, $cs.NumberOfLogicalProcessors))
     $lines += 'mem_mb=' + [int]($cs.TotalPhysicalMemory / 1MB)
     if ($sys) { $lines += 'disk_root=' + ('{0}% used of {1} GB' -f [int](100 - 100 * $sys.FreeSpace / [math]::Max(1, $sys.Size)), [int]($sys.Size / 1GB)) }
-    $lines += 'ips=' + (Clean ($ips -join ','))
-    $lines += 'domain=' + (Clean $(if ($cs.PartOfDomain) { $cs.Domain } else { 'workgroup ' + $cs.Workgroup }))
+    $lines += 'ips=' + (ConvertTo-Cell ($ips -join ','))
+    $lines += 'domain=' + (ConvertTo-Cell $(if ($cs.PartOfDomain) { $cs.Domain } else { 'workgroup ' + $cs.Workgroup }))
     $lines += 'agent_version=' + $AgentVersion
     if ($script:Conf) { $lines += 'transport=' + (Get-Transport $script:Conf) }
     $lines += 'reboot_required=' + $(if ($reboot.Count) { 1 } else { 0 })
@@ -430,8 +444,15 @@ function Invoke-Run {
     $script:Conf = $c
     $script:InsecureMode = $c['INSECURE'] -eq '1'
     if ($script:InsecureMode) { Set-Insecure }
-    if (-not (Test-Path $SignXml)) { try { Set-SignKey $c['URL'] '' } catch { } }   # portalen har fått signeringsnøkkel: fest den
+    if ($c['PULL'] -ne '1' -and -not (Test-Path $SignXml)) { try { Set-SignKey $c['URL'] '' } catch { } }   # portalen har fått signeringsnøkkel: fest den
     $report = Build-Report
+    if ($c['PULL'] -eq '1') {   # portalen henter rapporten selv
+        Write-Seal $c 'report' $report
+        Write-Log ('report ready for the portal ({0} lines)' -f ($report -split "`n").Count)
+        Set-Content -Path $LastRun -Value ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) -Encoding ASCII
+        Remove-Item -Path $ErrFile -ErrorAction SilentlyContinue
+        return
+    }
     $r = Invoke-Post ($c['URL'] + '/agent.php?a=report') $report @{ Authorization = 'Bearer ' + $c['TOKEN'] }
     switch ($r.Code) {
         200     { Write-Log ('report sent ({0} lines)' -f ($report -split "`n").Count)
@@ -443,21 +464,30 @@ function Invoke-Run {
     }
 }
 
-# Hvert 2. minutt: full rapport hvis det er gått en time, eller hvis noen har trykket «Sjekk nå»
-function Invoke-Poll {
-    $c = Read-Conf
-    $script:InsecureMode = $c['INSECURE'] -eq '1'
-    if ($script:InsecureMode) { Set-Insecure }
-    $last = 0
+function Get-LastRun {
+    $last = [long]0
     if (Test-Path $LastRun) { [void][long]::TryParse((Get-Content -Path $LastRun -Raw).Trim(), [ref]$last) }
-    if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $last -ge $Interval) { Invoke-Run; return }
-    # Livstegn til portalen: versjon, når maskinen startet, siste rapport og siste feil
+    return $last
+}
+# Livstegn til portalen: versjon, når maskinen startet, siste rapport og siste feil
+function Get-Heartbeat($c, $last) {
     $boot = 0
     try { $boot = [DateTimeOffset]::new((Get-CimInstance Win32_OperatingSystem).LastBootUpTime).ToUnixTimeSeconds() } catch { }
     $st = @("version=$AgentVersion", "boot=$boot", "last_run=$last", ('transport=' + (Get-Transport $c)))
     try { $st += 'sign=' + $(if (Test-Path $SignXml) { 'pinned ' + (Get-SignFp (Get-Content -Path $SignXml -Raw)) } else { 'none' }) } catch { }
     if (Test-Path $ErrFile) { $st += 'error=' + ((Get-Content -Path $ErrFile -Raw) -replace '[\r\n]', ' ').Trim() }
-    $r = Invoke-Post ($c['URL'] + '/agent.php?a=poll') (($st -join "`n") + "`n") @{ Authorization = 'Bearer ' + $c['TOKEN'] }
+    return (($st -join "`n") + "`n")
+}
+
+# Hvert 2. minutt: full rapport hvis det er gått en time, eller hvis noen har trykket «Sjekk nå»
+function Invoke-Poll {
+    $c = Read-Conf
+    if ($c['PULL'] -eq '1') { Invoke-PullPoll $c; return }
+    $script:InsecureMode = $c['INSECURE'] -eq '1'
+    if ($script:InsecureMode) { Set-Insecure }
+    $last = Get-LastRun
+    if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $last -ge $Interval) { Invoke-Run; return }
+    $r = Invoke-Post ($c['URL'] + '/agent.php?a=poll') (Get-Heartbeat $c $last) @{ Authorization = 'Bearer ' + $c['TOKEN'] }
     if ($r.Code -ne 200) {
         Set-Content -Path $ErrFile -Encoding UTF8 -Value ('{0} contact with the portal failed (HTTP {1}): {2}' -f [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(), $r.Code, "$($r.Body)".Substring(0, [Math]::Min(200, "$($r.Body)".Length)))
         return
@@ -494,6 +524,281 @@ function Update-Self($c, [string]$body) {
     }
 }
 
+# ---------------------------------------------------------------------------
+#  Portalen kobler til agenten (-Pull)
+# ---------------------------------------------------------------------------
+# Samme protokoll som i Linux-agenten (se kommentarene der). Lytteren er en egen liten fil som kjører som LOCAL SERVICE.
+# Den har bare nøklene til forespørsel og svar, og kan verken lese rapporten, lage en falsk en eller få noe installert.
+$PullDir  = Join-Path $env:ProgramData 'LinkPortalAgentPull'
+$PullTask = 'Link Portal Agent listener'
+$PullRule = 'LinkPortalAgent'
+
+function Get-Hex([byte[]]$b) { return ([BitConverter]::ToString($b) -replace '-', '').ToLower() }
+function Get-Sha([byte[]]$b) { $h = [Security.Cryptography.SHA256]::Create(); try { return Get-Hex $h.ComputeHash($b) } finally { $h.Dispose() } }
+function Get-PullKey($c, [string]$use) { return Get-Sha ([Text.Encoding]::ASCII.GetBytes(('linkportal-agent:{0}:{1}' -f $use, $c['SECRET']))) }
+function Get-Mac([string]$key, [byte[]]$data) {
+    $h = New-Object Security.Cryptography.HMACSHA256 (, [Text.Encoding]::ASCII.GetBytes($key))
+    try { return , $h.ComputeHash($data) } finally { $h.Dispose() }
+}
+
+# Krypter teksten til filen portalen henter (report|status). Samme format som «openssl enc -pbkdf2 -iter 1»
+function Write-Seal($c, [string]$name, [string]$text) {
+    $ms = New-Object IO.MemoryStream
+    $gz = New-Object IO.Compression.GZipStream $ms, ([IO.Compression.CompressionMode]::Compress), $true
+    $raw = [Text.Encoding]::UTF8.GetBytes($text); $gz.Write($raw, 0, $raw.Length); $gz.Dispose()
+    $plain = $ms.ToArray()
+    $salt = New-Object byte[] 8
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create(); $rng.GetBytes($salt); $rng.Dispose()
+    $pass = Get-PullKey $c 'enc'   # tilfeldig 256-bits nøkkel, så én runde PBKDF2 (= HMAC per blokk) holder
+    [byte[]]$dk = (Get-Mac $pass ([byte[]]($salt + (0, 0, 0, 1)))) + (Get-Mac $pass ([byte[]]($salt + (0, 0, 0, 2))))
+    $aes = [Security.Cryptography.Aes]::Create()
+    $aes.Mode = 'CBC'; $aes.Padding = 'PKCS7'; $aes.Key = [byte[]]$dk[0..31]; $aes.IV = [byte[]]$dk[32..47]
+    $enc = $aes.CreateEncryptor(); $ct = $enc.TransformFinalBlock($plain, 0, $plain.Length); $enc.Dispose(); $aes.Dispose()
+    $b = New-Object IO.MemoryStream
+    $m = [Text.Encoding]::ASCII.GetBytes('Salted__'); $b.Write($m, 0, 8); $b.Write($salt, 0, 8); $b.Write($ct, 0, $ct.Length)
+    [byte[]]$blob = $b.ToArray()
+    $head = 'LPB1 {0} {1}' -f $name, [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $mac = Get-Hex (Get-Mac (Get-PullKey $c 'blob') ([Text.Encoding]::ASCII.GetBytes("$head $(Get-Sha $blob)")))
+    $o = New-Object IO.MemoryStream
+    $hb = [Text.Encoding]::ASCII.GetBytes("$head $mac`n"); $o.Write($hb, 0, $hb.Length); $o.Write($blob, 0, $blob.Length)
+    $to = Join-Path $PullDir "out\$name"
+    [IO.File]::WriteAllBytes("$to.new", $o.ToArray())
+    Move-Item -Path "$to.new" -Destination $to -Force
+}
+
+function Invoke-PullPoll($c) {
+    if (Update-FromPortal $c) { return }   # ny versjon er lagt inn; den tar over ved neste kjøring
+    try {
+        if ((Get-ScheduledTask -TaskName $PullTask -ErrorAction Stop).State -ne 'Running') { Start-ScheduledTask -TaskName $PullTask; Write-Log 'started the listener again' }
+    } catch { Set-Content -Path $ErrFile -Encoding UTF8 -Value ('{0} the listener could not be started: {1}' -f [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(), $_.Exception.Message) }
+    $last = Get-LastRun
+    Write-Seal $c 'status' (Get-Heartbeat $c $last)
+    $age = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $last
+    $go = $age -ge $Interval
+    $flag = Join-Path $PullDir 'spool\run'
+    # Minst to minutter mellom: en gammel forespørsel sendt på nytt av andre skal ikke kunne belaste maskinen
+    if ((Test-Path $flag) -and $age -ge 120) {
+        Remove-Item -Path $flag -Force -ErrorAction SilentlyContinue
+        Write-Log 'the portal asked for a new check'; $go = $true
+    }
+    if ($go) { Invoke-Run; Write-Seal $c 'status' (Get-Heartbeat $c (Get-LastRun)) }
+}
+
+# Oppdatering portalen har levert til lytteren. Alt sjekkes på nytt her, med en nøkkel lytteren ikke har. $true = installert
+function Update-FromPortal($c) {
+    $in = Join-Path $PullDir 'spool\update'
+    if (-not (Test-Path $in -PathType Leaf)) { return $false }
+    $tmp = "$Script.new"
+    try {
+        if ((Get-Item $in).Length -gt 2097152) { throw 'unknown format' }
+        [byte[]]$all = [IO.File]::ReadAllBytes($in)
+        $nl = [Array]::IndexOf($all, [byte]10)
+        if ($nl -lt 1 -or $nl -gt 300) { throw 'unknown format' }
+        $line = [Text.Encoding]::ASCII.GetString($all, 0, $nl)
+        if ($line -cnotmatch '^LPU1 ([0-9]{1,6}) windows ([0-9]{1,7}) ([0-9]{1,5}) ([0-9]{1,5}) ([a-f0-9]{64})$') { throw 'unknown format' }
+        $v = [int]$Matches[1]; $ls = [int]$Matches[2]; $lg = [int]$Matches[3]; $lp = [int]$Matches[4]; $mac = $Matches[5]
+        if ($all.Length - $nl - 1 -ne $ls + $lg + $lp) { throw 'unknown format' }
+        $body = New-Object byte[] ($ls + $lg + $lp); [Array]::Copy($all, $nl + 1, $body, 0, $body.Length)
+        $head = $line.Substring(0, $line.LastIndexOf(' '))
+        if ((Get-Hex (Get-Mac (Get-PullKey $c 'upd') ([Text.Encoding]::ASCII.GetBytes("$head $(Get-Sha $body)")))) -cne $mac) { throw 'wrong key' }
+        if ($v -le $AgentVersion) { return $false }
+        $code = New-Object byte[] $ls; [Array]::Copy($body, 0, $code, 0, $ls)
+        $sig = [Text.Encoding]::ASCII.GetString($body, $ls, $lg).Trim(); $xml = [Text.Encoding]::UTF8.GetString($body, $ls + $lg, $lp)
+        [IO.File]::WriteAllBytes($tmp, $code)
+        $text = Get-Content -Path $tmp -Raw -Encoding UTF8; $errs = $null
+        [void][Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$errs)
+        if ($errs.Count -gt 0 -or $text -notmatch "(?m)^\`$AgentVersion = $v\s*$") { throw 'the script is invalid' }
+        # Portalen har fått signeringsnøkkel etter installasjonen: fest den (første bruk), som ellers
+        if (-not (Test-Path $SignXml) -and $xml -match '<RSAKeyValue>') { Set-Content -Path $SignXml -Value $xml -Encoding UTF8; Write-Log ('signed updates: pinned key ' + (Get-SignFp $xml) + ' (first use)') }
+        if (Test-Path $SignXml) {
+            $ok = $false
+            try {
+                $rsa = New-Object Security.Cryptography.RSACryptoServiceProvider
+                $rsa.FromXmlString((Get-Content -Path $SignXml -Raw))
+                $ok = [bool]$rsa.VerifyData($code, 'SHA256', [Convert]::FromBase64String($sig))
+            } catch { }
+            if (-not $ok) { throw 'the signature is missing or invalid' }
+        }
+        Move-Item -Path $tmp -Destination $Script -Force
+        Write-Log "updated from v$AgentVersion to v$v"
+        Remove-Item -Path $LastRun -Force -ErrorAction SilentlyContinue
+        & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Script -Setup | Out-Null
+        return $true
+    } catch {
+        Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
+        Write-Log "update refused: $($_.Exception.Message)"
+        Set-Content -Path $ErrFile -Encoding UTF8 -Value ('{0} update refused: {1}' -f [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(), $_.Exception.Message)
+        return $false
+    } finally { Remove-Item -Path $in -Force -ErrorAction SilentlyContinue }
+}
+
+function Set-Listener($c) {
+    foreach ($d in @($PullDir, (Join-Path $PullDir 'out'), (Join-Path $PullDir 'spool'))) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+    # SYSTEM og administratorer: alt. LOCAL SERVICE: lese her, skrive bare i spool.
+    & icacls.exe $PullDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-19:(OI)(CI)RX' | Out-Null
+    & icacls.exe (Join-Path $PullDir 'spool') /grant:r '*S-1-5-19:(OI)(CI)M' | Out-Null
+    Set-Content -Path (Join-Path $PullDir 'keys.conf') -Encoding ASCII -Value @(('ID=' + $c['ID']), ('PORT=' + $c['PORT']), ('ALLOW=' + $c['ALLOW']), ('REQ=' + (Get-PullKey $c 'req')), ('RES=' + (Get-PullKey $c 'res')))
+    Set-Content -Path (Join-Path $PullDir 'serve.ps1') -Encoding UTF8 -Value $ServeScript
+
+    $action    = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}"' -f (Join-Path $PullDir 'serve.ps1'))
+    $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-19' -LogonType ServiceAccount -RunLevel Limited
+    $settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Stop-ScheduledTask -TaskName $PullTask -ErrorAction SilentlyContinue
+    Register-ScheduledTask -TaskName $PullTask -Action $action -Trigger (New-ScheduledTaskTrigger -AtStartup) -Principal $principal -Settings $settings -Description 'Link Portal connects to this port to read the security status' -Force | Out-Null
+    Start-ScheduledTask -TaskName $PullTask
+
+    # Åpning i Windows-brannmuren, bare for denne porten (og bare fra portalen når adressen er oppgitt)
+    Remove-NetFirewallRule -Name $PullRule -ErrorAction SilentlyContinue
+    $from = @($c['ALLOW'] -split '[,\s]+' | Where-Object { $_ }); if (-not $from.Count) { $from = @('Any') }
+    New-NetFirewallRule -Name $PullRule -DisplayName 'Link Portal Agent' -Direction Inbound -Protocol TCP -LocalPort ([int]$c['PORT']) -RemoteAddress $from -Action Allow -Profile Any | Out-Null
+}
+function Remove-Listener {
+    if (-not (Test-Path $PullDir)) { return }
+    Stop-ScheduledTask -TaskName $PullTask -ErrorAction SilentlyContinue
+    try { Unregister-ScheduledTask -TaskName $PullTask -Confirm:$false -ErrorAction Stop } catch { }
+    Remove-NetFirewallRule -Name $PullRule -ErrorAction SilentlyContinue
+    Remove-Item -Path $PullDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+function Invoke-InstallPull {
+    $c = @{ PULL = '1'; ID = $Id; PORT = "$Port"; ALLOW = (($Allow -split '[,\s]+' | Where-Object { $_ }) -join ','); SECRET = $Secret; URL = ''; TOKEN = '' }
+    if ($Id -cnotmatch '^[a-f0-9]{12}$' -or $Secret -cnotmatch '^[a-f0-9]{64}$') { throw 'use the install file from the portal (Security -> Agents -> Add agent)' }
+    if ($Port -lt 1 -or $Port -gt 65535) { throw '-Port must be 1-65535' }
+    New-Item -ItemType Directory -Path $Dir -Force | Out-Null
+    & icacls.exe $Dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+    if ((Test-Path $ConfFile) -and -not (Select-String -Path $ConfFile -Pattern '^PULL=1' -Quiet)) { Write-Log 'the agent that contacted the portal from this machine is replaced (delete the old one in Security -> Agents)' }
+    if ($SignKeyFile) { $xml = Get-Content -Path $SignKeyFile -Raw; [void](Get-SignFp $xml); Set-Content -Path $SignXml -Value $xml -Encoding UTF8 }
+    if ($PSCommandPath -and ((Resolve-Path $PSCommandPath).Path -ne $Script)) { Copy-Item -Path $PSCommandPath -Destination $Script -Force }
+    Set-Content -Path $ConfFile -Encoding UTF8 -Value @('PULL', 'ID', 'PORT', 'ALLOW', 'SECRET' | ForEach-Object { "$_=" + $c[$_] })
+    Remove-Item -Path $LastRun, $ErrFile -Force -ErrorAction SilentlyContinue
+    Set-Listener $c
+    Write-Seal $c 'status' (Get-Heartbeat $c 0)
+    Register-AgentTask
+    Start-ScheduledTask -TaskName $TaskName
+    Write-Log "installed in $Dir - listening on TCP port $Port (opened in Windows Firewall)"
+    Write-Log 'the first report is being made now (the Windows Update search may take a few minutes). Forward the port to this machine, then press "Test connection" in the portal'
+}
+
+# Lytteren (skrives til LinkPortalAgentPull\serve.ps1)
+$ServeScript = @'
+# Link Portal agent - answers the portal (runs as LOCAL SERVICE; written by linkportal-agent.ps1, do not edit).
+# Says nothing at all unless the request is signed with the shared key.
+$ErrorActionPreference = 'Stop'
+$D = $PSScriptRoot
+$K = @{}
+foreach ($l in [IO.File]::ReadAllLines((Join-Path $D 'keys.conf'))) { $i = $l.IndexOf('='); if ($i -gt 0) { $K[$l.Substring(0, $i)] = $l.Substring($i + 1).Trim() } }
+$Ascii = [Text.Encoding]::ASCII
+$Allow = @($K['ALLOW'] -split '[,\s]+' | Where-Object { $_ })
+$LogFile = Join-Path $D 'spool\refused.log'
+$Sha = [Security.Cryptography.SHA256]::Create()
+
+function Hex([byte[]]$b) { return ([BitConverter]::ToString($b) -replace '-', '').ToLower() }
+function Mac([string]$key, [string]$text) {
+    $h = New-Object Security.Cryptography.HMACSHA256 (, $Ascii.GetBytes($key))
+    try { return Hex $h.ComputeHash($Ascii.GetBytes($text)) } finally { $h.Dispose() }
+}
+function Same([string]$a, [string]$b) {
+    if ($a.Length -ne $b.Length) { return $false }
+    $x = 0; for ($i = 0; $i -lt $a.Length; $i++) { $x = $x -bor ([int]$a[$i] -bxor [int]$b[$i]) }
+    return $x -eq 0
+}
+function Refuse([string]$m) {
+    try {
+        $f = New-Object IO.FileInfo $LogFile
+        if ($f.Exists -and $f.Length -gt 100000) { $f.Delete() }
+        [IO.File]::AppendAllText($LogFile, ('{0:yyyy-MM-dd HH:mm:ss} refused: {1}' -f (Get-Date), $m) + "`r`n")
+    } catch { }
+}
+function Test-Allowed([Net.IPAddress]$ip) {
+    if (-not $Allow.Count) { return $true }
+    $a = $ip.GetAddressBytes()
+    foreach ($n in $Allow) {
+        $p = $n -split '/'; $net = $null
+        if (-not [Net.IPAddress]::TryParse($p[0], [ref]$net)) { continue }
+        $b = $net.GetAddressBytes()
+        if ($a.Length -ne $b.Length) { continue }
+        $bits = $a.Length * 8; if ($p.Count -gt 1) { $bits = [int]$p[1] }
+        $ok = $true
+        for ($i = 0; $i -lt $a.Length -and $bits -gt 0; $i++) {
+            $m = 255; if ($bits -lt 8) { $m = (0xFF -shl (8 - $bits)) -band 0xFF }
+            if (($a[$i] -band $m) -ne ($b[$i] -band $m)) { $ok = $false; break }
+            $bits -= 8
+        }
+        if ($ok) { return $true }
+    }
+    return $false
+}
+function Read-Out([string]$name) {
+    $f = Join-Path $D "out\$name"
+    if (-not (Test-Path $f)) { return , (New-Object byte[] 0) }
+    $s = New-Object IO.FileStream $f, 'Open', 'Read', 'ReadWrite, Delete'
+    try { $m = New-Object IO.MemoryStream; $s.CopyTo($m); return , $m.ToArray() } finally { $s.Dispose() }
+}
+function Get-Stamp([byte[]]$b) {
+    $h = $Ascii.GetString($b, 0, [Math]::Min(100, $b.Length))
+    if ($h -match '^LPB1 [a-z]+ (\d{1,12}) ') { return [long]$Matches[1] }
+    return [long]0
+}
+# Les nøyaktig N byte innen fristen
+function Read-Exact($st, [int]$n, $clock, [int]$ms) {
+    $buf = New-Object byte[] $n; $have = 0
+    while ($have -lt $n) {
+        $left = $ms - $clock.ElapsedMilliseconds
+        if ($left -le 0) { return $null }
+        $st.ReadTimeout = [int]$left
+        $r = $st.Read($buf, $have, $n - $have)
+        if ($r -le 0) { return $null }
+        $have += $r
+    }
+    return , $buf
+}
+function Answer($client) {
+    $ip = $client.Client.RemoteEndPoint.Address
+    if ($ip.IsIPv4MappedToIPv6) { $ip = $ip.MapToIPv4() }
+    if (-not (Test-Allowed $ip)) { Refuse "$ip is not allowed"; return }
+    $st = $client.GetStream(); $st.WriteTimeout = 30000
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    # Forespørselen er én linje: LPA1 id nonce run have bodylen bodysha mac
+    $sb = New-Object Text.StringBuilder
+    while ($true) {
+        $b = Read-Exact $st 1 $clock 10000
+        if ($null -eq $b) { return }
+        if ($b[0] -eq 10) { break }
+        if ($sb.Length -ge 400) { return }
+        [void]$sb.Append([char]$b[0])
+    }
+    $q = $sb.ToString()
+    if ($q -cnotmatch '^LPA1 ([a-f0-9]{12}) ([a-f0-9]{32}) ([01]) ([0-9]{1,12}) ([0-9]{1,7}) ([a-f0-9]{64}) ([a-f0-9]{64})$') { return }
+    $id = $Matches[1]; $nonce = $Matches[2]; $run = $Matches[3]; $have = [long]$Matches[4]; $len = [int]$Matches[5]; $bsha = $Matches[6]; $mac = $Matches[7]
+    if (-not (Same (Mac $K['REQ'] $q.Substring(0, $q.LastIndexOf(' '))) $mac) -or $id -cne $K['ID']) { Refuse "wrong key from $ip"; return }
+    $spool = Join-Path $D 'spool'
+    if ($len -gt 0 -and $len -le 2097152) {
+        $body = Read-Exact $st $len $clock 45000
+        if ($null -eq $body -or (Hex $Sha.ComputeHash($body)) -cne $bsha) { return }
+        [IO.File]::WriteAllBytes((Join-Path $spool 'update.new'), $body)
+        Move-Item -Path (Join-Path $spool 'update.new') -Destination (Join-Path $spool 'update') -Force
+    }
+    if ($run -eq '1') { [IO.File]::WriteAllText((Join-Path $spool 'run'), '1') }
+    [byte[]]$s = Read-Out 'status'; [byte[]]$r = Read-Out 'report'
+    # Rapporten sendes bare når portalen har en annen enn den som ligger klar
+    if ($r.Length -and (Get-Stamp $r) -eq $have) { $r = New-Object byte[] 0 }
+    $h = 'LPA1 {0} {1} {2} {3} {4}' -f $nonce, $s.Length, $r.Length, (Hex $Sha.ComputeHash($s)), (Hex $Sha.ComputeHash($r))
+    $o = $Ascii.GetBytes("$h $(Mac $K['RES'] $h)`n")
+    $st.Write($o, 0, $o.Length)
+    if ($s.Length) { $st.Write($s, 0, $s.Length) }
+    if ($r.Length) { $st.Write($r, 0, $r.Length) }
+    $st.Flush()
+    $client.Client.Shutdown('Send')
+}
+
+$srv = [Net.Sockets.TcpListener]::Create([int]$K['PORT'])   # IPv4 og IPv6
+$srv.Start(16)
+while ($true) {
+    $c = $srv.AcceptTcpClient()
+    try { Answer $c } catch { } finally { $c.Close() }
+}
+'@
+
 # Planlagt oppgave som SYSTEM: -Poll hvert 2. minutt og ved oppstart
 function Register-AgentTask {
     $action    = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -Poll' -f $Script)
@@ -506,6 +811,7 @@ function Register-AgentTask {
 }
 
 function Invoke-Install {
+    if ($Pull) { Invoke-InstallPull; return }
     if ($Url -notmatch '^https?://') { throw '-Url https://portal is missing' }
     if (-not $Key) { throw '-Key is missing (see Security -> Agents)' }
     $base = $Url.TrimEnd('/')
@@ -533,6 +839,7 @@ function Invoke-Install {
     if ($PSCommandPath -and ((Resolve-Path $PSCommandPath).Path -ne $Script)) { Copy-Item -Path $PSCommandPath -Destination $Script -Force }
     Set-Content -Path $ConfFile -Encoding UTF8 -Value @("URL=$base", "TOKEN=$token", ('INSECURE=' + $(if ($Insecure) { 1 } else { 0 })), ('CA_SHA256=' + $CaSha256.ToUpper()))
 
+    Remove-Listener   # hvis portalen koblet til agenten før
     Register-AgentTask
     Write-Log "installed in $Dir with scheduled task '$TaskName' (every 2 minutes, full report every hour)"
     Start-ScheduledTask -TaskName $TaskName
@@ -541,6 +848,7 @@ function Invoke-Install {
 
 function Invoke-Uninstall {
     try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop } catch { }
+    Remove-Listener
     if (Test-Path $Dir) { Remove-Item -Path $Dir -Recurse -Force }
     Write-Host 'linkportal-agent: removed (delete it in Security -> Agents too)'
 }
@@ -550,7 +858,7 @@ try {
     elseif ($Uninstall) { Invoke-Uninstall }
     elseif ($Print)     { Build-Report }
     elseif ($Poll)      { Invoke-Poll }
-    elseif ($Setup)     { Register-AgentTask; Write-Log 'scheduled task updated' }
+    elseif ($Setup)     { $c = Read-Conf; if ($c['PULL'] -eq '1') { Set-Listener $c }; Register-AgentTask; Write-Log 'scheduled task updated' }
     else                { Invoke-Run }
 } catch {
     Write-Log ('error: ' + $_.Exception.Message)

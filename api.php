@@ -68,21 +68,6 @@ function spfLookups(string $record, int $depth, array &$seen): int {
     return $count;
 }
 
-// Sjekker om hostnavnet matcher SAN/CN (inkl. wildcard *.domene.no)
-function certNameMatch(string $host, array $names): bool {
-    $h = strtolower($host);
-    foreach ($names as $n) {
-        $n = strtolower($n);
-        if ($n === $h) return true;
-        if (strpos($n, '*.') === 0) {
-            $suffix = substr($n, 1);
-            if (strlen($h) > strlen($suffix) && substr($h, -strlen($suffix)) === $suffix
-                && strpos(substr($h, 0, -strlen($suffix)), '.') === false) return true;
-        }
-    }
-    return false;
-}
-
 $api    = $_GET['a'] ?? '';
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 
@@ -447,7 +432,7 @@ if ($api === 'tools') {
             'subject'     => $cn,
             'issuer'      => $issuer,
             'san'         => $san,
-            'name_match'  => certNameMatch($target, $san ?: ($cn !== '' ? [$cn] : [])),
+            'name_match'  => cert_name_match($target, $san ?: ($cn !== '' ? [$cn] : [])),
             'self_signed' => ($certinfo['issuer'] ?? null) == ($certinfo['subject'] ?? null),
             'valid_from'  => date('Y-m-d', $certinfo['validFrom_time_t']),
             'valid_to'    => date('Y-m-d', $validTo),

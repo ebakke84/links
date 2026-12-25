@@ -14,6 +14,7 @@
         $rp = $d['report'] ?? ['meta' => [], 'packages' => [], 'updates' => [], 'ports' => [], 'users' => [], 'checks' => []];
         $m  = $rp['meta'];
         $online = agent_online($ag);
+        $pull = agent_is_pull($ag);
         $contact = agent_contact($aid);
         $acc = array_filter(accepted_all(), fn($k) => str_starts_with((string)$k, "agt:$aid:"), ARRAY_FILTER_USE_KEY);
         $findings = array_filter((array)($d['findings'] ?? []), fn($f) => !isset($acc["agt:$aid:" . $f['key']]));
@@ -26,7 +27,7 @@
 if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Device and all findings (also from scans) →</a><?php endif; ?></p>
 <div class="card agent-head">
   <div class="ah-title">
-    <span class="dot <?= $online ? 'up' : 'down' ?>"></span>
+    <span class="dot <?= $online ? 'up' : ($pull && !$d && !$contact ? 'warn' : 'down') ?>"></span>
     <div>
       <h2><?= h(agent_display($ag)) ?> <span class="tag"><?= ($ag['os_family'] ?? '') === 'windows' ? 'Windows' : 'Linux' ?></span></h2>
       <div class="muted small"><?= h($m['os_name'] ?? '') ?> · last contact <?= h($ago(agent_last_contact($ag))) ?> · last report <?= h($ago($ag['last_seen'] ?? 0)) ?><?= !empty($contact['boot']) ? ' · booted ' . h(date('d.m H:i', (int)$contact['boot'])) : '' ?><?= !empty($d['processing']) ? ' · computing findings …' : '' ?></div>
@@ -35,16 +36,19 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
       <input name="name" maxlength="80" value="<?= h($ag['name'] ?? '') ?>" placeholder="Display name (optional)"><button class="btn small ghost" title="Save name"><svg class="i"><use href="#i-check"/></svg></button></form>
     <?php $pend = agent_check_pending($ag); $av = (int)($m['agent_version'] ?? 1); ?>
     <div class="ah-check" data-live="agent" data-id="<?= h($aid) ?>" data-since="<?= (int)($d['received'] ?? 0) ?>" data-pending="<?= $pend ? 1 : 0 ?>">
-      <?php if ($pend): ?><span class="dot wn pulse"></span><span id="agent-live" class="small">Waiting for the agent …</span>
+      <?php if ($pull && !$d && !$contact): ?><span class="small muted">Not installed yet – follow the steps below.</span>
+      <?php elseif ($pend): ?><span class="dot wn pulse"></span><span id="agent-live" class="small">Waiting for the agent …</span>
       <?php else: ?><form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="agent_check"><input type="hidden" name="t" value="agents"><?= $hid ?>
-        <button class="btn small primary" title="The agent sends a new report within 1–2 minutes">⟳ Check now</button></form><?= help('Asks the agent to send a new report right away, instead of waiting for the next hour. Useful right after you have updated the machine. On Linux the agent also refreshes the package lists first (apt-get update, or dnf --refresh), unless that was done in the last 10 minutes; Windows always asks Windows Update directly. The agent asks the portal every minute (Windows: every 2 minutes), so it takes 1–2 minutes. The page updates by itself.') ?><?php endif; ?>
+        <button class="btn small primary" title="The agent sends a new report within <?= $pull ? '2–4' : '1–2' ?> minutes">⟳ Check now</button></form><?= help('Asks the agent to send a new report right away, instead of waiting for the next hour. Useful right after you have updated the machine. On Linux the agent also refreshes the package lists first (apt-get update, or dnf --refresh), unless that was done in the last 10 minutes; Windows always asks Windows Update directly. The agent asks the portal every minute (Windows: every 2 minutes), so it takes 1–2 minutes. The page updates by itself.') ?><?php endif; ?>
     </div>
   </div>
   <?php $av = max($av, (int)($contact['version'] ?? 0));
-  if ($av < 2): ?><p class="flash warn small">The agent is v<?= $av ?> and cannot “Check now” or update itself. Run the install command (Add agent) once on the machine – after that it updates itself.</p>
+  $setup = $pull && !$d && !$contact;   // lagt til, men ikke installert ennå
+  if ($setup): elseif ($av < 2): ?><p class="flash warn small">The agent is v<?= $av ?> and cannot “Check now” or update itself. Run the install command (Add agent) once on the machine – after that it updates itself.</p>
   <?php elseif ($av < AGENT_LATEST): ?><p class="flash small">The agent is v<?= $av ?>, the newest is v<?= AGENT_LATEST ?>. It updates itself at the next contact with the portal (within a couple of minutes).<?= $online ? '' : ' It has no contact now – see Troubleshooting in the README to install the newest version by hand.' ?></p><?php endif; ?>
   <?php if (!empty($contact['error'])): ?><p class="flash warn small"><strong>The agent reported an error</strong> <?= h(date('d.m H:i', (int)strtok($contact['error'], ' '))) ?>: <?= h(preg_replace('/^\d+ /', '', $contact['error'])) ?></p><?php endif; ?>
-  <?php if (!$online): ?><p class="flash err small">No contact since <?= h(date('d.m H:i', agent_last_contact($ag))) ?>. Run <code>sudo /usr/local/sbin/linkportal-agent --status</code> on the machine to see why.</p><?php endif; ?>
+  <?php if (!$online && !$pull): ?><p class="flash err small">No contact since <?= h(date('d.m H:i', agent_last_contact($ag))) ?>. Run <code>sudo /usr/local/sbin/linkportal-agent --status</code> on the machine to see why.</p><?php endif; ?>
+  <?php if (!$setup): ?>
   <dl class="agent-meta">
     <div><dt>Hostname</dt><dd class="mono"><?= h($m['fqdn'] ?? $ag['hostname'] ?? '') ?></dd></div>
     <div><dt>IP</dt><dd class="mono"><?= h(str_replace(',', ', ', $m['ips'] ?? '')) ?: h($ag['ip'] ?? '') ?></dd></div>
@@ -65,7 +69,44 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
       <?php else: ?><span class="muted">unknown (agent older than v9)</span><?php endif; ?></dd></div>
     <div><dt>Agent</dt><dd>v<?= h($m['agent_version'] ?? '?') ?> · enrolled <?= h(date('d.m.Y', (int)($ag['created'] ?? 0))) ?></dd></div>
   </dl>
+  <?php endif; ?>
 </div>
+
+<?php if ($pull): $ps = pull_state($aid); $pp = $ag['pull']; $open = !$ps['ok']; $isWin = ($ag['os_family'] ?? '') === 'windows'; $hidP = $hid . '<input type="hidden" name="t" value="agents">' . csrf_field();
+  $signBad = agent_signing()['on'] && !agent_signing()['ok']; ?>
+<div class="card" id="pull">
+  <h2>The portal connects to this agent <?= help('The portal contacts the agent every minute, through a port forward in the firewall where the server is. The agent never contacts the portal. The content is encrypted, and both sides prove who they are with a key that only this agent and the portal have. Anyone else who connects gets no answer.') ?></h2>
+  <p class="small"><span class="dot <?= $ps['error'] !== '' && !$open ? 'down' : ($open ? 'warn' : 'up') ?>"></span>
+    <span class="mono"><?= h($pp['host']) ?></span> port <b><?= (int)$pp['port'] ?></b> → port <b><?= (int)$pp['lport'] ?></b> on the server
+    · <?= $ps['ok'] ? 'last answer ' . h($ago($ps['ok'])) : 'no answer yet' ?><?= $ps['tried'] ? ' · last tried ' . h($ago($ps['tried'])) : '' ?></p>
+  <?php if ($ps['error'] !== ''): ?><p class="flash <?= $open ? 'warn' : 'err' ?> small"><?= h($ps['error']) ?></p><?php endif; ?>
+  <?php if ($open): ?>
+  <ol class="steps pull-steps">
+    <li><b>Download the install file</b> and copy it to the server. It contains the key for this server, so do not share it.
+      <?php if ($signBad): ?><p class="flash warn small">The agent scripts must be signed first: run <code>./bin/sign-agent.sh</code> on your trusted machine, commit the .sig files and deploy.</p>
+      <?php else: ?><form method="post"><?= $hidP ?><input type="hidden" name="a" value="agent_pull_file"><button class="btn small primary">Download for <?= $isWin ? 'Windows' : 'Linux' ?></button></form><?php endif; ?></li>
+    <li><b>Run it on the server</b> <?= $isWin ? '(PowerShell as administrator)' : '(needs systemd, openssl and gzip)' ?>
+      <pre class="mono small code"><?= $isWin ? 'powershell -ExecutionPolicy Bypass -File .\\' : 'sudo bash ' ?><?= h(pull_file_name($ag)) ?></pre>
+      <span class="muted small"><?= $isWin ? 'The installer opens the port in Windows Firewall. Delete the file afterwards.' : 'The file deletes itself afterwards. If ufw or firewalld is on, the installer shows the command that opens the port.' ?></span></li>
+    <li><b>Forward the port in the firewall</b> where the server is: TCP <b><?= (int)$pp['port'] ?></b> on <span class="mono"><?= h($pp['host']) ?></span> → the server’s internal address, port <b><?= (int)$pp['lport'] ?></b>. Allow only the portal’s public address as source.</li>
+    <li><b>Test the connection.</b></li>
+  </ol>
+  <?php endif; ?>
+  <form method="post" class="inline"><?= $hidP ?><input type="hidden" name="a" value="agent_pull_test"><button class="btn small<?= $open ? ' primary' : '' ?>">Test connection</button></form>
+  <details class="pull-edit"><summary>Change address or create a new install file</summary>
+    <form method="post" class="pull-form"><?= $hidP ?><input type="hidden" name="a" value="agent_pull_save">
+      <label>Address <input name="host" required maxlength="253" value="<?= h($pp['host']) ?>"></label>
+      <label>Port <input name="port" required inputmode="numeric" pattern="[0-9]{1,5}" value="<?= (int)$pp['port'] ?>"></label>
+      <button class="btn small">Save address</button></form>
+    <form method="post" class="pull-form" data-confirm="Create a new install file? The portal loses contact with this agent until the new file has been run on the server."><?= $hidP ?><input type="hidden" name="a" value="agent_pull_renew">
+      <label>Port on the server <input name="lport" required inputmode="numeric" pattern="[0-9]{1,5}" value="<?= (int)$pp['lport'] ?>"></label>
+      <label>The agent answers only <input name="allow" value="<?= h(implode(', ', $pp['allow'])) ?>" placeholder="anyone with the key"></label>
+      <button class="btn small">New install file</button></form>
+    <p class="muted small">A new install file has a new key. Use it if the old file may have leaked, or to change the port or addresses on the server.</p>
+  </details>
+</div>
+<?php endif; ?>
+<?php if (!$pull || $d): // ikke satt opp ennå: ingenting å vise under ?>
 
 <div class="sev-tiles">
   <?php foreach (VULN_SEVERITIES as $s): ?>
@@ -212,15 +253,16 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
   <?php endif; ?>
 </details>
 
+<?php endif; ?>
 <div class="card danger-zone">
   <h2>Remove the agent</h2>
-  <p class="muted small">Deletes all data and revokes the token. The agent on the machine gets “unknown agent” at its next report – uninstall it with <code><?= ($ag['os_family'] ?? '') === 'windows' ? '-Uninstall' : 'linkportal-agent --uninstall' ?></code>.</p>
+  <p class="muted small"><?= $pull ? 'Deletes all data and the key, and the portal stops connecting. Remember to remove the port forward too. Uninstall the agent on the machine with' : 'Deletes all data and revokes the token. The agent on the machine gets “unknown agent” at its next report – uninstall it with' ?> <code><?= ($ag['os_family'] ?? '') === 'windows' ? '-Uninstall' : 'linkportal-agent --uninstall' ?></code>.</p>
   <form method="post" data-confirm="Delete <?= h(agent_display($ag)) ?> and all its data?"><?= csrf_field() ?><input type="hidden" name="a" value="agent_delete"><input type="hidden" name="t" value="agents"><?= $hid ?><button class="btn danger">Delete the agent</button></form>
 </div>
 
 <?php else:
     $list = agents_list();
-    $sum = agents_summary();
+    $sum = agents_summary() ?? ['total' => 0, 'offline' => 0, 'security_updates' => 0, 'counts' => array_fill_keys(VULN_SEVERITIES, 0)];
     $key = agents_enroll_key();
     $adding = isset($_GET['add']) || !$list;
     $allowNow = agents_conf()['allow']; ?>
@@ -242,12 +284,12 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
     <tbody>
     <?php foreach ($list as $ag): $dd = $ag['data'] ?? []; ?>
       <tr>
-        <td><a href="?t=agents&amp;id=<?= h($ag['id']) ?>" class="agent-link"><span class="dot <?= $ag['online'] ? 'up' : 'down' ?>"></span><strong><?= h(agent_display($ag)) ?></strong></a>
-          <?php if (($ag['name'] ?? '') !== ''): ?><span class="muted small mono"> <?= h($ag['hostname']) ?></span><?php endif; ?></td>
+        <td><a href="?t=agents&amp;id=<?= h($ag['id']) ?>" class="agent-link"><span class="dot <?= $ag['online'] ? 'up' : (agent_is_pull($ag) && !$ag['contact'] ? 'warn' : 'down') ?>"></span><strong><?= h(agent_display($ag)) ?></strong></a>
+          <?php if (($ag['name'] ?? '') !== ''): ?><span class="muted small mono"> <?= h($ag['hostname']) ?></span><?php endif; ?><?php if (agent_is_pull($ag)): ?> <span class="tag" title="The portal connects to <?= h($ag['pull']['host'] . ' port ' . $ag['pull']['port']) ?>">portal connects</span><?php endif; ?></td>
         <td class="small"><?= h(($dd['os_name'] ?? '') ?: ($ag['os'] ?? '')) ?><?= !empty($dd['eol']) && $dd['eol']['ts'] < time() ? ' <span class="tag gone">unsupported</span>' : '' ?></td>
         <td class="mono small"><?php $tp = AGENT_TRANSPORT[$ag['transport'] ?? ''] ?? null; if ($tp && $tp[0] !== 'ok'): ?><span class="tag <?= $tp[0] ?>" title="<?= h($tp[2]) ?>"><?= h($tp[1]) ?></span> <?php endif; ?><?= h($ag['ip'] ?? '') ?><?php foreach (sec_assets() as $asx) if (($asx['agent_id'] ?? '') === $ag['id']) { if (!empty($asx['links']['net'])) echo ' <span class="src-b b-net" title="Also seen in the network scan">scan</span>'; break; } ?></td>
-        <td data-v="<?= (int)$ag['contact'] ?>" class="small<?= $ag['online'] ? '' : ' bad' ?>" title="Last report: <?= h($ago($ag['last_seen'] ?? 0)) ?>"><?= h($ago($ag['contact'])) ?><?= agent_check_pending($ag) ? ' <span class="tag warn">checking …</span>' : '' ?></td>
-        <td class="nowrap" data-v="<?= array_sum(array_map(fn($s) => (int)$ag['counts'][$s] * [1, 100, 10000, 1000000][sev_rank($s) - 1], VULN_SEVERITIES)) ?>"><?php $any = false; foreach (VULN_SEVERITIES as $s): if (!$ag['counts'][$s]) continue; $any = true; ?><span class="vc-pill sev-<?= $s ?>"><b><?= (int)$ag['counts'][$s] ?></b> <?= VULN_SEV_NO[$s] ?></span> <?php endforeach; ?><?= $any ? '' : '<span class="vc-pill ok">None</span>' ?></td>
+        <td data-v="<?= (int)$ag['contact'] ?>" class="small<?= $ag['online'] || (agent_is_pull($ag) && !$ag['contact']) ? '' : ' bad' ?>" title="Last report: <?= h($ago($ag['last_seen'] ?? 0)) ?>"><?= agent_is_pull($ag) && !$ag['contact'] ? 'not connected yet' : h($ago($ag['contact'])) ?><?= agent_check_pending($ag) ? ' <span class="tag warn">checking …</span>' : '' ?></td>
+        <td class="nowrap" data-v="<?= array_sum(array_map(fn($s) => (int)$ag['counts'][$s] * [1, 100, 10000, 1000000][sev_rank($s) - 1], VULN_SEVERITIES)) ?>"><?php $any = false; foreach (VULN_SEVERITIES as $s): if (!$ag['counts'][$s]) continue; $any = true; ?><span class="vc-pill sev-<?= $s ?>"><b><?= (int)$ag['counts'][$s] ?></b> <?= VULN_SEV_NO[$s] ?></span> <?php endforeach; ?><?= $any ? '' : (agent_is_pull($ag) && !$ag['last_seen'] ? '–' : '<span class="vc-pill ok">None</span>') ?></td>
         <td class="small" data-v="<?= (int)($dd['updates_security'] ?? 0) * 100000 + (int)($dd['updates_total'] ?? 0) ?>"><?= (int)($dd['updates_security'] ?? 0) ?> sec. / <?= (int)($dd['updates_total'] ?? 0) ?><?= !empty($dd['reboot']) ? ' <span class="tag warn">reboot</span>' : '' ?></td>
       </tr>
     <?php endforeach; ?>
@@ -288,6 +330,23 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
   $fp = $tls['ca_sha256'];
   $allowHttp = $httpsOk ? '' : ' --allow-http';
 ?>
+  <?php $via = ($_GET['via'] ?? '') === 'portal'; ?>
+  <div class="seg via"><a href="?t=agents&amp;add=1"<?= $via ? '' : ' class="on"' ?>>The agent contacts the portal</a><a href="?t=agents&amp;add=1&amp;via=portal"<?= $via ? ' class="on"' : '' ?>>The portal connects to the agent</a></div>
+<?php if ($via): ?>
+  <p class="muted small">For a server that cannot reach the portal. The agent listens on one TCP port, the firewall there forwards the port to the server (NAT), and the portal connects every minute. The agent collects the same as always. Other agents are not affected.</p>
+  <?php if (!$httpsOk): ?><p class="flash warn small"><strong>The portal has no HTTPS.</strong> The install file with the key then travels unencrypted when you download it. Do it from a network you trust.</p><?php endif; ?>
+  <form method="post" class="pull-form"><?= csrf_field() ?><input type="hidden" name="a" value="agent_pull_add"><input type="hidden" name="t" value="agents"><input type="hidden" name="qs" value="t=agents&amp;add=1&amp;via=portal">
+    <label>Name <input name="name" required maxlength="80" placeholder="web01 at the customer"></label>
+    <label>System <select name="os"><option value="linux">Linux</option><option value="windows">Windows</option></select></label>
+    <label>Address the portal connects to <input name="host" required maxlength="253" autocapitalize="none" spellcheck="false" placeholder="203.0.113.10 or a hostname"></label>
+    <label>Port on that address <input name="port" required inputmode="numeric" pattern="[0-9]{1,5}" value="<?= PULL_PORT ?>"></label>
+    <label>Port on the server <input name="lport" inputmode="numeric" pattern="[0-9]{1,5}" placeholder="the same"></label>
+    <label>The agent answers only <input name="allow" autocapitalize="none" spellcheck="false" placeholder="the portal’s public IP"></label>
+    <button class="btn primary">Add</button>
+  </form>
+  <p class="muted small">“The agent answers only” is the address the <em>server</em> sees: normally the public IP of the network the portal is in. If the firewall also translates the source address, it is the firewall’s internal address. Leave it empty to accept anyone with the key – then limit the source in the firewall rule instead. Several servers behind the same address need one port each.</p>
+</div>
+<?php else: ?>
   <p class="muted small">The agent collects OS, packages/programs, pending updates, hardening, users and ports, and sends them to the portal every hour. It only needs to reach <code><?= h($url) ?>/agent.php</code>. It runs as root/SYSTEM, but never sends passwords or file contents.</p>
   <?php if (!$httpsOk): ?>
   <div class="flash err small"><strong>The portal has no HTTPS.</strong> The enrolment key, the agent tokens and all reports then travel unencrypted over the network. Set up SSL with
@@ -370,10 +429,11 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
     <textarea name="allow" rows="3" class="mono" placeholder="10.20.0.0/16&#10;172.16.5.0/24&#10;192.168.10.15"><?= h(implode("\n", $allow)) ?></textarea>
     <div class="row"><button class="btn primary">Save</button>
       <span class="muted small">One per line or comma-separated. Agents currently outside the list:
-      <?php $out = array_filter(agents_list(), fn($a) => !empty($a['ip']) && $allow && !agent_ip_allowed((string)$a['ip']));
+      <?php $out = array_filter(agents_list(), fn($a) => !empty($a['ip']) && !agent_is_pull($a) && $allow && !agent_ip_allowed((string)$a['ip']));
       echo $out ? '<b class="bad">' . h(implode(', ', array_map(fn($a) => agent_display($a) . ' (' . $a['ip'] . ')', $out))) . '</b>' : 'none'; ?></span></div>
   </form>
   <p class="muted small">This comes in addition to nginx: if the portal is behind <code>--site-allow</code>, the agent networks must also be let in there with <code>sudo ./install.sh --agent-allow …</code> (or leave <code>--agent-allow</code> empty and control everything from here if you do not use <code>--site-allow</code>).</p>
 </div>
+<?php endif; ?>
 <?php endif; ?>
 <?php endif; ?>

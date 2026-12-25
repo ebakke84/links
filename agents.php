@@ -8,7 +8,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/vuln.php';
 
 const AGENT_VERSION_MIN   = 1;
-const AGENT_LATEST        = 13;                // agentene oppdaterer seg selv når portalen har en nyere versjon
+const AGENT_LATEST        = 14;                // agentene oppdaterer seg selv når portalen har en nyere versjon
 const AGENT_ONLINE_SEC    = 3 * 3600;          // rapporterer hver time – borte etter 3 t uten rapport (agenter før v2)
 const AGENT_CONTACT_SEC   = 10 * 60;           // spør hvert minutt – borte etter 10 min uten kontakt
 const AGENT_MAX_REPORT    = 8 * 1024 * 1024;
@@ -161,7 +161,7 @@ function agent_enroll(string $key, array $meta, string $ip): array {
     agents_update(function ($d) use ($host, $meta, $ip, $token, &$id) {
         if (count($d['agents']) >= 2000) throw new RuntimeException('Too many agents', 409);
         foreach ($d['agents'] as $aid => $a) {
-            if (($a['hostname'] ?? '') === $host && ($a['os_family'] ?? '') === ($meta['os_family'] ?? '')) { $id = (string)$aid; break; }
+            if (empty($a['pull']) && ($a['hostname'] ?? '') === $host && ($a['os_family'] ?? '') === ($meta['os_family'] ?? '')) { $id = (string)$aid; break; }
         }
         $id ??= bin2hex(random_bytes(6));
         $d['agents'][$id] = array_merge($d['agents'][$id] ?? ['name' => '', 'created' => time(), 'last_seen' => 0], [
@@ -195,7 +195,7 @@ function agent_delete(string $id): void {
     agents_update(function ($d) use ($id) { unset($d['agents'][$id]); return $d; });
     @unlink(data_file(agent_file($id)));
     @unlink(data_file('agents/' . $id . '.sum.json'));
-    @unlink(data_file('agents/' . $id . '.contact.json'));
+    foreach (['.contact.json', '.pull.json', '.pull.lock'] as $x) @unlink(data_file('agents/' . $id . $x));
     unaccept_prefix('agt:' . $id . ':');
     require_once __DIR__ . '/sec_core.php';
     sec_forget('agent', $id);
@@ -206,7 +206,7 @@ function agent_rename(string $id, string $name): void {
         return $d;
     });
 }
-function agent_display(array $a): string { return ($a['name'] ?? '') !== '' ? $a['name'] : ($a['hostname'] ?? '?'); }
+function agent_display(array $a): string { return ($a['name'] ?? '') !== '' ? $a['name'] : (($a['hostname'] ?? '') ?: '?'); }
 
 // =====================================================================
 //  Rapportformat (tekst – agentene trenger verken jq eller Python)
@@ -263,12 +263,12 @@ function agent_store_report(array $agent, array $rep, string $ip): void {
     $old = agent_data($id) ?? [];
     $data = array_merge($old, ['report' => $rep, 'received' => time(), 'ip' => $ip, 'processing' => true]);
     agent_save_data($id, $data);
-    agents_update(function ($d) use ($id, $rep, $ip) {
+    agents_update(function ($d) use ($id, $rep, $ip, $agent) {
         if (!isset($d['agents'][$id])) return $d;
         $m = $rep['meta'];
         $d['agents'][$id] = array_merge($d['agents'][$id], ['last_seen' => time(), 'ip' => $ip, 'hostname' => strtolower($m['hostname']),
             'os' => $m['os_name'] ?? '', 'os_family' => $m['os_family'] ?? '', 'agent_version' => $m['agent_version'] ?? '',
-            'transport' => agent_transport($m)]);
+            'transport' => empty($agent['pull']) ? agent_transport($m) : 'portal']);
         return $d;
     });
 }
@@ -288,6 +288,7 @@ const AGENT_TRANSPORT = [
     'https-unverified' => ['warn', 'Not verified', 'Encrypted, but the agent does not verify the certificate (--insecure). Reinstall with the command under “Add agent”, and it is verified against the portal CA.'],
     'https-pinned'     => ['ok',   'Portal CA', 'Encrypted, and the certificate is verified against the portal’s own CA.'],
     'https'            => ['ok',   'HTTPS', 'Encrypted and the certificate is verified.'],
+    'portal'           => ['ok',   'Portal connects', 'The portal connects to the agent through a port forward. The content is encrypted (AES-256) and both sides prove who they are with a key only this agent and the portal have.'],
 ];
 // ---------------------------------------------------------------------
 //  Signerte agentoppdateringer
@@ -679,8 +680,10 @@ function agents_list(): array {
     usort($out, fn($a, $b) => strcasecmp(agent_display($a), agent_display($b)));
     return $out;
 }
+/** Uten agenter som er lagt til, men ikke installert ennå (der portalen kobler til) – de er ikke «borte» */
+function agents_active(): array { return array_values(array_filter(agents_list(), fn($a) => empty($a['pull']) || $a['contact'])); }
 function agents_summary(): ?array {
-    $list = agents_list();
+    $list = agents_active();
     if (!$list) return null;
     $c = array_fill_keys(VULN_SEVERITIES, 0); $off = 0; $upd = 0;
     foreach ($list as $a) {

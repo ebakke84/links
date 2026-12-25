@@ -140,6 +140,21 @@ function load_links(): array {
     return array_values(array_filter($d, 'is_array'));
 }
 
+// Sjekker om hostnavnet matcher SAN/CN (inkl. wildcard *.domene.no)
+function cert_name_match(string $host, array $names): bool {
+    $h = strtolower($host);
+    foreach ($names as $n) {
+        $n = strtolower($n);
+        if ($n === $h) return true;
+        if (strpos($n, '*.') === 0) {
+            $suffix = substr($n, 1);
+            if (strlen($h) > strlen($suffix) && substr($h, -strlen($suffix)) === $suffix
+                && strpos(substr($h, 0, -strlen($suffix)), '.') === false) return true;
+        }
+    }
+    return false;
+}
+
 /** Kutter en UTF-8-streng til maks $max tegn (uten å kreve mbstring) */
 function str_cut(string $s, int $max): string {
     return preg_match('/^.{0,' . $max . '}/us', $s, $m) ? $m[0] : substr($s, 0, $max);
@@ -494,7 +509,7 @@ const LOG_ACTIONS = [
     'scan_now' => 'Scan started manually', 'scan_stop' => 'Scan stopped', 'device_name' => 'Device name set',
     'accept' => 'Finding accepted', 'unaccept' => 'Acceptance removed', 'f_bulk' => 'Findings accepted/reopened', 'f_note' => 'Note/owner on finding',
     'asset_save' => 'Device saved', 'asset_delete' => 'Device removed',
-    'agent_rename' => 'Agent renamed', 'agent_delete' => 'Agent deleted', 'agent_check' => '“Check now” on agent', 'agent_allow' => 'Allowed networks for agents changed', 'agent_rotate' => 'New enrolment key for agents',
+    'agent_rename' => 'Agent renamed', 'agent_delete' => 'Agent deleted', 'agent_pull_add' => 'Agent added (the portal connects)', 'agent_pull_save' => 'Agent address changed', 'agent_pull_renew' => 'New install file for agent', 'agent_pull_file' => 'Install file for agent downloaded', 'agent_pull_test' => 'Connection to agent tested', 'agent_check' => '“Check now” on agent', 'agent_allow' => 'Allowed networks for agents changed', 'agent_rotate' => 'New enrolment key for agents',
     'sla_save' => 'Deadlines saved', 'notify_save' => 'Notifications saved', 'notify_test' => 'Test notification sent', 'feeds_save' => 'KEV/EPSS options saved', 'feeds_now' => 'KEV/EPSS fetched manually',
     'sync_now' => 'Security synced manually', 'customer_add' => 'Customer added', 'customer_delete' => 'Customer removed', 'site_add' => 'Site added', 'site_save' => 'Site saved', 'site_delete' => 'Site removed',
     'news_seen' => "What's new read",
@@ -502,6 +517,7 @@ const LOG_ACTIONS = [
     'unifi_save' => 'UniFi controller saved', 'unifi_delete' => 'UniFi controller removed', 'unifi_test' => 'UniFi controller tested', 'unifi_settings' => 'UniFi settings saved',
     'meraki_save' => 'Meraki account saved', 'meraki_delete' => 'Meraki account removed', 'meraki_test' => 'Meraki account tested', 'meraki_settings' => 'Meraki settings saved',
     'vendor_save' => 'Vendor vulnerability settings saved', 'vendor_now' => 'Vendor vulnerabilities checked manually', 'mail_save' => 'E-mail settings saved', 'mail_test' => 'Test e-mail sent',
+    'web_save' => 'Web services to check saved', 'web_now' => 'Web services checked manually', 'web_srv' => 'Server type saved',
     'mon_maint_add' => 'Maintenance window added', 'mon_maint_delete' => 'Maintenance window removed',
     'mon_pick' => 'Services from the network scan added to monitoring', 'mon_settings' => 'Monitoring settings saved', 'mon_run' => 'Monitoring run manually',
 ];

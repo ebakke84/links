@@ -454,7 +454,7 @@ $railStatus = [
 ];
 require_once __DIR__ . '/agents.php';
 require_once __DIR__ . '/backup.php';
-$rAg = agents_list(); $rAgOn = count(array_filter($rAg, fn($x) => $x['online']));
+$rAg = agents_active(); $rAgOn = count(array_filter($rAg, fn($x) => $x['online']));
 $rBk = fullbk_list()[0] ?? null; $rBkc = fullbk_conf();
 $rDnsSvc = null;
 foreach ($sm['svcs'] as $sv) if (str_starts_with($sv['id'], 'linkportal-dns')) { $rDnsSvc = $sv; break; }

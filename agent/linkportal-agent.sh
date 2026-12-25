@@ -17,10 +17,12 @@
 #   linkportal-agent --poll       (the timer) send if an hour has passed or the portal asks for it
 #   linkportal-agent --print      show the report without sending
 #   linkportal-agent --uninstall  remove the agent
+# For servers that cannot reach the portal, the portal can connect to the agent instead: choose it under Add agent and run
+# the install file from there (--install --pull). The agent then listens on one TCP port and never calls the portal.
 set -uo pipefail
 umask 077
 
-readonly AGENT_VERSION=13
+readonly AGENT_VERSION=14
 readonly CONF=/etc/linkportal-agent.conf
 readonly CAFILE=/etc/linkportal-agent-ca.crt   # portalens egen CA (--tls selfsigned) – brukes bare av agenten
 readonly SIGNPEM=/etc/linkportal-agent-sign.pem # offentlig nøkkel som oppdateringer må være signert med (festet)
@@ -31,8 +33,15 @@ readonly CRON=/etc/cron.d/linkportal-agent
 readonly APT_HOOK=/etc/apt/apt.conf.d/99linkportal-agent
 readonly STATE=/var/lib/linkportal-agent
 readonly INTERVAL=3600
+# Når portalen kobler til agenten (--pull): egen bruker, mappe og enheter for lytteren
+readonly PULL_USER=lpagent
+readonly PULL_DIR=/var/lib/linkportal-agent-pull
+readonly PULL_LIB=/usr/local/lib/linkportal-agent
+readonly PULL_SOCKET=/etc/systemd/system/linkportal-agent-listen.socket
+readonly PULL_SERVICE=/etc/systemd/system/linkportal-agent-listen@.service
 
 URL="" KEY="" TOKEN="" INSECURE=0 ALLOW_HTTP=0 CA="" SIGN_FP="" MODE=run
+PULL=0 PULL_ID="" PORT="" ALLOW="" SECRET="" SIGN_PEM=""
 
 die()  { echo "linkportal-agent: $*" >&2; [[ -d ${STATE:-/nonexistent} ]] && printf '%s %s\n' "$(date +%s)" "$*" > "$STATE/last-error" 2>/dev/null; exit 1; }
 info() { echo "linkportal-agent: $*"; }
@@ -65,7 +74,12 @@ while (($#)); do
         --ca)        CA=${2-}; shift ;;
         --sign-fp)   SIGN_FP=$(tr 'a-f' 'A-F' <<<"${2-}"); shift ;;
         --allow-http) ALLOW_HTTP=1 ;;
-        -h|--help)   sed -n '2,19p' "$0" 2>/dev/null; exit 0 ;;
+        --pull)      PULL=1 ;;                 # portalen kobler til oss; nøkkelen leses fra stdin
+        --id)        PULL_ID=${2-}; shift ;;
+        --port)      PORT=${2-}; shift ;;
+        --allow)     ALLOW=${2-}; shift ;;
+        --sign-pem)  SIGN_PEM=${2-}; shift ;;
+        -h|--help)   sed -n '2,23p' "$0" 2>/dev/null; exit 0 ;;
         *) die "unknown option: $1" ;;
     esac
     shift
@@ -80,7 +94,7 @@ HTTP_CODE=000 HTTP_BODY=""
 tls_curl() { if ((INSECURE)); then echo -k; elif [[ -s $CAFILE ]]; then echo --cacert "$CAFILE"; fi; }
 tls_wget() { if ((INSECURE)); then echo --no-check-certificate; elif [[ -s $CAFILE ]]; then echo --ca-certificate="$CAFILE"; fi; }
 transport() { # hvordan agenten snakker med portalen – vises i agentlisten
-    if [[ $URL != https://* ]]; then echo http; elif ((INSECURE)); then echo https-unverified; elif [[ -s $CAFILE ]]; then echo https-pinned; else echo https; fi
+    if ((PULL)); then echo portal; elif [[ $URL != https://* ]]; then echo http; elif ((INSECURE)); then echo https-unverified; elif [[ -s $CAFILE ]]; then echo https-pinned; else echo https; fi
 }
 http_post() { # http_post URL FIL [header ...]  → setter $HTTP_CODE og $HTTP_BODY
     local url=$1 file=$2; shift 2
@@ -110,8 +124,13 @@ load_conf() {
     [[ -r $CONF ]] || die "missing $CONF – run with --install"
     local k v
     while IFS='=' read -r k v; do
-        case $k in URL) URL=$v ;; TOKEN) TOKEN=$v ;; INSECURE) INSECURE=$v ;; ALLOW_HTTP) ALLOW_HTTP=$v ;; esac
+        case $k in URL) URL=$v ;; TOKEN) TOKEN=$v ;; INSECURE) INSECURE=$v ;; ALLOW_HTTP) ALLOW_HTTP=$v ;;
+            PULL) PULL=$v ;; ID) PULL_ID=$v ;; PORT) PORT=$v ;; ALLOW) ALLOW=$v ;; SECRET) SECRET=$v ;; esac
     done < "$CONF"
+    if [[ $PULL == 1 ]]; then
+        [[ $SECRET =~ ^[a-f0-9]{64}$ && $PULL_ID =~ ^[a-f0-9]{12}$ && $PORT =~ ^[0-9]+$ ]] || die "$CONF is incomplete – run the install file from the portal again"
+        return 0
+    fi
     [[ -n $URL && -n $TOKEN ]] || die "$CONF is incomplete – run --install again"
 }
 
@@ -308,7 +327,7 @@ build_report() {
 do_run() {
     load_conf
     mkdir -p "$STATE"
-    [[ -s $SIGNPEM ]] || pin_sign_key "" || true   # portalen har fått signeringsnøkkel: fest den (første bruk)
+    ((PULL)) || [[ -s $SIGNPEM ]] || pin_sign_key "" || true   # portalen har fått signeringsnøkkel: fest den (første bruk)
     exec 9>/run/linkportal-agent.lock
     if have flock && ! flock -n 9; then
         # Står låsen fast i over 30 min (en prosess fra en tidligere kjøring som henger), ta den over
@@ -330,6 +349,13 @@ do_run() {
     # der $f ikke finnes – «f: unbound variable» med set -u, og hver timeskjøring endte med status 1
     local f; f=$(mktemp); trap 'rm -f "${f-}"; trap - RETURN' RETURN
     build_report > "$f"
+    if ((PULL)); then   # portalen henter rapporten selv
+        step "storing the report for the portal"
+        seal report "$f" || die "could not store the report for the portal"
+        info "report ready for the portal ($(wc -l < "$f") lines)"
+        touch "$STATE/last-run"; rm -f "$STATE/last-error"
+        return 0
+    fi
     step "sending report to $URL"
     http_post "$URL/agent.php?a=report" "$f" "Authorization: Bearer $TOKEN"
     local resp=$HTTP_BODY
@@ -354,6 +380,7 @@ heartbeat() { # livstegn: versjon, oppstart, siste rapport, siste feil
 # Hvert minutt: send rapport hvis det er gått en time, eller hvis noen har trykket «Sjekk nå» i portalen
 do_poll() {
     load_conf
+    if ((PULL)); then pull_poll; return; fi
     local last=0
     [[ -f $STATE/last-run ]] && last=$(stat -c %Y "$STATE/last-run")
     if (( $(date +%s) - last >= INTERVAL )); then do_run; return; fi
@@ -416,23 +443,271 @@ self_update() {
        && grep -q "^readonly AGENT_VERSION=$latest\$" "$tmp" && verify_signed "$tmp" "$URL/agent/linkportal-agent.sh"; then
         install -m 0750 -o root -g root "$tmp" "$BIN"
         rm -f "$tmp"
-        info "updated from v$AGENT_VERSION to v$latest"
-        rm -f "$STATE/last-run"   # neste kjøring (om et minutt, med ny versjon) sender full rapport, så det nye vises med en gang
-        # Ikke kjør systemctl synkront herfra: vi kjører selv inne i linkportal-agent.service, og
-        # «systemctl enable --now» på timeren kan da vente på oss selv (henger til noen dreper den).
-        if have systemd-run && [[ -d /run/systemd/system ]]; then
-            systemd-run --quiet --no-block --collect --unit="linkportal-agent-setup-$$" --on-active=5 "$BIN" --setup >/dev/null 2>&1 \
-                || timeout 30 "$BIN" --setup >/dev/null 2>&1 || true
-        else
-            timeout 30 "$BIN" --setup >/dev/null 2>&1 || true
-        fi
+        after_update "$latest"
     else
         rm -f "$tmp"; info "found a new version (v$latest), but the download was invalid – will try again later"
     fi
 }
 
+# Når $BIN er byttet ut med versjon $1
+after_update() {
+    info "updated from v$AGENT_VERSION to v$1"
+    rm -f "$STATE/last-run"   # neste kjøring (om et minutt, med ny versjon) sender full rapport, så det nye vises med en gang
+    # Ikke kjør systemctl synkront herfra: vi kjører selv inne i linkportal-agent.service, og
+    # «systemctl enable --now» på timeren kan da vente på oss selv (henger til noen dreper den).
+    if have systemd-run && [[ -d /run/systemd/system ]]; then
+        systemd-run --quiet --no-block --collect --unit="linkportal-agent-setup-$$" --on-active=5 "$BIN" --setup >/dev/null 2>&1 \
+            || timeout 30 "$BIN" --setup >/dev/null 2>&1 || true
+    else
+        timeout 30 "$BIN" --setup >/dev/null 2>&1 || true
+    fi
+}
+
+# ---------------------------------------------------------------------------
+#  Portalen kobler til agenten (--pull)
+# ---------------------------------------------------------------------------
+# For servere som ikke når portalen. Portalen kobler til en TCP-port her (gjerne gjennom NAT) hvert minutt.
+#   - Portalen og agenten deler en tilfeldig 256-bits nøkkel. Egne nøkler for forespørsel, svar, innhold og oppdatering utledes av den.
+#   - Innholdet er kryptert med AES-256 og beskyttet med HMAC-SHA256. Den som ikke har nøkkelen, får ikke noe svar.
+#   - Lytteren er en liten egen fil som kjører som brukeren lpagent. Den har bare nøklene til forespørsel og svar, og kan
+#     verken lese rapporten, lage en falsk en eller få noe installert. Den legger ferdig krypterte filer på linja.
+#   - Alt som trenger root, gjøres av den vanlige timeren, som sjekker oppdateringer på nytt med en nøkkel lytteren ikke har.
+pull_key() { printf 'linkportal-agent:%s:%s' "$1" "$SECRET" | openssl dgst -sha256 | awk '{print $NF}'; }
+# HMAC-nøkkelen skrives som to ferdige blokker (ipad/opad), så den aldri står på en kommandolinje (synlig i ps)
+pull_pads() { # pull_pads NØKKEL FIL  (nøkkelen er 64 tegn = én blokk)
+    local i c x a="" b=""
+    for ((i = 0; i < 64; i++)); do
+        printf -v c '%d' "'${1:i:1}"
+        printf -v x '\\x%02x' $((c ^ 0x36)); a+=$x
+        printf -v x '\\x%02x' $((c ^ 0x5c)); b+=$x
+    done
+    # shellcheck disable=SC2059
+    printf "$a" > "$2.i" && printf "$b" > "$2.o"
+}
+pull_hmac() { { cat "$1.i"; cat; } | openssl dgst -sha256 -binary | { cat "$1.o"; cat; } | openssl dgst -sha256 | awk '{print $NF}'; }
+pull_sha() { openssl dgst -sha256 "$1" | awk '{print $NF}'; }
+
+# Krypter filen $2 til den portalen henter ($1 = report|status)
+seal() {
+    local d ok=1 head; d=$(mktemp -d) || return 1
+    pull_pads "$(pull_key blob)" "$d/k"; pull_key enc > "$d/p"
+    head="LPB1 $1 $(date +%s)"
+    # -iter 1: passordet er en tilfeldig 256-bits nøkkel, så det er ikke noe å gjette på
+    gzip -c "$2" | openssl enc -aes-256-cbc -salt -pbkdf2 -iter 1 -md sha256 -pass "file:$d/p" -out "$d/c" \
+        && { echo "$head $(printf '%s %s' "$head" "$(pull_sha "$d/c")" | pull_hmac "$d/k")"; cat "$d/c"; } > "$d/o" \
+        && install -m 0640 -o root -g "$PULL_USER" "$d/o" "$PULL_DIR/out/.$1.new" && mv "$PULL_DIR/out/.$1.new" "$PULL_DIR/out/$1" && ok=0
+    rm -rf "$d"
+    return $ok
+}
+last_run() { if [[ -f $STATE/last-run ]]; then stat -c %Y "$STATE/last-run"; else echo 0; fi; }
+seal_status() { local f; f=$(mktemp); heartbeat "$(last_run)" > "$f"; seal status "$f"; rm -f "$f"; }
+
+pull_poll() {
+    mkdir -p "$STATE"
+    pull_update && return 0        # ny versjon er lagt inn; den tar over om et minutt
+    if have systemctl && [[ -d /run/systemd/system ]] && ! systemctl is-active --quiet linkportal-agent-listen.socket; then
+        if timeout 20 systemctl restart linkportal-agent-listen.socket >/dev/null 2>&1; then info "started the listener on port $PORT again"
+        else printf '%s %s\n' "$(date +%s)" "the listener on port $PORT could not be started" > "$STATE/last-error"; fi
+    fi
+    seal_status
+    local age run=0; age=$(( $(date +%s) - $(last_run) ))
+    (( age >= INTERVAL )) && run=1
+    # Minst to minutter mellom: en gammel forespørsel sendt på nytt av andre skal ikke kunne belaste maskinen
+    if [[ -e $PULL_DIR/spool/run ]] && (( age >= 120 )); then
+        rm -f "$PULL_DIR/spool/run"; info "the portal asked for a new check"; run=2
+    fi
+    ((run)) || return 0
+    if ((run == 2)); then ( FRESH=1 do_run ); else ( do_run ); fi
+    seal_status
+}
+
+# Oppdatering portalen har levert til lytteren. Alt sjekkes på nytt her. 0 = installert
+pull_update() {
+    local in=$PULL_DIR/spool/update
+    [[ -f $in && ! -L $in ]] || return 1
+    local d v=0 ls lg lp mac line="" why="" re='^LPU1 ([0-9]{1,6}) linux ([0-9]{1,7}) ([0-9]{1,5}) ([0-9]{1,5}) ([a-f0-9]{64})$'
+    d=$(mktemp -d); timeout 20 head -c 2097152 "$in" > "$d/m"; rm -f "$in"
+    IFS= read -r line < <(head -c 300 "$d/m" | tr -d '\0')
+    if [[ ! $line =~ $re ]]; then why="unknown format"
+    else
+        v=$((10#${BASH_REMATCH[1]})) ls=${BASH_REMATCH[2]} lg=${BASH_REMATCH[3]} lp=${BASH_REMATCH[4]} mac=${BASH_REMATCH[5]}
+        tail -c +$((${#line} + 2)) "$d/m" > "$d/b"
+        head -c "$ls" "$d/b" > "$d/s"
+        tail -c +$((10#$ls + 1)) "$d/b" | head -c "$lg" > "$d/g"
+        tail -c +$((10#$ls + 10#$lg + 1)) "$d/b" | head -c "$lp" > "$d/pem"
+        pull_pads "$(pull_key upd)" "$d/k"
+        if [[ $(printf '%s %s' "${line% *}" "$(pull_sha "$d/b")" | pull_hmac "$d/k") != "$mac" ]]; then why="wrong key"
+        elif (( v <= AGENT_VERSION )); then rm -rf "$d"; return 1
+        elif ! head -1 "$d/s" | grep -q bash || ! bash -n "$d/s" 2>/dev/null || ! grep -q "^readonly AGENT_VERSION=$v\$" "$d/s"; then why="the script is invalid"
+        else
+            # Portalen har fått signeringsnøkkel etter installasjonen: fest den (første bruk), som ellers
+            if [[ ! -s $SIGNPEM ]] && grep -q 'BEGIN PUBLIC KEY' "$d/pem"; then
+                install -m 0644 -o root -g root "$d/pem" "$SIGNPEM"; info "signed updates: pinned key $(sign_fp "$SIGNPEM") (first use)"
+            fi
+            if [[ -s $SIGNPEM ]] && ! { openssl base64 -d -A -in "$d/g" -out "$d/sig" 2>/dev/null \
+                && openssl dgst -sha256 -verify "$SIGNPEM" -signature "$d/sig" "$d/s" >/dev/null 2>&1; }; then why="the signature is missing or invalid"; fi
+        fi
+    fi
+    if [[ -n $why ]]; then
+        rm -rf "$d"; info "update refused: $why"
+        printf '%s %s\n' "$(date +%s)" "update refused: $why" > "$STATE/last-error"
+        return 1
+    fi
+    install -m 0750 -o root -g root "$d/s" "$BIN"; rm -rf "$d"
+    after_update "$v"
+    return 0
+}
+
+pull_tools() {
+    have openssl && have gzip || die "install openssl and gzip first"
+    echo x | openssl enc -aes-256-cbc -pbkdf2 -iter 1 -md sha256 -pass pass:x >/dev/null 2>&1 || die "openssl 1.1.1 or newer is needed for the portal to connect to this agent"
+}
+# Lytteren: systemd tar imot forbindelsen og starter en liten fil som lpagent, én per forbindelse
+setup_listener() {
+    pull_tools
+    id "$PULL_USER" >/dev/null 2>&1 || useradd --system --user-group --home-dir "$PULL_DIR" --no-create-home --shell /usr/sbin/nologin "$PULL_USER" 2>/dev/null || die "could not create the user $PULL_USER"
+    install -d -m 0750 -o root -g "$PULL_USER" "$PULL_DIR" "$PULL_DIR/keys" "$PULL_DIR/out"
+    install -d -m 0700 -o "$PULL_USER" -g "$PULL_USER" "$PULL_DIR/spool"
+    install -d -m 0755 -o root -g root "$PULL_LIB"
+    pull_pads "$(pull_key req)" "$PULL_DIR/keys/req"; pull_pads "$(pull_key res)" "$PULL_DIR/keys/res"
+    echo "$PULL_ID" > "$PULL_DIR/keys/id"; tr ', ' '\n\n' <<<"$ALLOW" | grep . > "$PULL_DIR/keys/allow" || true
+    chown root:"$PULL_USER" "$PULL_DIR"/keys/*; chmod 0640 "$PULL_DIR"/keys/*
+    cat > "$PULL_LIB/serve.new" <<'EOF'
+#!/bin/bash
+# Link Portal agent – answers the portal (started by systemd for each connection, as the user lpagent).
+# Says nothing at all unless the request is signed with the shared key. Written by linkportal-agent; do not edit.
+set -uo pipefail
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+D=${LPA_DIR:-/var/lib/linkportal-agent-pull}; umask 077
+hmac() { { cat "$D/keys/$1.i"; cat; } | openssl dgst -sha256 -binary | { cat "$D/keys/$1.o"; cat; } | openssl dgst -sha256 | awk '{print $NF}'; }
+sha() { openssl dgst -sha256 "$1" | awk '{print $NF}'; }
+num() { local a b c d; IFS=. read -r a b c d <<<"$1"; echo $(( (10#$a << 24) + (10#$b << 16) + (10#$c << 8) + 10#$d )); }
+# Bare fra portalen, hvis det er satt opp slik (IPv4 med eller uten prefiks, IPv6 nøyaktig)
+if [[ -s $D/keys/allow ]]; then
+    ip=${REMOTE_ADDR-}; ip=${ip#::ffff:}; ok=0; v4='^[0-9]{1,3}(\.[0-9]{1,3}){3}$'
+    while IFS= read -r n; do
+        net=${n%/*}; bits=${n#*/}; [[ $n == */* ]] || bits=32
+        if [[ $ip =~ $v4 && $net =~ $v4 ]]; then
+            m=$(( bits == 0 ? 0 : (0xffffffff << (32 - bits)) & 0xffffffff ))
+            (( ($(num "$ip") & m) == ($(num "$net") & m) )) && ok=1
+        elif [[ $ip == "$net" ]]; then ok=1; fi
+    done < "$D/keys/allow"
+    ((ok)) || { echo "refused: ${ip:-unknown address} is not allowed" >&2; exit 0; }
+fi
+# LPA1 id nonce run have bodylen bodysha mac
+IFS= read -r -t 10 -n 400 q || exit 0
+re='^LPA1 ([a-f0-9]{12}) ([a-f0-9]{32}) ([01]) ([0-9]{1,12}) ([0-9]{1,7}) ([a-f0-9]{64}) ([a-f0-9]{64})$'
+[[ $q =~ $re ]] || exit 0
+id=${BASH_REMATCH[1]} nonce=${BASH_REMATCH[2]} run=${BASH_REMATCH[3]} have=$((10#${BASH_REMATCH[4]})) len=$((10#${BASH_REMATCH[5]})) bsha=${BASH_REMATCH[6]} mac=${BASH_REMATCH[7]}
+[[ $(printf '%s' "${q% *}" | hmac req) == "$mac" && $id == "$(cat "$D/keys/id")" ]] || { echo "refused: wrong key from ${REMOTE_ADDR-?}" >&2; exit 0; }
+T=$(mktemp -d) || exit 1; trap 'rm -rf "$T"' EXIT
+if (( len > 0 && len <= 2097152 )); then
+    timeout 45 head -c "$len" > "$T/b"
+    [[ $(sha "$T/b") == "$bsha" ]] || exit 0
+    cp "$T/b" "$D/spool/.update" && mv "$D/spool/.update" "$D/spool/update"
+fi
+[[ $run == 1 ]] && : > "$D/spool/run"
+: > "$T/s"; : > "$T/r"
+cp "$D/out/status" "$T/s" 2>/dev/null
+# Rapporten sendes bare når portalen har en annen enn den som ligger klar
+if IFS=' ' read -r _ _ ts _ < <(head -n 1 "$D/out/report" 2>/dev/null) && [[ $ts =~ ^[0-9]+$ ]] && (( ts != have )); then cp "$D/out/report" "$T/r" 2>/dev/null; fi
+h="LPA1 $nonce $(stat -c %s "$T/s") $(stat -c %s "$T/r") $(sha "$T/s") $(sha "$T/r")"
+printf '%s %s\n' "$h" "$(printf '%s' "$h" | hmac res)"
+cat "$T/s" "$T/r"
+EOF
+    chmod 0755 "$PULL_LIB/serve.new"; mv "$PULL_LIB/serve.new" "$PULL_LIB/serve"
+    cat > "$PULL_SOCKET" <<EOF
+[Unit]
+Description=Link Portal agent: the portal connects here
+
+[Socket]
+ListenStream=$PORT
+Accept=yes
+MaxConnections=32
+MaxConnectionsPerSource=8
+# Mange forbindelser på kort tid skal ikke kunne slå av lytteren
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target
+EOF
+    # Isolasjonen systemd kan gi her. I noen containere (LXC uten nesting) finnes ikke alt, og da ville lytteren ikke startet
+    local o box="" miss=""
+    for o in "ProtectSystem=strict" ProtectHome=yes PrivateTmp=yes PrivateDevices=yes PrivateNetwork=yes; do
+        if timeout 20 systemd-run --quiet --wait --collect -p "User=$PULL_USER" -p "$o" /bin/true >/dev/null 2>&1; then
+            box+="$o"$'\n'; [[ $o == ProtectSystem* ]] && box+="ReadWritePaths=$PULL_DIR/spool"$'\n'
+        else miss+=" $o"; fi
+    done
+    [[ -z $miss ]] || info "not available on this machine, so the listener runs without:$miss" >&2
+    cat > "$PULL_SERVICE" <<EOF
+[Unit]
+Description=Link Portal agent: answers the portal
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/bin/bash $PULL_LIB/serve
+User=$PULL_USER
+Group=$PULL_USER
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+SyslogIdentifier=linkportal-agent-listen
+# Avviste forsøk logges; systemds egne start/stopp-linjer hvert minutt gjør det ikke
+SyslogLevel=notice
+LogLevelMax=notice
+RuntimeMaxSec=90
+Nice=10
+TasksMax=32
+MemoryMax=128M
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+${box}
+EOF
+    chmod 0644 "$PULL_SOCKET" "$PULL_SERVICE"
+    timeout 30 systemctl daemon-reload || true
+    timeout 30 systemctl enable linkportal-agent-listen.socket >/dev/null 2>&1 || true
+    timeout 30 systemctl restart linkportal-agent-listen.socket || die "could not listen on port $PORT – is it in use? (ss -ltnp | grep :$PORT)"
+}
+remove_listener() {
+    [[ -f $PULL_SOCKET || -d $PULL_DIR ]] || return 0
+    have systemctl && systemctl disable --now linkportal-agent-listen.socket >/dev/null 2>&1
+    rm -f "$PULL_SOCKET" "$PULL_SERVICE"; rm -rf "$PULL_DIR" "$PULL_LIB"
+    id "$PULL_USER" >/dev/null 2>&1 && userdel "$PULL_USER" >/dev/null 2>&1
+    return 0
+}
+
+do_install_pull() {
+    [[ $PULL_ID =~ ^[a-f0-9]{12}$ ]] || die "--id is missing – use the install file from the portal"
+    [[ $PORT =~ ^[1-9][0-9]{0,4}$ ]] && (( PORT <= 65535 )) || die "--port must be 1–65535"
+    [[ $ALLOW =~ ^[0-9A-Fa-f.:/,\ ]*$ ]] || die "--allow is not a list of addresses"
+    have systemctl && [[ -d /run/systemd/system ]] || die "systemd is needed for the portal to connect to this agent"
+    pull_tools
+    IFS= read -r -t 20 SECRET || true
+    [[ $SECRET =~ ^[a-f0-9]{64}$ ]] || die "the key is missing – use the install file from the portal"
+    grep -q "^readonly AGENT_VERSION=$AGENT_VERSION\$" "$0" 2>/dev/null || die "run the installer as a file, not through a pipe"
+    if [[ -f $CONF ]] && ! grep -qx 'PULL=1' "$CONF"; then info "the agent that contacted the portal from this machine is replaced (delete the old one in Security → Agents)"; fi
+    if [[ -n $SIGN_PEM ]]; then
+        grep -q 'BEGIN PUBLIC KEY' "$SIGN_PEM" 2>/dev/null || die "--sign-pem is not a public key"
+        install -m 0644 -o root -g root "$SIGN_PEM" "$SIGNPEM"
+    fi
+    install -m 0750 -o root -g root "$0" "$BIN"
+    printf 'PULL=1\nID=%s\nPORT=%s\nALLOW=%s\nSECRET=%s\n' "$PULL_ID" "$PORT" "$ALLOW" "$SECRET" > "$CONF"
+    chmod 600 "$CONF"; rm -f "$CAFILE"
+    mkdir -p "$STATE"; rm -f "$STATE/last-run" "$STATE/last-error"
+    local u; u=$(setup_units) || exit 1
+    info "installed: $BIN, $CONF, $u and a listener on TCP port $PORT"
+    ( do_run ); seal_status
+    info "ready. Forward the port to this machine, then press “Test connection” in the portal."
+    local from=${ALLOW%%[, ]*}
+    if have ufw && out_has '^Status: active' ufw status; then info "ufw is on – open the port: sudo ufw allow $([[ -n $from ]] && echo "proto tcp from $from to any port $PORT" || echo "$PORT/tcp")"
+    elif have firewall-cmd && firewall-cmd --state >/dev/null 2>&1; then info "firewalld is on – open the port: sudo firewall-cmd --permanent --add-port=$PORT/tcp && sudo firewall-cmd --reload"; fi
+    return 0
+}
+
 # Timer, apt-hook (og cron uten systemd) – brukes av --install og ved selvoppdatering
 setup_units() {
+    if ((PULL)); then setup_listener; fi
     if have systemctl && [[ -d /run/systemd/system ]]; then
         cat > "$UNIT" <<EOF
 [Unit]
@@ -482,6 +757,7 @@ EOF
 }
 
 do_install() {
+    if ((PULL)); then do_install_pull; return; fi
     [[ $URL =~ ^https?:// ]] || die "--url https://portal is missing"
     [[ -n $KEY ]] || die "--key is missing (see Security → Agents)"
     URL=${URL%/}
@@ -514,6 +790,7 @@ do_install() {
     install -m 0750 -o root -g root "$tmp" "$BIN"; rm -f "$tmp"
     printf 'URL=%s\nTOKEN=%s\nINSECURE=%s\nALLOW_HTTP=%s\n' "$URL" "$TOKEN" "$INSECURE" "$ALLOW_HTTP" > "$CONF"
     chmod 600 "$CONF"
+    remove_listener   # hvis portalen koblet til agenten før
     info "installed: $BIN, $CONF and $(setup_units)"
     do_run
 }
@@ -524,6 +801,7 @@ do_uninstall() {
     fi
     rm -f "$UNIT" "$TIMER" "$CRON" "$CONF" "$BIN" "$APT_HOOK" "$CAFILE" "$SIGNPEM"
     rm -rf "$STATE"
+    remove_listener
     have systemctl && systemctl daemon-reload 2>/dev/null
     info "the agent has been removed (delete it in Security → Agents too)"
 }
@@ -531,7 +809,8 @@ do_uninstall() {
 # Feilsøking: sudo linkportal-agent --status
 do_status() {
     load_conf
-    echo "Agent        : v$AGENT_VERSION, portal $URL ($(transport))"
+    if ((PULL)); then echo "Agent        : v$AGENT_VERSION, the portal connects to TCP port $PORT${ALLOW:+ (only from $ALLOW)}"
+    else echo "Agent        : v$AGENT_VERSION, portal $URL ($(transport))"; fi
     echo "Signing      : $( [[ -s $SIGNPEM ]] && echo "pinned key $(sign_fp "$SIGNPEM" || echo ?)" || echo "no key pinned – updates are not signature-checked")"
     if have systemctl && [[ -d /run/systemd/system ]]; then
         echo "Timer        : $(systemctl is-enabled linkportal-agent.timer 2>&1) / $(systemctl is-active linkportal-agent.timer 2>&1)"
@@ -544,6 +823,12 @@ do_status() {
     echo "Last report  : $( ((last)) && date -d "@$last" '+%d.%m.%Y %H:%M:%S' || echo never)"
     [[ -s $STATE/last-step ]] && echo "Last step    : $(date -d "@$(cut -d' ' -f1 "$STATE/last-step")" '+%d.%m %H:%M:%S') – $(cut -d' ' -f2- "$STATE/last-step")"
     [[ -s $STATE/last-error ]] && echo "Last error   : $(date -d "@$(cut -d' ' -f1 "$STATE/last-error")" '+%d.%m %H:%M') – $(cut -d' ' -f2- "$STATE/last-error")"
+    if ((PULL)); then
+        echo "Listener     : $(systemctl is-enabled linkportal-agent-listen.socket 2>&1) / $(systemctl is-active linkportal-agent-listen.socket 2>&1), $(systemctl show linkportal-agent-listen.socket -p NAccepted --value 2>/dev/null) connections since it started"
+        local ref; ref=$(journalctl -t linkportal-agent-listen -n 5 --no-pager -o short-iso 2>/dev/null | grep 'refused:')
+        echo "Refused      : ${ref:-none}"
+        return 0
+    fi
     local f; f=$(mktemp); heartbeat "$last" > "$f"
     http_post "$URL/agent.php?a=poll" "$f" "Authorization: Bearer $TOKEN"; rm -f "$f"
     echo "Contact now  : HTTP $HTTP_CODE $( [[ $HTTP_CODE == 200 ]] && echo OK || echo "– ${HTTP_BODY:0:200}")"

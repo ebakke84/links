@@ -36,12 +36,14 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `backup.php`, `bin/backup.php` | Full backup av datamappen – nedlasting i Admin → Data og daglig kopi (systemd: `linkportal-backup.timer`) |
 | `offsite.php`, `bin/offsite.php` | Kryptert kopi av backupen til en annen maskin over SFTP, med prøvelesing (systemd: `linkportal-offsite.timer`) |
 | `mail.php` | E-postvarsling via SMTP (STARTTLS/TLS) |
+| `webcheck.php`, `webserver.php`, `sources/web.php`, `views/sec-web.php` | Security → Web services: sjekk av nettjenester valgt fra Links |
 | `push.php` | Pushvarsler til mobilen (ntfy eller Pushover) med stille timer |
 | `attention.php` | «Needs a look» øverst på forsiden |
 | `tlspin.php` | Husker sertifikatet til Proxmox og lokale UniFi-kontrollere når sertifikatkontrollen er av |
 | `manifest.webmanifest`, `icons/` | App-ikon og fullskjerm når portalen legges på Hjem-skjermen |
 | `fgt_vulns.php` | Kjente CVE-er i FortiOS (NVD) som kilde i Sikkerhet |
 | `unifi.php`, `bin/unifi-collect.php` | UniFi-kontrollere: forsidekort, enheter i overvåkingen og fastvarefunn (systemd: `linkportal-unifi.timer`) |
+| `agent_pull.php`, `bin/agent-pull.php` | Agenter portalen kobler til selv, hvert minutt (systemd: `linkportal-agent-pull.timer`, og `.path` ved «Check now» og «Test connection») |
 | `agent.php`, `agents.php`, `vuln.php` | Mottak fra agentene, behandling av rapporter (OSV.dev) og felles funksjoner for funn |
 | `eol.php` | Livssyklus fra endoflife.date for operativsystemene og FortiOS (innebygd tabell som reserve) |
 | `agent/` | Agentene: `linkportal-agent.sh` (Linux) og `linkportal-agent.ps1` (Windows) |
@@ -261,7 +263,7 @@ Skriptet har de samme kontrollene som UniFi Spec og stopper med en forklaring **
 | nginx | Egen fil `sites-available/linkportal`. **Bare** `index.php`, `api.php`, `admin.php`, `security.php`, `agent.php` (og agentskriptene og CA-en ved selvsignert), `style.css`, `app.js`, `theme.js`, `vendor/diff.min.js`, `manifest.webmanifest` og app-ikonene kan nås, og alt annet gir 404. App-ikonene (bare bilder) hentes uten basic auth, fordi telefonen ikke logger inn når den lager ikonet. Sikkerhetsheadere og HSTS (ved SSL), rate limiting på API og admin, og access-logg uten query-string. |
 | Basic auth | `/etc/nginx/linkportal.htpasswd` (SHA-512, root:www-data 640) |
 | Logrotate | `/etc/logrotate.d/linkportal` for PHP-feilloggen |
-| systemd-timere | `linkportal-mon.timer` (overvåking, hvert minutt), `linkportal-status.timer` (status til Admin → Status, hvert minutt), `linkportal-fgt.timer` (FortiGate, hvert minutt), `linkportal-unifi.timer` (UniFi, hvert minutt – henter etter intervallet i Admin → UniFi), `linkportal-backup.timer` (full backup, hver natt), `linkportal-offsite.timer` (kopi til en annen maskin, hver natt – gjør ingenting før det er slått på i Admin → Data), `linkportal-sec.timer` (Sikkerhet, hver time), `linkportal-tls-renew.timer` (bare med `--tls selfsigned`, hver uke) og skannerens timere (bare med `--scanner`). Se alle med `systemctl list-timers 'linkportal-*'`. |
+| systemd-timere | `linkportal-mon.timer` (overvåking, hvert minutt), `linkportal-status.timer` (status til Admin → Status, hvert minutt), `linkportal-fgt.timer` (FortiGate, hvert minutt), `linkportal-unifi.timer` (UniFi, hvert minutt – henter etter intervallet i Admin → UniFi), `linkportal-backup.timer` (full backup, hver natt), `linkportal-offsite.timer` (kopi til en annen maskin, hver natt – gjør ingenting før det er slått på i Admin → Data), `linkportal-sec.timer` (Sikkerhet, hver time, og nettjenestene én gang i døgnet), `linkportal-tls-renew.timer` (bare med `--tls selfsigned`, hver uke) og skannerens timere (bare med `--scanner`). Se alle med `systemctl list-timers 'linkportal-*'`. |
 | Kontroll | Til slutt sjekker skriptet at interne filer og datafiler **ikke** kan nås, og at siden krever innlogging. |
 
 ---
@@ -501,6 +503,72 @@ powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url https:/
 - Linux: `/usr/local/sbin/linkportal-agent`, `/etc/linkportal-agent.conf` (600), `linkportal-agent.timer` (hvert minutt; cron hvis systemd mangler) og en apt-hook i `/etc/apt/apt.conf.d/99linkportal-agent`.
 - Windows: `C:\ProgramData\LinkPortalAgent` (bare SYSTEM og administratorer har tilgang) og den planlagte oppgaven «Link Portal Agent» som SYSTEM hvert 2. minutt.
 
+### Når serveren ikke når portalen: portalen kobler til agenten
+
+Vanligvis kontakter agenten portalen. For enkelte servere kan du snu det: agenten lytter på én TCP-port, brannmuren der serveren står sender porten inn til den (NAT), og portalen kobler til hvert minutt. Andre agenter berøres ikke.
+
+1. **Security → Agents → Add agent → The portal connects to the agent.** Fyll inn navn, system, adressen portalen skal koble til (offentlig IP eller vertsnavn) og porten (forslag: 28443). «The agent answers only» er adressen *serveren* ser at portalen kommer fra, normalt den offentlige IP-en til nettet portalen står i.
+2. **Last ned installasjonsfilen** og kopier den til serveren. Den inneholder agenten og nøkkelen til denne ene serveren, så ikke del den. Den kan bare lastes ned til agenten har svart første gang.
+3. **Kjør den på serveren.** Linux: `sudo bash linkportal-agent-NAVN.sh` (krever systemd, OpenSSL 1.1.1+ og gzip; filen sletter seg selv etterpå). Windows, i PowerShell som administrator: `powershell -ExecutionPolicy Bypass -File .\linkportal-agent-NAVN.ps1` (slett filen selv).
+4. **Åpne lokalt på serveren.** Windows: installasjonen lager regelen «Link Portal Agent» i Windows-brannmuren. Linux: er ufw eller firewalld på, viser installasjonen kommandoen, men den kjører den ikke.
+5. **Lag port-forward i brannmuren**, med bare portalens offentlige adresse som kilde. Trykk så **Test connection**.
+
+Eksempel på FortiGate (bytt ut adresser, grensesnitt og navn):
+
+```
+config firewall address
+    edit "linkportal"
+        set subnet 198.51.100.7 255.255.255.255
+    next
+end
+config firewall service custom
+    edit "tcp-28443"
+        set tcp-portrange 28443
+    next
+end
+config firewall vip
+    edit "linkportal-web01"
+        set extip 203.0.113.10
+        set extintf "wan1"
+        set portforward enable
+        set extport 28443
+        set mappedip "10.0.0.10"
+        set mappedport 28443
+    next
+end
+config firewall policy
+    edit 0
+        set name "linkportal-web01"
+        set srcintf "wan1"
+        set dstintf "internal"
+        set srcaddr "linkportal"
+        set dstaddr "linkportal-web01"
+        set action accept
+        set schedule "always"
+        set service "tcp-28443"
+    next
+end
+```
+
+Flere servere bak samme adresse trenger hver sin port utvendig. Porten på serveren kan være den samme (feltet «Port on the server»).
+
+**Sikkerhet:**
+- Hver agent har sin egen tilfeldige 256-bits nøkkel. Portalen lagrer den i `agents.json` (0600), agenten i `/etc/linkportal-agent.conf` (600) eller `C:\ProgramData\LinkPortalAgent`.
+- Begge sider beviser at de har nøkkelen (HMAC-SHA256, med et nytt tilfeldig tall hver gang). Innholdet er kryptert med AES-256. Den som ikke har nøkkelen, får ikke noe svar. Protokollen er portalens egen, ikke TLS, og en nøkkel som kommer på avveie, kan også åpne trafikk noen har tatt opp før. Bytt den da med **New install file**.
+- Delen som lytter, er en egen liten fil som kjører som brukeren `lpagent` (Windows: LOCAL SERVICE). Den kan ikke lese rapporten, lage en falsk en eller få noe installert. På Linux er den også avskjermet av systemd; i containere der noe av dette ikke finnes, sier installasjonen fra om hva den kjører uten.
+- Oppdateringer leveres over samme forbindelse og sjekkes av agenten selv, både med nøkkelen og mot signaturen når du signerer.
+
+**Feilsøking:** siden til agenten viser siste feil fra tilkoblingen. På serveren viser `sudo linkportal-agent --status` om lytteren går, og hvem den har avvist (Windows: `C:\ProgramData\LinkPortalAgentPull\spool\refused.log`).
+
+| Portalen sier | Sjekk |
+|---|---|
+| `No answer from …` | Port-forward, regelen i brannmuren og den lokale brannmuren på serveren |
+| `Connection refused by …` | Kjører agenten, og går port-forward til riktig port på serveren? |
+| `… closed the connection without answering` | Er portalens adresse riktig i «The agent answers only»? Er det den siste installasjonsfilen som er kjørt? |
+| `The agent answers, but its own job has not run since …` | `systemctl status linkportal-agent.timer` på Linux, oppgaven «Link Portal Agent» på Windows |
+
+**Check now** tar 2–4 minutter her, fordi portalen først må levere beskjeden og så hente rapporten. For å bytte en agent som er installert fra før: legg den til på nytt med dette valget, kjør filen på serveren, og slett den gamle i portalen. For å gå tilbake: kjør den vanlige kommandoen fra «Add agent». Da fjernes lytteren.
+
 ### Feilsøking
 
 En agent regnes som **på nett** når portalen har hørt fra den de siste 10 minuttene. Agenten spør hvert minutt (Windows: annethvert) og sender samtidig versjon, når maskinen startet, siste rapport og siste feil. Full rapport sendes hver time. Omstarter, feil agenten melder og når kontakten kommer tilbake, havner i systemloggen (**Admin → System log**, kilde «Agenter»). Detaljsiden for agenten viser «sist kontakt», «sist rapport», når maskinen startet og siste feil.
@@ -514,7 +582,7 @@ sudo /usr/local/sbin/linkportal-agent --status
 ```
 
 ```
-Agent        : v13, portal https://portal.example.no (https-pinned)
+Agent        : v14, portal https://portal.example.no (https-pinned)
 Timer        : enabled / active
 Next         : Tue 2026-12-15 07:31:00 CET
 Last run     : Tue 2026-12-15 07:30:04 CET (status 0)
@@ -752,6 +820,7 @@ Portalen passer også på seg selv: har overvåkingen, en innsamler (FortiGate, 
 | **Findings** | Alle funn fra alle kilder i én liste. Filtrer på status, alvorlighet, kilde, kunde, lokasjon, KEV, over frist og fritekst/CVE. Velg flere og godkjenn eller gjenåpne på én gang. CSV-eksport. Hvert funn har egen side med detaljer, ansvarlig, notat og historikk |
 | **Devices** | Én enhet per maskin, satt sammen fra skann og agenter. Navn, hvor kritisk den er, lokasjon, merker og notat. Viser porter sett utenfra og porter som lytter på maskinen – og hvilke som lytter men ikke nås av skannet |
 | **Network scan** | Som før (status live, Skann nå/Stopp, mål, tidsplan), nå med kolonnen **Enhet**: har IP-en en agent, vises det med lenke og antall sikkerhetsoppdateringer; ser maskinen ut som en server/PC (SSH, RDP, SMB) uten agent, står det «ingen agent». Pluss **Sammenlign skanninger** mellom to lagrede kjøringer |
+| **Web services** | Nettjenester valgt fra **Links**, sjekket én gang i døgnet: sertifikat, TLS-versjoner, ukryptert tilgang og sikkerhetsheadere. Se [Nettjenester](#nettjenester-web-services) |
 | **Agents** | Som før, med lenke til enheten (alle funn, også fra skann) |
 | **Report** | Utskriftsvennlig rapport (Skriv ut / PDF) for en periode og eventuelt én kunde: score, sammendrag, nye og løste funn, viktigste åpne funn, enheter og akseptert risiko |
 | **Settings** | Frister, varsling (webhook og e-post), KEV/EPSS, leverandørsårbarheter (FortiOS, UniFi), kunder og lokasjoner, og hvilke kilder som er i bruk |
@@ -785,6 +854,61 @@ For hver FortiGate under **Admin → FortiGate** leses FortiOS-versjonen over SN
 - Feiler oppslaget, beholdes forrige svar – funnene blir ikke løst av en nettfeil.
 - Uten API-nøkkel tillater NVD 5 kall per 30 sekunder, som holder godt for noen få versjoner. En gratis nøkkel kan legges inn under **Security → Settings → Vendor vulnerabilities** (lagres bare i `nvd.json`, 0600).
 - Serveren må nå `services.nvd.nist.gov` (HTTPS ut). Hele listen er noen hundre CVE-er og hentes i noen få kall.
+
+### Nettjenester (Web services)
+
+**Security → Web services** sjekker tjenester du velger fra **Links**, sett fra portalserveren. Ingen er med før du velger dem. **Select all external** velger alle lenker som peker ut på internett. Velg bare tjenester du drifter selv – feil hos andre får du ikke rettet, og de trekker bare ned scoren.
+
+| Sjekk | Alvorlighet (ekstern / intern) |
+|---|---|
+| Sertifikatet er utløpt | høy |
+| Sertifikatet utløper innen 14 dager (kortlevde: når en firedel av tiden er igjen) | middels |
+| Sertifikatet gjelder et annet navn | høy / lav |
+| Selvsignert sertifikat, eller ukjent utsteder / manglende mellomsertifikat | middels / lav |
+| RSA-nøkkel under 2048 bit, eller SHA-1/MD5-signatur | middels |
+| Godtar TLS 1.0 eller 1.1 (høy hvis det er det beste tjenesten har) | middels |
+| Svarer uten kryptering | middels / lav |
+| Ikke kvantesikker nøkkelutveksling (PQC), se under | lav |
+| Mangler HSTS eller sikkerhetsheadere, informasjonskapsler uten `Secure`/`HttpOnly`, eller viser programvareversjon | lav |
+
+- **Skånsom:** noen få tilkoblinger og sidevisninger per tjeneste, én gang i døgnet. Den leter ikke etter hull, prøver ikke passord og ser ikke etter skjulte sider. Den finner derfor ikke kjente sårbarheter (CVE-er) i programvaren bak.
+- **Kan ikke sjekkes:** SSLv2, SSLv3 og gamle chiffer som RC4 og 3DES, fordi OpenSSL på serveren ikke støtter dem lenger.
+- Er en tjeneste nede, beholdes funnene til den svarer igjen. Tar du den bort fra valget, slettes de.
+- Kjøres av `linkportal-sec.timer`, og med en gang når du lagrer eller trykker **Check now** (`linkportal-sec-now.path`). Resultatet ligger i `web-check.json`.
+
+#### Kvantesikker kryptering (PQC)
+
+Trafikk som tas opp i dag, kan dekrypteres når kvantedatamaskinene blir store nok («harvest now, decrypt later»). Kortet **Quantum-safe encryption (PQC)** viser per tjeneste hva en nettleser får, og hva som mangler:
+
+| Punkt | Krav? |
+|---|---|
+| TLS 1.3 | Ja. Kvantesikker nøkkelutveksling finnes bare der |
+| Hybrid nøkkelutveksling: `X25519MLKEM768` (eller en annen med ML-KEM-768/1024), og at tjenesten faktisk velger den | Ja |
+| 256-bits chiffer | Nei, bare informasjon. NSM har AES-256 som førstevalg, men regner AES-128 som sikkert nok |
+| TLS 1.2 er fortsatt på | Nei, bare informasjon. Gamle klienter som bruker det, er ikke beskyttet |
+| Sertifikat med kvantesikker signatur | Nei, bare informasjon. Nettleserne støtter det ikke ennå, og signaturen kan ikke brukes til å dekryptere opptak |
+
+- **Ready** = nettleserne får det. **Partial** = tjenesten kan det, men velger noe annet. **Not ready** = kan det ikke, og gir et funn (lav).
+- **Målestokk:** [NSMs kryptografiske anbefalinger](https://nsm.no/kvantemigrasjon). Det finnes ingen offisiell godkjenning som heter «PQC compliant» for nettsteder. Strengere krav, som CNSA 2.0 i USA (ML-KEM-1024), sjekkes ikke, men valgt gruppe vises.
+- **Slik rettes det:** åpne tjenesten på kortet. Under **Server** står det hva den kjører, og stegene for akkurat den typen med kommandoer. Portalen endrer ingenting på serveren.
+
+| Server | Hva som trengs |
+|---|---|
+| nginx, Apache | OpenSSL 3.5 eller nyere (Ubuntu 26.04, Debian 13), og ingen `ssl_ecdh_curve` / `SSLOpenSSLConfCmd Groups` uten `X25519MLKEM768` |
+| IIS | Windows Server 2025 med KB5099536 (juli 2026) eller nyere, og `Enable-TlsEccCurve -Name "X25519_MLKEM768" -Position 0`. Eldre Windows Server kan det ikke |
+| Caddy / Traefik | Caddy 2.10 / Traefik 3.4.2 eller 2.11.26, eller nyere. På som standard |
+| HAProxy | Bygget med OpenSSL 3.5 eller AWS-LC, og `ssl-default-bind-curves` |
+| Java / Node.js | JDK 27 / Node.js 24.5 eller nyere |
+| FortiGate | FortiOS 7.6.5 for adminsiden og agentless VPN, 8.0 for virtual server |
+| CDN og skytjenester | Cloudflare, CloudFront, AWS-lastbalanserer, Azure Front Door, Akamai: innstilling hos leverandøren |
+
+- **Slik finner portalen servertypen**, sikreste kilde først:
+  1. **Agenten** på maskinen med samme IP: hvilken prosess som lytter på porten, operativsystemet og OpenSSL-versjonen. Kjører tjenesten i en container, brukes ikke OpenSSL-versjonen til verten.
+  2. **Svaret fra tjenesten** (`Server` og lignende headere). Kan være skjult, eller komme fra noe bak en proxy.
+  3. **Utstyr i portalen** med samme adresse (FortiGate, Proxmox, Synology).
+
+  Stemmer det ikke, velger du typen selv på tjenesten.
+- **Slik sjekkes det:** portalen sender starten på et TLS 1.3-håndtrykk og leser hva tjenesten velger. Det virker også når OpenSSL på portalserveren er for gammel til å kunne ML-KEM.
 
 ### Livssyklus (End of life)
 
@@ -990,7 +1114,7 @@ Gjenopprett med samme kommando som over: kopier filen tilbake til en server og k
 
 ## Lokal testing
 
-**Automatiske tester:** `php tests/run.php` kjører testene mot en midlertidig datamappe med simulert utstyr (ingen avhengigheter, bare lokale forbindelser, rører aldri ekte data). De dekker lagring og filrettigheter, avhengigheter i overvåkingen, hendelser og kvittering, Synology/Proxmox-lesing og klynger, Fleet, vakthunden, push og stille timer, «Needs a look», sertifikatlåsing, kryptert kopi av backupen, CSP-reglene og at `install.sh` tar med alle filene. GitHub kjører dem sammen med syntakssjekk på hver PR (`.github/workflows/test.yml`).
+**Automatiske tester:** `php tests/run.php` kjører testene mot en midlertidig datamappe med simulert utstyr (ingen avhengigheter, bare lokale forbindelser, rører aldri ekte data). De dekker lagring og filrettigheter, avhengigheter i overvåkingen, hendelser og kvittering, Synology/Proxmox-lesing og klynger, Fleet, vakthunden, push og stille timer, «Needs a look», sertifikatlåsing, nettjenester, kryptert kopi av backupen, CSP-reglene og at `install.sh` tar med alle filene. GitHub kjører dem sammen med syntakssjekk på hver PR (`.github/workflows/test.yml`).
 
 ```bash
 export LINKPORTAL_DATA=/tmp/linkportal-test

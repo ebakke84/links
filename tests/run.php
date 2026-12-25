@@ -295,6 +295,153 @@ test('off-site backup: only our own finished files are ever cleaned up', functio
     @unlink(data_file('offsite.json'));
 });
 
+echo "Web services\n";
+require_once "$root/webcheck.php"; require_once "$root/agents.php";
+test('web services: certificate rules', function () {
+    $now = 1800000000; $d = 86400;
+    $c = fn(array $x = []) => $x + ['validFrom_time_t' => $now - 30 * $d, 'validTo_time_t' => $now + 60 * $d, 'subject' => ['CN' => 'a.example'], 'issuer' => ['CN' => 'CA'],
+        'extensions' => ['subjectAltName' => 'DNS:a.example, DNS:*.b.example, IP Address:192.0.2.1'], 'signatureTypeSN' => 'RSA-SHA256', 'key_type' => OPENSSL_KEYTYPE_RSA, 'key_bits' => 2048];
+    $on = fn(array $cert, string $host = 'a.example', bool $int = false, int $v = 0) => array_map(fn($f) => $f[0], array_filter(webc_cert($cert, $host, $int, $v, $now)));
+    eq([], $on($c())); eq([], $on($c(), 'x.b.example')); eq([], $on($c(), '192.0.2.1'));
+    eq(['cert-name' => 'high'], $on($c(), 'x.y.b.example')); eq(['cert-name' => 'low'], $on($c(), 'nas.local', true));
+    eq(['cert-expired' => 'high'], $on($c(['validTo_time_t' => $now - 1]), 'a.example', false, 10));
+    eq(['cert-expiring' => 'medium'], $on($c(['validFrom_time_t' => $now - 77 * $d, 'validTo_time_t' => $now + 13 * $d])));
+    eq([], $on($c(['validFrom_time_t' => $now - 3 * $d, 'validTo_time_t' => $now + 3 * $d])), 'a six-day certificate halfway');
+    eq(['cert-trust' => 'medium'], $on($c(), 'a.example', false, 20));
+    eq(['cert-trust' => 'medium'], $on($c(['issuer' => ['CN' => 'a.example']]), 'other', false, 18), 'self-signed is one finding, not two');
+    eq(['cert-weak' => 'medium'], $on($c(['key_bits' => 1024]), 'a.example', false, 66)); eq(['cert-weak' => 'medium'], $on($c(['signatureTypeSN' => 'ecdsa-with-SHA1'])));
+});
+test('web services: header rules', function () {
+    $on = fn(array $h, bool $s = true) => array_keys(array_filter(webc_headers($h, $s)));
+    $ok = ['x-content-type-options' => ['nosniff'], 'content-security-policy' => ["default-src 'self'; frame-ancestors 'none'"]];
+    eq([], $on($ok + ['server' => ['nginx'], 'set-cookie' => ['sid=1; Secure; HttpOnly', 'XSRF-TOKEN=1; secure', 'lang=no; Secure']]));
+    eq(['headers'], $on([])); eq(['cookies'], $on($ok + ['set-cookie' => ['lang=no']])); eq(['cookies'], $on($ok + ['set-cookie' => ['PHPSESSID=1; Path=/']], false)); eq(['version'], $on($ok + ['server' => ['nginx/1.24.0']]));
+    eq('https://a/x/z', webc_abs('https://a/x/y', 'z')); eq('https://a:8443/z', webc_abs('https://a:8443/x/', '/z')); eq('https://b/', webc_abs('https://a/', '//b/')); eq('https://a/z', webc_abs('https://a', 'z'));
+});
+test('web services: quantum-safe key exchange is read from the answer', function () {
+    $hrr = function (int $group, int $cipher = 0x1302, bool $v13 = true): string {
+        $e = pack('nnn', 51, 2, $group) . ($v13 ? pack('nnn', 43, 2, 0x0304) : '');
+        $b = "\3\3" . str_repeat('R', 32) . "\x20" . str_repeat('S', 32) . pack('n', $cipher) . "\0" . pack('n', strlen($e)) . $e;
+        return "\x16\3\3" . pack('n', strlen($b) + 4) . "\2" . substr(pack('N', strlen($b)), 1) . $b;
+    };
+    eq(['group' => 0x11EC, 'cipher' => 0x1301], pqc_answer($hrr(0x11EC, 0x1301))); eq(false, pqc_answer($hrr(0x11EC, 0x1301, false)), 'not TLS 1.3');
+    eq(false, pqc_answer("\x15\3\3\0\2\2\x28")); eq(false, pqc_answer('')); eq(null, pqc_answer('HTTP/1.1 400 Bad Request' . str_repeat(' ', 60))); eq(null, pqc_answer(substr($hrr(0x11EC), 0, -3)), 'cut off');
+    $q = fn(string $g, string $pq, string $c = 'AES-256-GCM', bool $v = true) => ['tls13' => $v, 'group' => $g, 'pq' => $pq, 'cipher' => $c];
+    eq(['ready', 'partial', 'no', 'no'], array_map('pqc_state', [$q('X25519MLKEM768', 'X25519MLKEM768'), $q('X25519', 'X25519MLKEM768'), $q('X25519', ''), $q('', '', '', false)]));
+    eq(false, pqc_finding($q('X25519MLKEM768', 'X25519MLKEM768', 'AES-128-GCM')), '128 bits is information, not a finding');
+    eq('low', pqc_finding($q('X25519', ''))[0]); eq(true, str_contains(pqc_finding($q('', '', '', false))[2], 'TLS 1.3: Not offered'));
+});
+test('web services: a real TLS 1.3 server answers the question about key exchange', function () {
+    global $dir;
+    $k = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']); $c = openssl_csr_sign(openssl_csr_new(['commonName' => 'localhost'], $k), null, $k, 5);
+    openssl_x509_export($c, $x); openssl_pkey_export($k, $y); file_put_contents("$dir/pqc.pem", $x . $y);
+    $code = '$c = stream_context_create(["ssl" => ["local_cert" => $argv[1]]]); $s = stream_socket_server("ssl://127.0.0.1:0", $n, $e, STREAM_SERVER_BIND | STREAM_SERVER_LISTEN, $c); fwrite(STDOUT, stream_socket_get_name($s, false) . "\n"); while (true) { $x = @stream_socket_accept($s, 30); if ($x) fclose($x); }';
+    $srv = proc_open([PHP_BINARY, '-r', $code, '--', "$dir/pqc.pem"], [1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $p);
+    try {
+        $t = webc_target(['id' => 'x', 'title' => 'x', 'url' => 'https://' . trim((string)fgets($p[1])) . '/']);
+        $q = pqc_probe($t, 'TLS 1.3');
+        eq(true, $q !== null && $q['tls13'] && str_contains($q['cipher'], 'AES')); eq(OPENSSL_VERSION_NUMBER >= 0x30500000 ? 'ready' : 'no', pqc_state($q));
+    } finally { proc_terminate($srv, 9); proc_close($srv); }
+});
+test('web services: the server type is read from headers, CDN first', function () {
+    $d = function (array $h) { $r = webs_from_headers(array_map(fn($x) => [$x], $h)); return $r ? trim("{$r['id']} {$r['ver']} {$r['os']} {$r['openssl']}") : null; };
+    foreach (['nginx/1.24.0 (Ubuntu)' => 'nginx 1.24.0 Ubuntu', 'nginx' => 'nginx', 'Apache/2.4.58 (Ubuntu) OpenSSL/3.0.13' => 'apache 2.4.58 Ubuntu 3.0.13', 'Apache' => 'apache', 'Apache-Coyote/1.1' => 'java', 'Microsoft-IIS/10.0' => 'iis 10.0',
+              'Microsoft-HTTPAPI/2.0' => 'iis', 'Kestrel' => 'kestrel', 'Caddy' => 'caddy', 'pve-api-daemon/3.0' => 'proxmox', 'cloudflare' => 'cloudflare', 'awselb/2.0' => 'alb', 'ApacheX' => null, 'gunicorn' => null] as $s => $w) eq($w, preg_replace('/  +/', ' ', $d(['server' => $s]) ?? '') ?: null, $s);
+    eq('cloudflare', $d(['server' => 'nginx/1.24.0', 'cf-ray' => 'x'])); eq('iis', $d(['x-powered-by' => 'ASP.NET'])); eq('nginx', $d(['server' => 'nginx', 'x-powered-by' => 'ASP.NET'])); eq(null, $d([]));
+});
+test('web services: the agent decides which server ends TLS, and which OpenSSL it has', function () {
+    $mk = function (string $id, string $ip, string $proc, array $pk, array $meta = []) {
+        agents_update(function ($c) use ($id) { $c['agents'][$id] = ['name' => '', 'hostname' => $id]; return $c; });
+        agent_save_data($id, ['report' => ['meta' => $meta + ['hostname' => "h-$id", 'ips' => "$ip/24,fe80::1", 'os_id' => 'ubuntu', 'os_name' => 'Ubuntu 24.04'], 'ports' => [['proto' => 'tcp', 'address' => '127.0.0.1', 'port' => '443', 'process' => 'caddy'], ['proto' => 'tcp', 'address' => '0.0.0.0', 'port' => '443', 'process' => $proc]], 'packages' => $pk]]);
+    };
+    $ossl = fn(string $v) => [['name' => 'libssl3t64', 'version' => $v]];
+    $mk('aaaaaaaaaaa1', '10.9.0.1', 'haproxy', $ossl('3.0.13-0ubuntu3.4')); $mk('aaaaaaaaaaa2', '10.9.0.2', 'docker-proxy', $ossl('3.5.5-1')); $mk('aaaaaaaaaaa3', '10.9.0.3', 'nginx', []); $mk('aaaaaaaaaaa4', '10.9.0.3', 'apache2', []);
+    $mk('aaaaaaaaaaa5', '10.9.0.5', 'System', [], ['os_id' => 'windows', 'os_family' => 'windows', 'os_name' => 'Windows Server 2022', 'os_build' => '20348']);
+    $g = fn(string $ip, array $h = []) => webs_detect(['host' => $ip, 'port' => 443], $h);
+    $r = $g('10.9.0.1', ['server' => ['nginx/1.26.0']]); eq(['haproxy', '3.0.13', 'agent'], [$r['id'], $r['openssl'], $r['how']], 'the process on the port, not what is behind it');
+    $r = $g('10.9.0.2', ['server' => ['nginx/1.24.0']]); eq(['nginx', '', 'header'], [$r['id'], $r['openssl'], $r['how']], 'a container has its own OpenSSL');
+    eq('', $g('10.9.0.3')['id'], 'two machines with the same address'); $r = $g('10.9.0.5'); eq(['iis', 20348], [$r['id'], $r['build']]);
+    agents_update(function ($c) { $c['agents'] = []; return $c; });
+});
+test('web services: advice fits the server and what is missing', function () {
+    $no = ['tls13' => true, 'group' => 'X25519', 'pq' => '', 'cipher' => 'AES-256-GCM']; $part = ['pq' => 'X25519MLKEM768'] + $no; $old = ['tls13' => false, 'group' => ''] + $no;
+    $s = fn(string $id, array $x = []) => webs_effective($x + ['id' => $id, 'how' => 'header'], '-');
+    $has = fn(array $srv, array $q, string $t) => str_contains(webs_guide_text($srv, $q), $t);
+    eq(true, $has($s('nginx', ['ver' => '1.24.0', 'os' => 'Ubuntu']), $no, 'suggests Ubuntu 24.04')); eq(false, $has($s('nginx', ['ver' => '1.24.0', 'os' => 'Ubuntu']), $no, 'ssl_ecdh_curve'), 'no setting helps on an old OpenSSL');
+    eq(true, $has($s('nginx', ['openssl' => '3.5.5']), $no, 'ssl_ecdh_curve X25519MLKEM768')); eq(true, $has($s('nginx', ['openssl' => '3.5.5']), $no, 'not been restarted'));
+    eq(false, $has($s('nginx'), $part, 'nginx -V'), 'partial: the library is fine'); eq(true, $has($s('apache'), $old, 'SSLProtocol')); eq(false, $has($s('apache'), $no, 'SSLProtocol'));
+    eq(true, $has($s('iis', ['build' => 20348]), $no, 'Windows Server 2025 is required')); eq(false, $has($s('iis', ['build' => 20348]), $no, 'Enable-TlsEccCurve')); eq(true, $has($s('iis', ['build' => 26100]), $no, 'Enable-TlsEccCurve'));
+    eq(true, $has($s('fortigate', ['ver' => '7.4.8']), $no, 'FortiOS 7.4.8 does not support it')); eq(true, $has($s('fortigate', ['ver' => '7.6.10']), $no, 'FortiOS 7.6.10 supports it'));
+    foreach (array_merge(array_keys(WEBS_TYPES), ['']) as $id) foreach ([$no, $part, $old] as $q) { $g = webs_guide($s($id), $q); eq(true, count($g['steps']) > 0, "steps for $id"); eq(true, strlen(webs_guide_text($s($id), $q)) > 60, $id); }
+});
+test('web services: findings follow the service – kept when it is away, resolved when fixed, gone when deselected', function () {
+    $links = [['id' => 'w1', 'title' => 'Web', 'url' => 'https://127.0.0.1:1/x', 'client' => 'Oslo'], ['id' => 'w2', 'title' => 'Same', 'url' => 'https://127.0.0.1:1/y'], ['id' => 'w3', 'title' => 'SSH', 'url' => 'ssh://127.0.0.1']];
+    write_json('links.json', ['links' => $links]);
+    webc_save(['w1', 'w2', 'w3', 'nope']); eq(['w1', 'w2'], webc_selected()); eq(1, count(webc_targets()));
+    $ref = 'https:127.0.0.1:1'; $f = ['ts' => time(), 'ok' => true, 'f' => ['hsts' => ['low', 'No HSTS', 'd', 'x'], 'plain' => false]];
+    $set = function (array $r) use ($ref) { update_json(WEBC_FILE, function ($d) use ($ref, $r) { $d['targets'][$ref] = $r; return $d; }); sec_sync('web', null, true); };
+    $st = fn() => array_values(array_map(fn($x) => $x['title'] . ' ' . $x['status'], array_filter(sec_findings(['status' => 'all']), fn($x) => $x['src'] === 'web')));
+    $set($f); eq(['No HSTS: Web open'], $st());
+    eq('1 checked, 1 not reached', webc_run(true)); sec_sync('web', null, true); eq(['No HSTS: Web open'], $st(), 'kept while not reached'); eq('fresh', webc_run(), 'not tried again before tomorrow');
+    $set(['f' => ['hsts' => false]] + $f); eq(['No HSTS: Web resolved'], $st());
+    webc_save([]); eq([], $st()); eq([], array_filter(sec_assets(true), fn($a) => isset($a['links']['web']))); eq([], webc_state()['targets']);
+    @unlink(data_file('links.json')); @unlink(data_file(WEBC_FILE));
+});
+
+echo "Agents the portal connects to\n";
+require_once "$root/agent_pull.php";
+test('agent pull: adding, addresses and the install file', function () {
+    foreach (['https://a.no', 'a b', '', '-a.no', 'a..no', '12345'] as $h) { try { pull_clean_host($h); throw new LogicException("accepted: $h"); } catch (RuntimeException) { } }
+    eq(['srv.example.no', '192.0.2.1', '2001:db8::1'], array_map('pull_clean_host', ['SRV.example.no', '192.0.2.1', '[2001:db8::1]']));
+    $in = ['name' => "Kåre's $(id) `x`", 'os' => 'linux', 'host' => '192.0.2.1', 'port' => '28443', 'allow' => '198.51.100.7, 10.0.0.0/8'];
+    $id = pull_add($in); $a = agents_conf()['agents'][$id];
+    eq('600', mode('agents.json')); eq(28443, $a['pull']['lport']);
+    try { pull_add($in); throw new LogicException('same address and port twice'); } catch (RuntimeException) { }
+    foreach (['linux' => 'sh', 'windows' => 'ps1'] as $os => $ext) {
+        [$f, $b] = pull_installer(['os_family' => $os] + $a);
+        eq(1, preg_match('/^linkportal-agent-[a-z0-9-]+\.' . $ext . '$/', $f), $f); eq(true, str_contains($b, $a['pull']['secret'])); eq(false, str_contains($b, '$(id)'));
+        eq(true, str_contains($b, substr(base64_encode(file_get_contents(dirname(__DIR__) . '/agent/linkportal-agent.' . $ext)), 0, 100)));
+    }
+    eq(true, pull_file_open($a)); write_json(pull_state_file($id), ['ok' => 1]); eq(false, pull_file_open($a), 'the key is not handed out again after the first answer');
+    pull_renew($id, ['lport' => '9000', 'allow' => '']); $n = agents_conf()['agents'][$id];
+    eq([true, true, 9000, '192.0.2.1'], [pull_file_open($n), $n['pull']['secret'] !== $a['pull']['secret'], $n['pull']['lport'], $n['pull']['host']]);
+    // En vanlig agent med samme vertsnavn får sin egen id, og kan ikke overta denne
+    agents_update(function ($d) use ($id) { $d['agents'][$id]['hostname'] = 'same'; return $d; });
+    [$p] = agent_enroll(agents_enroll_key(), ['hostname' => 'same', 'os_family' => 'linux'], '192.0.2.9');
+    eq(true, $p !== $id); eq(null, agents_conf()['agents'][$p]['pull'] ?? null); agent_delete($p); agent_delete($id); eq([], agents_conf()['agents']);
+});
+test('agent pull: the portal and the real Linux listener understand each other', function () use ($root) {
+    foreach (['bash', 'openssl', 'gzip', 'awk'] as $c) if (trim((string)shell_exec("command -v $c")) === '') { echo "        (skipped: no $c)\n"; return; }
+    $sh = file_get_contents("$root/agent/linkportal-agent.sh");
+    eq(1, preg_match("/serve\.new\" <<'EOF'\n(.*?)\nEOF\n/s", $sh, $m)); $dir = sys_get_temp_dir() . '/lp-pull-' . bin2hex(random_bytes(4));
+    foreach (['', '/keys', '/out', '/spool'] as $x) mkdir($dir . $x, 0700);
+    file_put_contents("$dir/serve", $m[1]);
+    eq(1, preg_match('/\npull_key\(\).*?\n(?=last_run\(\))/s', $sh, $fn));
+    $srv = stream_socket_server('tcp://127.0.0.1:0'); $port = (int)substr(strrchr(stream_socket_get_name($srv, false), ':'), 1); fclose($srv);
+    $id = pull_add(['name' => 'x', 'os' => 'linux', 'host' => '127.0.0.1', 'port' => $port]); $a = agents_conf()['agents'][$id];
+    // Nøkler og innhold lages av agentens egne funksjoner (uten root: «install» byttes med cp)
+    $rep = "LPAGENT 14\n@meta\nhostname=srv\nos_family=linux\nips=10.0.0.5/24\n@packages\n" . str_repeat("pæk\t1\n", 5000);
+    file_put_contents("$dir/rep", $rep); file_put_contents("$dir/st", "version=14\nboot=5\nlast_run=7\ntransport=portal\nsign=none\n");
+    file_put_contents("$dir/mk", "set -uo pipefail\ninstall() { cp \"\${@: -2:1}\" \"\${@: -1}\"; }\nPULL_USER=x PULL_DIR=$dir SECRET={$a['pull']['secret']}\n" . $fn[0]
+        . "pull_pads \"\$(pull_key req)\" $dir/keys/req; pull_pads \"\$(pull_key res)\" $dir/keys/res; echo $id > $dir/keys/id; seal status $dir/st && seal report $dir/rep\n");
+    exec('bash ' . escapeshellarg("$dir/mk") . ' 2>&1', $o, $rc); eq(0, $rc, implode("\n", $o));
+    file_put_contents("$dir/srv.php", '<?php $s = stream_socket_server("tcp://127.0.0.1:' . $port . '"); while ($c = @stream_socket_accept($s, 20)) { proc_close(proc_open(["bash", "' . $dir . '/serve"], [$c, $c, ["file", "' . $dir . '/log", "a"]], $x, null, ["LPA_DIR" => "' . $dir . '", "REMOTE_ADDR" => "127.0.0.1", "PATH" => getenv("PATH")])); fclose($c); }');
+    $p = proc_open([PHP_BINARY, "$dir/srv.php"], [['file', '/dev/null', 'r'], ['file', '/dev/null', 'w'], ['file', '/dev/null', 'w']], $x);
+    try {
+        for ($i = 0; $i < 50 && !($t = @fsockopen('127.0.0.1', $port)); $i++) usleep(100000);
+        if ($t) fclose($t);
+        eq('', pull_collect($id)); $st = pull_state($id); $c = agent_contact($id); $d = agent_data($id); $g = agents_conf()['agents'][$id];
+        eq([14, 'portal', 'srv', '10.0.0.5', 5000, true], [$c['version'], $g['transport'], $g['hostname'], $g['ip'], count($d['report']['packages']), agent_online($g)]); eq('pæk', $d['report']['packages'][4999]['name']);
+        eq([$id], pull_unprocessed());
+        $r = pull_talk($a + ['id' => $id], true, $st['have']); eq(null, $r['report'], 'the same report is not sent twice'); eq(true, is_file("$dir/spool/run"));
+        $body = pull_update_body($a, 15); pull_talk($a, false, $st['have'], $body); eq(true, file_get_contents("$dir/spool/update") === $body);
+        foreach ([['pull' => ['secret' => str_repeat('0', 64)] + $a['pull']], ['id' => str_repeat('0', 12)]] as $w) { try { pull_talk($w + $a, true, 0); throw new LogicException('answered the wrong key'); } catch (RuntimeException $e) { eq(true, str_contains($e->getMessage(), 'without answering'), $e->getMessage()); } }
+        foreach (["198.51.100.7\n" => false, "127.0.0.0/8\n" => true, "128.0.0.0/1\n10.0.0.0/8\n" => false, "0.0.0.0/0\n" => true] as $al => $ok) {
+            file_put_contents("$dir/keys/allow", $al); $got = true; try { pull_talk($a, false, 0); } catch (RuntimeException) { $got = false; } eq($ok, $got, trim($al));
+        }
+    } finally { proc_terminate($p, 9); proc_close($p); exec('rm -rf ' . escapeshellarg($dir)); agent_delete($id); }
+});
+
 echo "Rules for the pages\n";
 test('no inline style, inline script or foreign CDN (strict CSP)', function () use ($root) {
     foreach (array_merge(glob("$root/*.php"), glob("$root/views/*.php"), ["$root/app.js"]) as $f) {

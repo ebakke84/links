@@ -212,6 +212,13 @@ function toast(msg, type = 'ok', ms = 2600) {
   setInterval(tick, 4000);
 })();
 
+// Security → Web services: velg alle eksterne, eller ingen
+document.querySelectorAll('[data-web-pick]').forEach((b) => b.addEventListener('click', () => {
+  document.querySelectorAll('#web-pick input[type=checkbox]').forEach((c) => {
+    if (b.dataset.webPick === 'none') c.checked = false; else if (c.dataset.net === 'ext') c.checked = true;
+  });
+}));
+
 // På telefon ruller fanene i Admin sidelengs: vis den valgte
 (() => { const on = document.querySelector('.adminbar .seg .on'); if (on && window.innerWidth <= 760) on.parentNode.scrollLeft = on.offsetLeft - on.parentNode.offsetLeft - 40; })();
 
