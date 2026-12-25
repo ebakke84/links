@@ -22,7 +22,7 @@
 set -uo pipefail
 umask 077
 
-readonly AGENT_VERSION=14
+readonly AGENT_VERSION=15
 readonly CONF=/etc/linkportal-agent.conf
 readonly CAFILE=/etc/linkportal-agent-ca.crt   # portalens egen CA (--tls selfsigned) – brukes bare av agenten
 readonly SIGNPEM=/etc/linkportal-agent-sign.pem # offentlig nøkkel som oppdateringer må være signert med (festet)
@@ -170,7 +170,8 @@ collect_meta() {
     fi
     local stamp=/var/lib/apt/periodic/update-success-stamp
     [[ -f $stamp ]] && echo "lists_updated=$(stat -c %Y "$stamp")"
-    [[ -f /var/log/apt/history.log ]] && echo "last_upgrade=$(stat -c %Y /var/log/apt/history.log)"
+    if [[ -f /var/log/apt/history.log ]]; then echo "last_upgrade=$(stat -c %Y /var/log/apt/history.log)"
+    elif ! have dpkg-query && have rpm; then echo "last_upgrade=$(T 60 rpm -qa --qf '%{INSTALLTIME}\n' 2>/dev/null | sort -n | tail -1)"; fi
 }
 
 collect_packages() {
@@ -243,6 +244,112 @@ collect_users() {
     done < <(T 20 getent passwd)
 }
 
+# Automatiske oppdateringer: innstillingene slik systemet selv leser dem, når det sist kjørte, og hva som ble installert.
+# Setter AUTO_ST (pass|fail) og AUTO_WHY, som herdingssjekken bruker.
+AUTO_ST="" AUTO_WHY=""
+av() { local v; v=$(clean "${2-}"); [[ -n $v ]] || return 0; printf '%s\t%s\n' "$1" "${v:0:200}"; }
+apt_val()  { sed -nE "s/^$1 \"(.*)\";\$/\1/Ip" <<<"$AUTO_CFG" | tail -1; }
+apt_list() { sed -nE "s/^$1::[^ ]* \"(.*)\";\$/\1/Ip" <<<"$AUTO_CFG" | grep . | head -40; }
+ini_val()  { # ini_val FIL SEKSJON NØKKEL
+    awk -v s="[$2]" -v k="$3" '/^[ \t]*\[/ {gsub(/[ \t\r]/, ""); on = ($0 == s); next}
+        on && /^[ \t]*[^#; \t]/ {i = index($0, "="); if (!i) next; n = substr($0, 1, i - 1); gsub(/[ \t]/, "", n); if (n == k) {v = substr($0, i + 1); gsub(/^[ \t]+|[ \t\r]+$/, "", v)}} END {print v}' "$1" 2>/dev/null
+}
+sysd() { have systemctl && [[ -d /run/systemd/system ]]; }
+# Når en timer sist gikk og går neste gang, og om tjenesten den starter feilet
+timer_info() {
+    sysd || return 0
+    local t; av timer "$1"
+    av timer_enabled "$(T 5 systemctl is-enabled "$1" 2>/dev/null)"; av timer_active "$(T 5 systemctl is-active "$1" 2>/dev/null)"
+    t=$(T 5 systemctl show "$1" -p NextElapseUSecRealtime --value 2>/dev/null); [[ -n $t && $t != n/a ]] && av next "$(date -d "$t" +%s 2>/dev/null)"
+    [[ -f /var/lib/systemd/timers/stamp-$1 ]] && av triggered "$(stat -c %Y "/var/lib/systemd/timers/stamp-$1")"
+    t=$(T 5 systemctl show "${1%.timer}.service" -p Result --value 2>/dev/null); [[ -n $t && $t != success ]] && av error "${1%.timer}.service: $t"
+    return 0
+}
+timer_on() { ! sysd || { out_has '^(enabled|static)' systemctl is-enabled "$1" && out_has '^active' systemctl is-active "$1"; }; }
+
+collect_auto() {
+    echo "@auto"
+    if have apt-config; then auto_apt
+    elif have dnf || have yum; then auto_dnf
+    else av tool unknown; fi
+    # Omstart som alt er bestilt (shutdown -r KLOKKESLETT, som unattended-upgrades bruker)
+    if grep -qs '^MODE=reboot' /run/systemd/shutdown/scheduled; then av reboot_at "$(sed -n 's/^USEC=\([0-9]*\)[0-9]\{6\}$/\1/p' /run/systemd/shutdown/scheduled)"; fi
+}
+
+auto_apt() {
+    local AUTO_CFG inst=0 on every x id=${OS_ID^} U=Unattended-Upgrade
+    AUTO_CFG=$(T 10 apt-config dump 2>/dev/null)
+    av tool unattended-upgrades
+    [[ -x /usr/bin/unattended-upgrade ]] && inst=1
+    on=$(apt_val APT::Periodic::Enable); every=$(apt_val APT::Periodic::Unattended-Upgrade)
+    av installed $inst; av enable "${on:-1}"; av every "${every:-0}"; av lists_every "$(apt_val APT::Periodic::Update-Package-Lists)"
+    while IFS= read -r x; do   # samme utskifting som unattended-upgrades gjør
+        x=${x//'${distro_id}'/$id}; x=${x//'${distro_codename}'/${VERSION_CODENAME:-}}; av origin "$x"
+    done < <(apt_list $U::Allowed-Origins; apt_list $U::Origins-Pattern)
+    while IFS= read -r x; do av exclude "$x"; done < <(apt_list $U::Package-Blacklist)
+    while IFS= read -r x; do av only "$x"; done < <(apt_list $U::Package-Whitelist); av only_strict "$(apt_val $U::Package-Whitelist-Strict)"
+    av reboot "$(apt_val $U::Automatic-Reboot)"; av reboot_time "$(apt_val $U::Automatic-Reboot-Time)"; av reboot_users "$(apt_val $U::Automatic-Reboot-WithUsers)"
+    av on_shutdown "$(apt_val $U::InstallOnShutdown)"; av remove_kernels "$(apt_val $U::Remove-Unused-Kernel-Packages)"; av remove_deps "$(apt_val $U::Remove-Unused-Dependencies)"
+    av mail "$(apt_val $U::Mail)"; av mail_when "$(apt_val $U::MailReport)"
+    timer_info apt-daily-upgrade.timer
+
+    # Siste fullførte kjøring, og feil i den siste kjøringen
+    local log=/var/log/unattended-upgrades/unattended-upgrades.log s=/var/lib/apt/periodic/unattended-upgrades-stamp
+    [[ -f $s ]] && av last_run "$(stat -c %Y "$s")"
+    [[ -f $log ]] && av error "$(tail -n 400 "$log" | awk '/ INFO Starting unattended/ {e = ""} / ERROR / {if (e == "") e = $0} END {print e}' | sed -E 's/^([0-9-]+ [0-9:]+),[0-9]+ ERROR /\1 /')"
+    # Hva som faktisk er installert automatisk, samlet per dag (apt lager én transaksjon per pakke)
+    if ((inst)); then
+        local d n p
+        { zcat -f /var/log/apt/history.log.1.gz; cat /var/log/apt/history.log; } 2>/dev/null | awk '
+            /^Start-Date: / {day = $2; tm = $3; mine = 0}
+            /^Commandline: / {mine = ($0 ~ /^Commandline: ([^ ]*python3? )?([^ ]*\/)?unattended-upgrade( |$)/)}
+            mine && /^(Upgrade|Install): / {
+                sub(/^[A-Za-z]+: /, ""); gsub(/\([^)]*\)/, ""); k = split($0, a, ",")
+                for (i = 1; i <= k; i++) {gsub(/[ \t]/, "", a[i]); sub(/:.*/, "", a[i]); if (a[i] != "" && !((day, a[i]) in seen)) {seen[day, a[i]] = 1; if (!(day in c)) o[++m] = day; c[day]++; t[day] = tm; l[day] = l[day] (l[day] == "" ? "" : ", ") a[i]}}
+            }
+            END {for (i = m; i > 0 && i > m - 10; i--) print o[i] " " t[o[i]] "\t" c[o[i]] "\t" substr(l[o[i]], 1, 290)}' \
+        | while IFS=$'\t' read -r d n p; do printf 'done\t%s\t%s\tunattended-upgrades\t%s\n' "$(date -d "$d" +%s 2>/dev/null)" "$n" "$p"; done
+    fi
+
+    AUTO_ST=fail
+    if ((!inst)); then AUTO_WHY="unattended-upgrades is not installed"
+    elif [[ ${on:-1} =~ ^0+$ ]]; then AUTO_WHY="turned off with APT::Periodic::Enable \"0\""
+    elif [[ ${every:-0} =~ ^0+[smhd]?$ ]]; then AUTO_WHY="unattended-upgrades is not enabled"
+    elif ! timer_on apt-daily-upgrade.timer; then AUTO_WHY="apt-daily-upgrade.timer is not running"
+    elif [[ -z $(apt_list $U::Allowed-Origins; apt_list $U::Origins-Pattern) ]]; then AUTO_WHY="no package sources are allowed"
+    else AUTO_ST=pass AUTO_WHY="unattended-upgrades"; fi
+}
+
+auto_dnf() {
+    local tool="" conf="" unit="" u apply
+    if have dnf5 && [[ -e /usr/lib/systemd/system/dnf5-automatic.timer || -e /usr/lib/systemd/system/dnf-automatic.timer ]]; then tool=dnf5-automatic
+    elif [[ -e /usr/bin/dnf-automatic || -e /etc/dnf/automatic.conf ]]; then tool=dnf-automatic
+    elif [[ -e /etc/yum/yum-cron.conf ]]; then tool=yum-cron conf=/etc/yum/yum-cron.conf; fi
+    if [[ -z $tool ]]; then av tool dnf-automatic; av installed 0; AUTO_ST=fail AUTO_WHY="dnf-automatic is not installed"; return 0; fi
+    av tool "$tool"; av installed 1
+    if [[ -z $conf ]]; then for u in /etc/dnf/automatic.conf /etc/dnf/dnf5-plugins/automatic.conf /usr/share/dnf5/dnf5-plugins/automatic.conf; do [[ -f $u ]] && { conf=$u; break; }; done; fi
+    apply=$(ini_val "$conf" commands apply_updates)
+    # Egne timere overstyrer innstillingen (dnf-automatic-install installerer alltid, de to andre aldri)
+    if sysd; then
+        for u in dnf-automatic-install.timer dnf5-automatic.timer dnf-automatic.timer dnf-automatic-download.timer dnf-automatic-notifyonly.timer yum-cron.service; do
+            out_has '^enabled' systemctl is-enabled "$u" && { unit=$u; break; }
+        done
+    fi
+    case $unit in dnf-automatic-install.timer) apply=yes ;; dnf-automatic-download.timer|dnf-automatic-notifyonly.timer) apply=no ;; esac
+    av apply "${apply:-no}"; av download "$(ini_val "$conf" commands download_updates)"
+    u=$(ini_val "$conf" commands upgrade_type); [[ -n $u ]] || u=$(ini_val "$conf" commands update_cmd)
+    av type "${u:-default}"; av reboot "$(ini_val "$conf" commands reboot)"
+    av exclude "$(ini_val "$conf" base exclude)"; av exclude "$(ini_val "$conf" base excludepkgs)"
+    for u in /etc/dnf/dnf.conf /etc/yum.conf; do [[ -f $u && ! -L $u ]] && { av exclude "$(ini_val "$u" main exclude)"; av exclude "$(ini_val "$u" main excludepkgs)"; }; done
+    [[ $(ini_val "$conf" emitters emit_via) == *email* ]] && av mail "$(ini_val "$conf" email email_to)"
+    if [[ $unit == *.timer ]]; then timer_info "$unit"
+    elif [[ -n $unit ]]; then av timer "$unit"; av timer_enabled enabled; av timer_active "$(T 5 systemctl is-active "$unit" 2>/dev/null)"; fi
+    AUTO_ST=fail
+    if [[ -z $unit ]]; then AUTO_WHY="$tool is installed, but no timer is enabled"
+    elif [[ ! $apply =~ ^(yes|true|1|on)$ ]]; then AUTO_WHY="$tool only downloads or notifies (apply_updates = no)"
+    else AUTO_ST=pass AUTO_WHY=$tool; fi
+}
+
 check() { printf '%s\t%s\t%s\n' "$1" "$2" "$(clean "${3-}")"; }
 
 collect_checks() {
@@ -271,13 +378,7 @@ collect_checks() {
     fi
 
     # Automatiske sikkerhetsoppdateringer
-    if have apt-config; then
-        if [[ -e /usr/bin/unattended-upgrade ]] && out_has '^APT::Periodic::Unattended-Upgrade "(1|always)";' apt-config dump; then check auto_updates pass "unattended-upgrades"
-        else check auto_updates fail "unattended-upgrades is not enabled"; fi
-    elif have systemctl; then
-        if out_has '^enabled' systemctl is-enabled dnf-automatic.timer dnf-automatic-install.timer; then check auto_updates pass "dnf-automatic"
-        else check auto_updates fail "dnf-automatic is not enabled"; fi
-    fi
+    if [[ -n $AUTO_ST ]]; then check auto_updates "$AUTO_ST" "$AUTO_WHY"; fi   # satt av collect_auto
 
     # Kontoer
     local x
@@ -317,6 +418,7 @@ build_report() {
     step "updates (apt/dnf – may take a couple of minutes)"; collect_updates
     step "ports";        collect_ports
     step "users";        collect_users
+    step "automatic updates"; collect_auto
     step "hardening";    collect_checks
     collect_log
 }

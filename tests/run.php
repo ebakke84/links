@@ -388,6 +388,49 @@ test('web services: findings follow the service – kept when it is away, resolv
     @unlink(data_file('links.json')); @unlink(data_file(WEBC_FILE));
 });
 
+echo "Automatic updates\n";
+test('automatic updates: apt settings, sources, reboot and whether it runs', function () {
+    $now = 1800000000;
+    $au = function (array $kv, string $tool = 'unattended-upgrades') use ($now) {
+        $raw = "LPAGENT 15\n@meta\nhostname=a\n@auto\ntool\t$tool\n";
+        foreach ($kv as $k => $v) foreach ((array)$v as $x) $raw .= "$k\t$x\n";
+        return agent_auto(agent_parse_report($raw), $now);
+    };
+    eq(null, agent_auto(agent_parse_report("LPAGENT 14\n@meta\nhostname=a\n"), $now), 'older agents');
+    $ok = ['installed' => 1, 'enable' => 1, 'every' => 1, 'origin' => ['Ubuntu:noble', 'Ubuntu:noble-security', 'UbuntuESM:noble-infra-security'], 'timer' => 'apt-daily-upgrade.timer', 'timer_enabled' => 'enabled', 'timer_active' => 'active', 'last_run' => $now - 3600];
+    $a = $au($ok); eq(['on', 'Security updates only', 'Every day', 'no', 'no reboot', []], [$a['state'], $a['what'], $a['when'], $a['reboot'], $a['reboot_short'], $a['why']]);
+    foreach ([['enable' => 0], ['every' => 0], ['installed' => 0], ['timer_enabled' => 'disabled'], ['timer_active' => 'inactive'], ['origin' => []]] as $x) eq('off', $au($x + $ok)['state'], json_encode($x));
+    eq('warn', $au(['last_run' => $now - 5 * 86400] + $ok)['state']); eq('warn', $au(['error' => 'x'] + $ok)['state']); eq('warn', $au(['origin' => 'Ubuntu:noble-updates'] + $ok)['state']);
+    eq('on', $au(['last_run' => $now - 8 * 86400, 'every' => 7] + $ok)['state'], 'weekly'); eq('on', $au(array_diff_key($ok, ['last_run' => 1]))['state'], 'just turned on');
+    $a = $au(['reboot' => 'true', 'reboot_time' => '03:30', 'reboot_users' => 'false'] + $ok); eq(['yes', 'reboots 03:30', 'Yes, at 03:30 when an update needs it, but not while someone is logged in.'], [$a['reboot'], $a['reboot_short'], $a['reboot_text']]);
+    eq('reboots itself', $au(['reboot' => '1'] + $ok)['reboot_short']); eq('no', $au(['reboot' => 'false', 'reboot_time' => '03:30'] + $ok)['reboot']); eq('', $au(['reboot' => 'true', 'enable' => 0] + $ok)['reboot_short'], 'off never reboots');
+    eq([true, true, []], auto_origins(['origin=Debian,codename=bookworm,label=Debian', 'origin=Debian,codename=bookworm,label=Debian-Security']));
+    eq([false, true, ['Docker']], auto_origins(['o=Docker,a=stable', 'Ubuntu:noble-updates'])); eq([true, true, []], auto_origins(['origin=*']));
+    // dnf
+    $d = ['installed' => 1, 'apply' => 'yes', 'type' => 'security', 'reboot' => 'when-needed', 'timer' => 'dnf-automatic.timer', 'timer_active' => 'active', 'triggered' => $now - 3600];
+    $a = $au($d, 'dnf-automatic'); eq(['on', 'Security updates only', 'yes'], [$a['state'], $a['what'], $a['reboot']]);
+    eq('notify', $au(['apply' => 'no'] + $d, 'dnf-automatic')['state']); eq('off', $au(array_diff_key($d, ['timer' => 1]), 'dnf-automatic')['state']);
+});
+test('automatic updates: Windows policy, MDM and the machine itself', function () {
+    $now = 1800000000;
+    $w = function (array $kv) use ($now) { $raw = "LPAGENT 15\n@meta\nhostname=a\n@auto\ntool\twindows-update\n"; foreach ($kv as $k => $v) $raw .= "$k\t$v\n"; return agent_auto(agent_parse_report($raw), $now); };
+    foreach ([['NoAutoUpdate' => 1], ['service' => 'Disabled'], ['level' => 1], ['MDM.AllowAutoUpdate' => 5]] as $x) eq('off', $w($x)['state'], json_encode($x));
+    foreach ([['AUOptions' => 2], ['AUOptions' => 3], ['AUOptions' => 7], ['server' => 1, 'level' => 3], ['MDM.AllowAutoUpdate' => 0]] as $x) { $a = $w($x); eq(['notify', 'no'], [$a['state'], $a['reboot']], json_encode($x)); }
+    eq('unknown', $w(['server' => 1, 'level' => 0])['state'], 'does not guess on servers'); eq('on', $w(['server' => 0, 'level' => 0])['state']);
+    $a = $w(['AUOptions' => 4, 'ScheduledInstallDay' => 1, 'ScheduledInstallTime' => 3, 'UseWUServer' => 1, 'WUServer' => 'http://w:8530']);
+    eq(['on', 'Sunday at 03:00 · set by policy', 'yes'], [$a['state'], $a['when'], $a['reboot']]); eq(true, str_contains($a['what_list'][0], 'http://w:8530'));
+    eq('cond', $w(['AUOptions' => 4, 'NoAutoRebootWithLoggedOnUsers' => 1])['reboot']);
+    $a = $w(['level' => 4, 'UX.ActiveHoursStart' => 8, 'UX.ActiveHoursEnd' => 17]); eq(true, str_contains($a['reboot_text'], '08:00–17:00'));
+    eq('warn', $w(['level' => 4, 'UX.PauseUpdatesExpiryTime' => gmdate('Y-m-d\TH:i:s\Z', $now + 86400)])['state']);
+});
+test('automatic updates: the Linux agent reads the apt history and ini files', function () use ($root) {
+    $sh = file_get_contents("$root/agent/linkportal-agent.sh"); $f = tempnam(sys_get_temp_dir(), 'lp');
+    file_put_contents($f, "Start-Date: 2026-12-01  06:00:00\nCommandline: /usr/bin/unattended-upgrade\nUpgrade: a:amd64 (1, 2), b:amd64 (1, 2)\n\nStart-Date: 2026-12-01  06:01:00\nCommandline: /usr/bin/unattended-upgrade\nUpgrade: b:amd64 (2, 3)\nInstall: c:amd64 (1, automatic)\n\nStart-Date: 2026-12-02  10:00:00\nCommandline: apt-get install unattended-upgrades\nInstall: unattended-upgrades:amd64 (2)\n");
+    eq(1, preg_match("/history\.log; \} 2>\/dev\/null \| (awk '.*?')/s", $sh, $m)); eq("2026-12-01 06:01:00\t3\ta, b, c", trim((string)shell_exec($m[1] . ' ' . escapeshellarg($f))));
+    file_put_contents($f, "[commands]\n# apply_updates = yes\napply_updates = no \n[email]\napply_updates = yes\n"); eq(1, preg_match('/\nini_val\(\).*?\n\}\n/s', $sh, $m));
+    eq('no', trim((string)shell_exec('bash -c ' . escapeshellarg($m[0] . 'ini_val "$1" commands apply_updates') . ' x ' . escapeshellarg($f)))); unlink($f);
+});
+
 echo "Agents the portal connects to\n";
 require_once "$root/agent_pull.php";
 test('agent pull: adding, addresses and the install file', function () {

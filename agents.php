@@ -6,9 +6,10 @@
 //   - herdingssjekker, OS uten støtte, ventende omstart
 declare(strict_types=1);
 require_once __DIR__ . '/vuln.php';
+require_once __DIR__ . '/agent_auto.php';
 
 const AGENT_VERSION_MIN   = 1;
-const AGENT_LATEST        = 14;                // agentene oppdaterer seg selv når portalen har en nyere versjon
+const AGENT_LATEST        = 15;                // agentene oppdaterer seg selv når portalen har en nyere versjon
 const AGENT_ONLINE_SEC    = 3 * 3600;          // rapporterer hver time – borte etter 3 t uten rapport (agenter før v2)
 const AGENT_CONTACT_SEC   = 10 * 60;           // spør hvert minutt – borte etter 10 min uten kontakt
 const AGENT_MAX_REPORT    = 8 * 1024 * 1024;
@@ -22,7 +23,7 @@ const AGENT_CHECKS = [
                             'Linux: enable ufw/nftables. Windows: enable Windows Firewall for all profiles.'],
     'ssh_root'          => ['SSH allows root login with a password', 'high', 'Set “PermitRootLogin prohibit-password” or “no” in sshd_config.'],
     'ssh_password'      => ['SSH allows password login', 'medium', 'Use keys and set “PasswordAuthentication no”.'],
-    'auto_updates'      => ['Automatic security updates are off', 'low', 'Install and enable unattended-upgrades (Debian/Ubuntu) or dnf-automatic.'],
+    'auto_updates'      => ['Automatic security updates are off', 'low', 'Debian/Ubuntu: install unattended-upgrades, run “dpkg-reconfigure unattended-upgrades”, and check that APT::Periodic::Enable is not 0. RHEL: enable dnf-automatic.timer with apply_updates = yes.'],
     'uid0'              => ['Several accounts with full root access (UID 0)', 'critical', 'Only “root” should have UID 0. Remove or change the other accounts.'],
     'empty_password'    => ['Accounts without a password', 'critical', 'Set a password or lock the accounts (passwd -l).'],
     'insecure_services' => ['Insecure services listening (telnet, FTP, rsh)', 'high', 'Turn off the services and use SSH/SFTP.'],
@@ -223,14 +224,15 @@ function agent_display(array $a): string { return ($a['name'] ?? '') !== '' ? $a
 function agent_parse_report(string $raw): array {
     $raw = str_replace("\r", '', $raw);
     if (!str_starts_with($raw, 'LPAGENT ')) throw new RuntimeException('Unknown report format', 400);
-    $limits = ['packages' => 30000, 'updates' => 3000, 'ports' => 3000, 'users' => 2000, 'checks' => 200, 'meta' => 200, 'log' => 120];
+    $limits = ['packages' => 30000, 'updates' => 3000, 'ports' => 3000, 'users' => 2000, 'checks' => 200, 'meta' => 200, 'log' => 120, 'auto' => 200];
     $cols = ['packages' => ['name', 'version', 'source', 'source_version', 'extra'],
              'updates'  => ['id', 'current', 'new', 'security', 'severity', 'title', 'cves'],
              'ports'    => ['proto', 'address', 'port', 'process'],
              'users'    => ['name', 'admin', 'enabled', 'detail'],
              'checks'   => ['id', 'status', 'detail'],
-             'log'      => ['ts', 'msg']];
-    $r = ['meta' => [], 'packages' => [], 'updates' => [], 'ports' => [], 'users' => [], 'checks' => [], 'log' => []];
+             'log'      => ['ts', 'msg'],
+             'auto'     => ['key', 'value', 'count', 'by', 'title']];
+    $r = ['meta' => [], 'packages' => [], 'updates' => [], 'ports' => [], 'users' => [], 'checks' => [], 'log' => [], 'auto' => []];
     $sec = null;
     foreach (explode("\n", $raw) as $i => $line) {
         if ($i === 0) { $r['format'] = (int)substr($line, 8); continue; }
@@ -642,6 +644,7 @@ function agent_process(string $id): void {
     write_json('agents/' . $id . '.sum.json', [
         'f' => array_map(fn($f) => [$f['key'], $f['severity']], array_values($find)),
         'updates_security' => $secUpd, 'updates_total' => $allUpd, 'eol' => $eol,
+        'auto' => ($au = agent_auto($r)) ? array_intersect_key($au, array_flip(['state', 'label', 'why', 'what', 'reboot_short', 'last'])) : null,
         'os_name' => $m['os_name'] ?? '', 'reboot' => ($m['reboot_required'] ?? '0') === '1',
     ]);
     $ag = agents_conf()['agents'][$id] ?? ['hostname' => $id];

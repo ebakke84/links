@@ -2,6 +2,14 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.35.0 – 2026-12-25
+
+- **Automatic updates on each agent** (`Security & EOL → Agents → a machine → Automatic updates`): whether the machine patches itself, what it installs (security only, everything, other sources), when, what is left out, and whether it reboots by itself and at what time. The machine list has a new column with the same in short.
+- Shows whether it really happens: the last completed run, the last error, a restart that is already scheduled, and what was installed the last ten days with updates. All the settings the agent read are listed at the bottom.
+- Covers unattended-upgrades (Debian/Ubuntu), dnf-automatic and yum-cron (RHEL family), and Windows Update with settings from group policy, Intune (MDM), WSUS and the machine itself. The portal only reads the settings and changes nothing.
+- The hardening check *Automatic security updates* is stricter. It used to say OK when `APT::Periodic::Enable` was 0, when the timer was stopped, or when dnf-automatic only downloaded. Some machines may therefore get a new finding (low).
+- All agents get version 15.
+
 ## 1.34.0 – 2026-12-25
 
 - **The portal can connect to the agent** (`Security & EOL → Agents → Add agent → The portal connects to the agent`): for servers that cannot reach the portal. The agent listens on one TCP port, the firewall where the server is forwards the port to it (NAT), and the portal connects every minute. Everything works as for other agents: reports, *Check now*, the agent log, online status and signed updates. You download one install file per server, so the server needs no contact with the portal.

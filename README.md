@@ -43,6 +43,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `manifest.webmanifest`, `icons/` | App-ikon og fullskjerm når portalen legges på Hjem-skjermen |
 | `fgt_vulns.php` | Kjente CVE-er i FortiOS (NVD) som kilde i Sikkerhet |
 | `unifi.php`, `bin/unifi-collect.php` | UniFi-kontrollere: forsidekort, enheter i overvåkingen og fastvarefunn (systemd: `linkportal-unifi.timer`) |
+| `agent_auto.php` | Tolker innstillingene for automatiske oppdateringer fra agentene |
 | `agent_pull.php`, `bin/agent-pull.php` | Agenter portalen kobler til selv, hvert minutt (systemd: `linkportal-agent-pull.timer`, og `.path` ved «Check now» og «Test connection») |
 | `agent.php`, `agents.php`, `vuln.php` | Mottak fra agentene, behandling av rapporter (OSV.dev) og felles funksjoner for funn |
 | `eol.php` | Livssyklus fra endoflife.date for operativsystemene og FortiOS (innebygd tabell som reserve) |
@@ -503,6 +504,30 @@ powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url https:/
 - Linux: `/usr/local/sbin/linkportal-agent`, `/etc/linkportal-agent.conf` (600), `linkportal-agent.timer` (hvert minutt; cron hvis systemd mangler) og en apt-hook i `/etc/apt/apt.conf.d/99linkportal-agent`.
 - Windows: `C:\ProgramData\LinkPortalAgent` (bare SYSTEM og administratorer har tilgang) og den planlagte oppgaven «Link Portal Agent» som SYSTEM hvert 2. minutt.
 
+### Automatiske oppdateringer på maskinene
+
+Siden til hver agent har kortet **Automatic updates**, og maskinlisten har en kolonne med det samme i kortform (krever agent v15). Portalen leser bare innstillingene og endrer ingenting.
+
+| Status | Betyr |
+|---|---|
+| **On** | Oppdateringer installeres av seg selv |
+| **On, check** | På, men noe er galt: siste kjøring feilet, den har ikke fullført på over to døgn etter planen, sikkerhetskilden mangler, eller oppdateringer er satt på pause |
+| **Not installed automatically** (listen: **Manual**) | Maskinen laster bare ned eller varsler |
+| **Off** | Slått av, ikke installert, eller timeren går ikke. Årsaken står på kortet |
+
+Kortet viser også hva som dekkes, når det kjører, unntak, siste kjøring, hva som er installert, og om maskinen starter på nytt av seg selv (og en omstart som alt er bestilt).
+
+- **Debian/Ubuntu:** innstillingene leses med `apt-config dump`, altså slik apt selv ser dem. Listen over installerte pakker er bare det unattended-upgrades har gjort, fra apt-historikken for denne og forrige måned.
+- **RHEL-familien:** `dnf-automatic`, `dnf5-automatic` og `yum-cron`. Her kan ikke agenten skille automatiske installasjoner fra manuelle, så bare siste kjøring vises.
+- **Windows:** gruppepolicy, MDM (Intune), WSUS og maskinens egne innstillinger, og historikken i Windows Update uten antivirusdefinisjoner. Under hver installasjon står programmet som gjorde den. `UpdateOrchestrator` er Windows selv, men brukes også når noen trykker «Check for updates». Et RMM-verktøy som patcher utenom Windows Update, vises ikke.
+
+For å slå på i Ubuntu/Debian: `sudo apt install unattended-upgrades && sudo dpkg-reconfigure -plow unattended-upgrades`. Automatisk omstart settes i `/etc/apt/apt.conf.d/50unattended-upgrades`:
+
+```
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-Time "03:30";
+```
+
 ### Når serveren ikke når portalen: portalen kobler til agenten
 
 Vanligvis kontakter agenten portalen. For enkelte servere kan du snu det: agenten lytter på én TCP-port, brannmuren der serveren står sender porten inn til den (NAT), og portalen kobler til hvert minutt. Andre agenter berøres ikke.
@@ -582,7 +607,7 @@ sudo /usr/local/sbin/linkportal-agent --status
 ```
 
 ```
-Agent        : v14, portal https://portal.example.no (https-pinned)
+Agent        : v15, portal https://portal.example.no (https-pinned)
 Timer        : enabled / active
 Next         : Tue 2026-12-15 07:31:00 CET
 Last run     : Tue 2026-12-15 07:30:04 CET (status 0)

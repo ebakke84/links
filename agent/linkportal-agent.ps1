@@ -43,7 +43,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = 14
+$AgentVersion = 15
 $Dir      = Join-Path $env:ProgramData 'LinkPortalAgent'
 $ConfFile = Join-Path $Dir 'agent.conf'
 $Script   = Join-Path $Dir 'linkportal-agent.ps1'
@@ -361,6 +361,59 @@ function Get-AgentLog {
     return $lines
 }
 
+# Automatiske oppdateringer: innstillingene Windows Update bruker (policy, MDM, lokalt), siste kjøring og hva som ble installert
+function Get-Auto {
+    $l = New-Object Collections.Generic.List[string]
+    $l.Add('@auto')
+    $reg = { param($p, $n) try { return (Get-ItemProperty -Path $p -Name $n -ErrorAction Stop).$n } catch { return $null } }
+    $put = { param($k, $v) $t = ConvertTo-Cell $v; if ($t -ne '') { if ($t.Length -gt 200) { $t = $t.Substring(0, 200) }; $l.Add("$k`t$t") } }
+    $unix = { param($d) if ($d -and ([datetime]$d).Year -gt 2000) { return [DateTimeOffset]::new([DateTime]::SpecifyKind([datetime]$d, 'Utc')).ToUnixTimeSeconds() } }
+    & $put 'tool' 'windows-update'
+    & $put 'installed' 1
+    $wu = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'; $au = "$wu\AU"
+    $ux = 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings'; $mdm = 'HKLM:\SOFTWARE\Microsoft\PolicyManager\current\device\Update'
+    try { & $put 'service' ([string](Get-CimInstance Win32_Service -Filter "Name='wuauserv'" -ErrorAction Stop).StartMode) } catch { }
+    try { & $put 'server' ([int]((Get-CimInstance Win32_OperatingSystem).ProductType -ne 1)) } catch { }
+    foreach ($n in 'NoAutoUpdate', 'AUOptions', 'ScheduledInstallDay', 'ScheduledInstallTime', 'NoAutoRebootWithLoggedOnUsers', 'AlwaysAutoRebootAtScheduledTime', 'AlwaysAutoRebootAtScheduledTimeMinutes', 'UseWUServer', 'AllowMUUpdateService') { & $put $n (& $reg $au $n) }
+    foreach ($n in 'WUServer', 'DisableWindowsUpdateAccess', 'DoNotConnectToWindowsUpdateInternetLocations', 'DeferQualityUpdates', 'DeferQualityUpdatesPeriodInDays', 'DeferFeatureUpdates', 'DeferFeatureUpdatesPeriodInDays', 'TargetReleaseVersionInfo', 'ExcludeWUDriversInQualityUpdate', 'SetComplianceDeadline', 'ConfigureDeadlineForQualityUpdates', 'ConfigureDeadlineGracePeriod', 'SetActiveHours', 'ActiveHoursStart', 'ActiveHoursEnd') { & $put $n (& $reg $wu $n) }
+    foreach ($n in 'ActiveHoursStart', 'ActiveHoursEnd', 'AllowMUUpdateService', 'PauseUpdatesExpiryTime', 'IsExpedited') { & $put "UX.$n" (& $reg $ux $n) }
+    foreach ($n in 'AllowAutoUpdate', 'ScheduledInstallDay', 'ScheduledInstallTime', 'DeferQualityUpdatesPeriodInDays') { & $put "MDM.$n" (& $reg $mdm $n) }
+    try {
+        $c = New-Object -ComObject Microsoft.Update.AutoUpdate
+        & $put 'level' $c.Settings.NotificationLevel
+        & $put 'last_search' (& $unix $c.Results.LastSearchSuccessDate)
+        & $put 'last_run' (& $unix $c.Results.LastInstallationSuccessDate)
+    } catch { }
+    # Omstart Windows har planlagt etter en oppdatering
+    try {
+        $t = Get-ScheduledTask -TaskPath '\Microsoft\Windows\UpdateOrchestrator\' -ErrorAction Stop | Where-Object { $_.TaskName -like 'Reboot*' -and [string]$_.State -eq 'Ready' } | Get-ScheduledTaskInfo -ErrorAction Stop |
+            Where-Object { $_.NextRunTime -and $_.NextRunTime -gt (Get-Date) } | Sort-Object NextRunTime | Select-Object -First 1
+        if ($t) { & $put 'reboot_at' ([DateTimeOffset]$t.NextRunTime).ToUnixTimeSeconds() }
+    } catch { }
+    # Historikken, samlet per dag og hvem som installerte. Antivirusdefinisjoner kommer daglig og tas ikke med.
+    try {
+        $s = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
+        $total = $s.GetTotalHistoryCount()
+        $days = [ordered]@{}; $fail = @()
+        if ($total -gt 0) {
+            foreach ($h in $s.QueryHistory(0, [Math]::Min(300, $total))) {
+                if ($h.Operation -ne 1 -or -not $h.Title -or $h.Title -match 'KB2267602|KB4052623|Security Intelligence|Definition Update') { continue }
+                if ($h.ResultCode -eq 4) { if ($fail.Count -lt 3) { $fail += "failed`t$(& $unix $h.Date)`t1`t$(ConvertTo-Cell $h.ClientApplicationID)`t$(ConvertTo-Cell $h.Title)" }; continue }
+                if ($h.ResultCode -ne 2 -and $h.ResultCode -ne 3) { continue }
+                $k = '{0:yyyyMMdd}|{1}' -f ([datetime]$h.Date), $h.ClientApplicationID
+                if (-not $days.Contains($k)) { if ($days.Count -ge 10) { break }; $days[$k] = @{ t = (& $unix $h.Date); by = (ConvertTo-Cell $h.ClientApplicationID); n = @() } }
+                $days[$k].n += ConvertTo-Cell $h.Title
+            }
+        }
+        foreach ($d in $days.Values) {
+            $names = $d.n -join ' | '; if ($names.Length -gt 290) { $names = $names.Substring(0, 290) }
+            $l.Add(("done`t{0}`t{1}`t{2}`t{3}" -f $d.t, $d.n.Count, $d.by, $names))
+        }
+        foreach ($f in $fail) { $l.Add($f) }
+    } catch { }
+    return $l
+}
+
 function Get-Checks {
     $lines = @('@checks')
     $chk = { param($id, $st, $detail) $script:checkLines += Row $id $st $detail }
@@ -430,7 +483,7 @@ function Get-Checks {
 function Build-Report {
     $out = New-Object Collections.Generic.List[string]
     $out.Add("LPAGENT $AgentVersion")
-    foreach ($part in @((Get-Meta), (Get-Packages), (Get-Updates), (Get-Ports), (Get-Users), (Get-Checks), (Get-AgentLog))) {
+    foreach ($part in @((Get-Meta), (Get-Packages), (Get-Updates), (Get-Ports), (Get-Users), (Get-Auto), (Get-Checks), (Get-AgentLog))) {
         foreach ($l in $part) { $out.Add([string]$l) }
     }
     return ($out -join "`n") + "`n"

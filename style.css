@@ -642,6 +642,19 @@ td.c-in, td.c-out { stroke:none; font-variant-numeric:tabular-nums; }
 .pull-form input, .pull-form select { width:100%; }
 .pull-form .btn { justify-self:start; }
 #pull .dot { margin-right:6px; }
+/* Automatiske oppdateringer på agentsiden */
+#auto h3 { margin:16px 0 6px; }
+.auto-log td { vertical-align:top; overflow-wrap:anywhere; }
+.auto-raw { margin-top:12px; }
+@media (max-width:760px) {
+  .auto-log tr { display:grid; grid-template-columns:auto 1fr; }
+  .auto-log td { border:0; padding-bottom:2px; }
+  .auto-log td:last-child { grid-column:1 / -1; padding-top:0; padding-bottom:10px; }
+  .auto-log td:first-child, .auto-log td:last-child { padding-left:20px; }
+  .auto-log tr + tr { border-top:1px solid var(--line); }
+}
+.auto-raw td { overflow-wrap:anywhere; }
+.auto-raw td:first-child { white-space:nowrap; }
 .pull-steps { gap:12px; margin:12px 0; }
 .pull-steps form { margin:6px 0 0; }
 .pull-steps pre { margin:6px 0; }
