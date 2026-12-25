@@ -17,12 +17,13 @@
 #   linkportal-agent --poll       (the timer) send if an hour has passed or the portal asks for it
 #   linkportal-agent --print      show the report without sending
 #   linkportal-agent --uninstall  remove the agent
+#   linkportal-agent --actions on|off  let the portal install security updates and restart this machine (off by default)
 # For servers that cannot reach the portal, the portal can connect to the agent instead: choose it under Add agent and run
 # the install file from there (--install --pull). The agent then listens on one TCP port and never calls the portal.
 set -uo pipefail
 umask 077
 
-readonly AGENT_VERSION=15
+readonly AGENT_VERSION=16
 readonly CONF=/etc/linkportal-agent.conf
 readonly CAFILE=/etc/linkportal-agent-ca.crt   # portalens egen CA (--tls selfsigned) – brukes bare av agenten
 readonly SIGNPEM=/etc/linkportal-agent-sign.pem # offentlig nøkkel som oppdateringer må være signert med (festet)
@@ -41,7 +42,7 @@ readonly PULL_SOCKET=/etc/systemd/system/linkportal-agent-listen.socket
 readonly PULL_SERVICE=/etc/systemd/system/linkportal-agent-listen@.service
 
 URL="" KEY="" TOKEN="" INSECURE=0 ALLOW_HTTP=0 CA="" SIGN_FP="" MODE=run
-PULL=0 PULL_ID="" PORT="" ALLOW="" SECRET="" SIGN_PEM=""
+PULL=0 PULL_ID="" PORT="" ALLOW="" SECRET="" SIGN_PEM="" ACTIONS=0 DO=()
 
 die()  { echo "linkportal-agent: $*" >&2; [[ -d ${STATE:-/nonexistent} ]] && printf '%s %s\n' "$(date +%s)" "$*" > "$STATE/last-error" 2>/dev/null; exit 1; }
 info() { echo "linkportal-agent: $*"; }
@@ -68,6 +69,8 @@ while (($#)); do
         --setup)     MODE=setup ;;
         --print)     MODE=print ;;
         --status)    MODE=status ;;
+        --actions)   MODE=actions; DO=("${2-}"); shift ;;
+        --do)        MODE=do; DO=("${2-}" "${3-}" "${4-}"); (($# > 3)) || die "--do is only used by the agent itself"; shift 3 ;;   # startes av agenten selv (take_action)
         --url)       URL=${2-}; shift ;;
         --key)       KEY=${2-}; shift ;;
         --insecure)  INSECURE=1 ;;
@@ -79,7 +82,7 @@ while (($#)); do
         --port)      PORT=${2-}; shift ;;
         --allow)     ALLOW=${2-}; shift ;;
         --sign-pem)  SIGN_PEM=${2-}; shift ;;
-        -h|--help)   sed -n '2,23p' "$0" 2>/dev/null; exit 0 ;;
+        -h|--help)   sed -n '2,24p' "$0" 2>/dev/null; exit 0 ;;
         *) die "unknown option: $1" ;;
     esac
     shift
@@ -124,7 +127,7 @@ load_conf() {
     [[ -r $CONF ]] || die "missing $CONF – run with --install"
     local k v
     while IFS='=' read -r k v; do
-        case $k in URL) URL=$v ;; TOKEN) TOKEN=$v ;; INSECURE) INSECURE=$v ;; ALLOW_HTTP) ALLOW_HTTP=$v ;;
+        case $k in URL) URL=$v ;; TOKEN) TOKEN=$v ;; INSECURE) INSECURE=$v ;; ALLOW_HTTP) ALLOW_HTTP=$v ;; ACTIONS) ACTIONS=$v ;;
             PULL) PULL=$v ;; ID) PULL_ID=$v ;; PORT) PORT=$v ;; ALLOW) ALLOW=$v ;; SECRET) SECRET=$v ;; esac
     done < "$CONF"
     if [[ $PULL == 1 ]]; then
@@ -184,6 +187,17 @@ collect_packages() {
     fi
 }
 
+# Ventende oppdateringer i apt: navn, nå, ny, sikkerhet(0/1)
+apt_pending() {
+    LC_ALL=C T 120 apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null | awk '
+        /^Inst / {
+            name=$2; cur=""; rest=$0
+            if ($3 ~ /^\[/) { cur=$3; gsub(/[\[\]]/, "", cur) }
+            i=index(rest, "("); paren=substr(rest, i+1); split(paren, p, " ")
+            new=p[1]; sec=(paren ~ /-security|Debian-Security|security\./) ? 1 : 0
+            print name "\t" cur "\t" new "\t" sec "\t\t\t"
+        }'
+}
 collect_updates() {
     echo "@updates"
     if have apt-get; then
@@ -195,14 +209,7 @@ collect_updates() {
             step "apt-get update"
             T 120 apt-get update -qq -o DPkg::Lock::Timeout=10 >/dev/null 2>&1 && touch "$stamp" 2>/dev/null
         fi
-        LC_ALL=C T 120 apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null | awk '
-            /^Inst / {
-                name=$2; cur=""; rest=$0
-                if ($3 ~ /^\[/) { cur=$3; gsub(/[\[\]]/, "", cur) }
-                i=index(rest, "("); paren=substr(rest, i+1); split(paren, p, " ")
-                new=p[1]; sec=(paren ~ /-security|Debian-Security|security\./) ? 1 : 0
-                print name "\t" cur "\t" new "\t" sec "\t\t\t"
-            }'
+        apt_pending
     elif have dnf || have yum; then
         local pm ref=(); pm=$(have dnf && echo dnf || echo yum)
         [[ ${FRESH:-0} == 1 && $pm == dnf ]] && ref=(--refresh)   # «Check now»: hent ferske metadata
@@ -398,6 +405,52 @@ collect_checks() {
     else check disk_encryption info "no encrypted disks"; fi
 }
 
+# Drift: følger med i livstegnet hvert minutt, så portalen kan varsle uten å vente på neste rapport
+health() {
+    echo "load=$(awk '{print $1","$2}' /proc/loadavg),$(nproc 2>/dev/null || echo 1)"
+    awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {a=$2} /^SwapTotal:/ {s=$2} /^SwapFree:/ {f=$2}
+        END {if (t > 0) printf "mem=%d,%d,%d\n", (t-a)*100/t, t/1024, (s > 0 ? (s-f)*100/s : 0)}' /proc/meminfo
+    # Lokale disker (nettverksdisker kan henge). Samme enhet montert flere steder tas med én gang.
+    { T 5 df -PkTl 2>/dev/null; echo "@inodes"; T 5 df -Pil 2>/dev/null; } | awk '
+        /^@inodes/ {ino=1; next}
+        /^Filesystem/ {next}
+        !ino {m=$7; for (i=8; i<=NF; i++) m=m " " $i
+            if (m != "/" && $2 ~ /^(tmpfs|devtmpfs|squashfs|overlay|efivarfs|iso9660|udf|ramfs|fuse.*|nsfs|autofs)$/) next
+            if (m ~ /^\/(proc|sys|dev|run|snap)\// || m ~ /[|]/ || $4+$5 <= 0 || ($1 in dev)) next
+            dev[$1]=1; o[++n]=m; size[m]=$4+$5; used[m]=$4; next}
+        {m=$6; for (i=7; i<=NF; i++) m=m " " $i; p=$5; sub(/%/, "", p); inode[m]=(p ~ /^[0-9]+$/ ? p : 0)}
+        END {for (i=1; i<=n && i<=12; i++) print "disk=" o[i] "|" size[o[i]] "|" used[o[i]] "|" (inode[o[i]]+0)}'
+    if sysd; then echo "failed=$(T 5 systemctl list-units --state=failed --plain --no-legend --no-pager 2>/dev/null | awk '{print $1}' | head -15 | paste -sd, -)"; fi
+    if [[ -S /var/run/docker.sock ]] && have docker; then
+        T 8 docker ps -a --format '{{.Names}}|{{.State}}|{{.Status}}' 2>/dev/null | awk -F'|' '
+            {n++; if ($2 == "running") r++; why = ""
+             if ($2 == "restarting" || $2 == "dead") why = $2; else if ($3 ~ /\(unhealthy\)/) why = "unhealthy"
+             if (why != "" && b++ < 15) print "cbad=" $1 "|" why}
+            END {print "ctr=" (r+0) "," (n+0)}'
+    fi
+    if grep -qs '^MODE=reboot' /run/systemd/shutdown/scheduled; then sed -n 's/^USEC=\([0-9]*\)[0-9]\{6\}$/reboot_at=\1/p' /run/systemd/shutdown/scheduled; fi
+    if actions_on; then echo "actions=1"; else echo "actions=0"; fi
+    if [[ -s $STATE/action ]]; then echo "act=$(head -c 400 "$STATE/action" | tr -d '\r\n')"; fi
+    return 0
+}
+
+# Containere (docker). Aldri miljøvariabler, etiketter eller kommandoer – der ligger det ofte passord.
+collect_containers() {
+    [[ -S /var/run/docker.sock ]] && have docker || return 0
+    echo "@containers"
+    local ids d; ids=$(T 15 docker ps -aq 2>/dev/null | head -200); [[ -n $ids ]] || return 0
+    d=$(mktemp -d)
+    T 15 docker ps -a --format '{{.Names}}	{{.Ports}}' > "$d/ports" 2>/dev/null
+    # shellcheck disable=SC2086
+    T 30 docker inspect --type container --format '{{.Image}}	{{.Name}}	{{.Config.Image}}	{{.State.Status}}	{{if .State.Health}}{{.State.Health.Status}}{{end}}	{{.RestartCount}}	{{.HostConfig.RestartPolicy.Name}}	{{.State.ExitCode}}	{{.State.StartedAt}}	{{.State.FinishedAt}}	{{index .Config.Labels "com.docker.compose.project"}}	{{index .Config.Labels "org.opencontainers.image.version"}}' $ids > "$d/c" 2>/dev/null
+    cut -f1 "$d/c" | sort -u | while read -r i; do T 10 docker image inspect --format '{{.Id}}	{{join .RepoDigests ","}}	{{.Created}}	{{.Os}}/{{.Architecture}}' "$i" 2>/dev/null; done > "$d/i"
+    awk -F'\t' -v OFS='\t' '
+        FILENAME == ARGV[1] {ports[$1] = $2; next}
+        FILENAME == ARGV[2] {dig[$1] = $2; made[$1] = $3; next}
+        {n = $2; sub(/^\//, "", n); gsub(/<no value>/, ""); print n, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, substr($1, 8, 12), dig[$1], made[$1], substr(ports[n], 1, 190)}' "$d/ports" "$d/i" "$d/c"
+    rm -rf "$d"
+}
+
 # Agentens egen logg (journalen til tjenesten, siste 80 linjer), så den kan leses i Security → Agents.
 # Bare agentens egne meldinger og systemd-linjer for tjenesten; ingen filinnhold. Ser noe ut som en hemmelighet, skjules det.
 collect_log() {
@@ -417,6 +470,7 @@ build_report() {
     step "packages";     collect_packages
     step "updates (apt/dnf – may take a couple of minutes)"; collect_updates
     step "ports";        collect_ports
+    step "containers";   collect_containers
     step "users";        collect_users
     step "automatic updates"; collect_auto
     step "hardening";    collect_checks
@@ -477,6 +531,7 @@ heartbeat() { # livstegn: versjon, oppstart, siste rapport, siste feil
     if [[ -s $STATE/last-error ]]; then echo "error=$(head -c 300 "$STATE/last-error" | tr -d '\r\n')"; fi
     echo "transport=$(transport)"
     if [[ -s $SIGNPEM ]]; then echo "sign=pinned $(sign_fp "$SIGNPEM")"; else echo "sign=none"; fi
+    health
 }
 
 # Hvert minutt: send rapport hvis det er gått en time, eller hvis noen har trykket «Sjekk nå» i portalen
@@ -499,8 +554,84 @@ do_poll() {
         printf '%s %s\n' "$(date +%s)" "contact with the portal failed (HTTP $HTTP_CODE)${HTTP_BODY:+: ${HTTP_BODY:0:200}}" > "$STATE/last-error"
         return 0
     fi
+    local ln; ln=$(sed -n 's/^action=//p' <<<"$HTTP_BODY" | head -1)
+    # shellcheck disable=SC2086
+    if [[ $ln =~ ^[a-f0-9]{16}\ [a-z]+\ [a-z0-9:-]+\ [0-9]{10}$ ]]; then take_action $ln; fi
     if grep -qx 'run=1' <<<"$HTTP_BODY"; then info "the portal asked for a new check"; FRESH=1 do_run; return; fi
     self_update "$HTTP_BODY"
+}
+
+# ---------------------------------------------------------------------------
+#  Handlinger fra portalen (av som standard)
+# ---------------------------------------------------------------------------
+# Slås på her på maskinen med «linkportal-agent --actions on». Portalen kan ikke slå det på selv.
+# Bare disse faste handlingene finnes, og ingenting fra portalen blir noen gang kjørt som en kommando:
+#   security          installer ventende sikkerhetsoppdateringer
+#   reboot now|TT:MM  start på nytt (maskinens egen tid)
+#   cancel            avbryt en bestilt omstart
+# Godtas bare over HTTPS med sjekket sertifikat, eller når portalen kobler til (da er handlingen signert med agentens nøkkel).
+actions_on() { [[ $ACTIONS == 1 ]] && [[ $(transport) =~ ^(https|https-pinned|portal)$ ]]; }
+do_actions() {
+    load_conf
+    case $1 in on|off) ;; *) die "use --actions on or --actions off" ;; esac
+    if [[ $1 == on && ! $(transport) =~ ^(https|https-pinned|portal)$ ]]; then
+        die "actions need HTTPS with a verified certificate (now: $(transport)) – reinstall with the command under Add agent"
+    fi
+    local t; t=$(mktemp "$CONF.XXXXXX"); chmod 600 "$t"
+    { grep -v '^ACTIONS=' "$CONF"; echo "ACTIONS=$([[ $1 == on ]] && echo 1 || echo 0)"; } > "$t" && mv "$t" "$CONF"
+    if [[ $1 == on ]]; then info "actions are on: the portal can install security updates and restart this machine. Turn off with: sudo linkportal-agent --actions off"
+    else info "actions are off: the portal can only read from this machine"; fi
+}
+act_state() { mkdir -p "$STATE"; printf '%s %s %s %s\n' "$1" "$2" "$(date +%s)" "$(clean "${3-}" | cut -c1-280)" > "$STATE/action.new" && mv "$STATE/action.new" "$STATE/action"; }
+# take_action ID HANDLING VERDI UTLØPER – sjekk, husk ID-en (så samme bestilling aldri kjøres to ganger) og start
+take_action() {
+    local id=$1 kind=$2 arg=$3 exp=$4 done=$STATE/actions-done
+    [[ $id =~ ^[a-f0-9]{16}$ && $exp =~ ^[0-9]{10}$ && "$kind $arg" =~ ^(security\ -|cancel\ -|reboot\ (now|([01][0-9]|2[0-3]):[0-5][0-9]))$ ]] || { info "ignored an unknown action from the portal"; return 0; }
+    actions_on || { info "refused an action from the portal: actions are off on this machine"; return 0; }
+    grep -qsx "$id" "$done" && return 0
+    if have systemctl && systemctl is-active --quiet linkportal-agent-action.service 2>/dev/null; then return 0; fi   # én om gangen; portalen spør igjen
+    { tail -n 200 "$done" 2>/dev/null; echo "$id"; } > "$done.new" && mv "$done.new" "$done"
+    if (( $(date +%s) > exp )); then act_state "$id" failed "the request was too old when it reached the machine (is the clock right?)"; return 0; fi
+    info "action from the portal: $kind $arg"
+    act_state "$id" running "started"
+    # Egen enhet, så den ikke stoppes sammen med dette minuttets kjøring
+    if ! { sysd && systemd-run --quiet --no-block --collect --unit=linkportal-agent-action -p RuntimeMaxSec=3h "$BIN" --do "$id" "$kind" "$arg" >/dev/null 2>&1; }; then
+        setsid nohup "$BIN" --do "$id" "$kind" "$arg" >/dev/null 2>&1 9>&- < /dev/null &
+    fi
+}
+# Kjøres av take_action i egen enhet
+do_action() {
+    load_conf
+    local id=$1 kind=$2 arg=$3 log=$STATE/action.log rc=0 n=0
+    case $kind in
+        security)
+            local pk=()
+            if have apt-get; then
+                export DEBIAN_FRONTEND=noninteractive
+                timeout 300 apt-get update -qq -o DPkg::Lock::Timeout=120 > "$log" 2>&1
+                mapfile -t pk < <(apt_pending | awk -F'\t' '$4 == 1 {print $1}' | grep -E '^[a-z0-9][a-z0-9+.:-]*$')
+                n=${#pk[@]}
+                # Eksisterende konfigurasjonsfiler beholdes, og ingenting fjernes
+                if ((n)); then timeout 7200 apt-get -y -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --no-remove install --only-upgrade -- "${pk[@]}" >> "$log" 2>&1 < /dev/null; rc=$?; fi
+            elif have dnf; then n=-1; timeout 7200 dnf -y --refresh upgrade --security > "$log" 2>&1 < /dev/null; rc=$?
+            elif have yum; then n=-1; timeout 7200 yum -y update --security > "$log" 2>&1 < /dev/null; rc=$?
+            else act_state "$id" failed "no supported package manager"; return 0; fi
+            chmod 600 "$log"
+            if ((rc)); then act_state "$id" failed "$(grep -E '^(E|Error|Feil):' "$log" | head -1 | cut -c1-200 | grep . || echo "the package manager ended with status $rc") – see $log"
+            else
+                local r=""; if [[ -f /var/run/reboot-required ]] || { have needs-restarting && ! T 30 needs-restarting -r >/dev/null 2>&1; }; then r=" – restart needed"; fi
+                if ((n == 0)); then act_state "$id" ok "no security updates were waiting$r"
+                elif ((n < 0)); then act_state "$id" ok "security updates installed$r"
+                else act_state "$id" ok "$n security updates installed$r"; fi
+            fi ;;
+        reboot)
+            local m; m=$(shutdown -r "$([[ $arg == now ]] && echo +1 || echo "$arg")" "Link Portal" 2>&1) && act_state "$id" ok "$([[ $arg == now ]] && echo "restarts in one minute" || echo "restart booked for $arg")" || act_state "$id" failed "$m" ;;
+        cancel)
+            shutdown -c >/dev/null 2>&1; act_state "$id" ok "the booked restart was cancelled" ;;
+    esac
+    info "action $kind: $(cut -d' ' -f2,4- "$STATE/action")"
+    [[ $kind == security ]] && FRESH=1 do_run
+    return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -630,6 +761,13 @@ pull_update() {
     local d v=0 ls lg lp mac line="" why="" re='^LPU1 ([0-9]{1,6}) linux ([0-9]{1,7}) ([0-9]{1,5}) ([0-9]{1,5}) ([a-f0-9]{64})$'
     d=$(mktemp -d); timeout 20 head -c 2097152 "$in" > "$d/m"; rm -f "$in"
     IFS= read -r line < <(head -c 300 "$d/m" | tr -d '\0')
+    # En handling i stedet for en oppdatering: LPC1 id handling verdi utløper mac
+    if [[ $line =~ ^LPC1\ ([a-f0-9]{16})\ ([a-z]+)\ ([a-z0-9:-]+)\ ([0-9]{10})\ ([a-f0-9]{64})$ ]]; then
+        local a1=${BASH_REMATCH[1]} a2=${BASH_REMATCH[2]} a3=${BASH_REMATCH[3]} a4=${BASH_REMATCH[4]} a5=${BASH_REMATCH[5]}
+        pull_pads "$(pull_key act)" "$d/k"
+        if [[ $(printf '%s' "${line% *}" | pull_hmac "$d/k") == "$a5" ]]; then take_action "$a1" "$a2" "$a3" "$a4"; else info "refused an action: wrong key"; fi
+        rm -rf "$d"; return 1
+    fi
     if [[ ! $line =~ $re ]]; then why="unknown format"
     else
         v=$((10#${BASH_REMATCH[1]})) ls=${BASH_REMATCH[2]} lg=${BASH_REMATCH[3]} lp=${BASH_REMATCH[4]} mac=${BASH_REMATCH[5]}
@@ -794,7 +932,8 @@ do_install_pull() {
         install -m 0644 -o root -g root "$SIGN_PEM" "$SIGNPEM"
     fi
     install -m 0750 -o root -g root "$0" "$BIN"
-    printf 'PULL=1\nID=%s\nPORT=%s\nALLOW=%s\nSECRET=%s\n' "$PULL_ID" "$PORT" "$ALLOW" "$SECRET" > "$CONF"
+    ACTIONS=$(sed -n 's/^ACTIONS=\([01]\)$/\1/p' "$CONF" 2>/dev/null)   # beholdes ved reinstallasjon
+    printf 'PULL=1\nID=%s\nPORT=%s\nALLOW=%s\nSECRET=%s\nACTIONS=%s\n' "$PULL_ID" "$PORT" "$ALLOW" "$SECRET" "${ACTIONS:-0}" > "$CONF"
     chmod 600 "$CONF"; rm -f "$CAFILE"
     mkdir -p "$STATE"; rm -f "$STATE/last-run" "$STATE/last-error"
     local u; u=$(setup_units) || exit 1
@@ -890,7 +1029,8 @@ do_install() {
     head -1 "$tmp" | grep -q bash || die "the downloaded agent does not look right"
     verify_signed "$tmp" "$URL/agent/linkportal-agent.sh" || { rm -f "$tmp"; die "the downloaded agent is not signed with the pinned key – not installed"; }
     install -m 0750 -o root -g root "$tmp" "$BIN"; rm -f "$tmp"
-    printf 'URL=%s\nTOKEN=%s\nINSECURE=%s\nALLOW_HTTP=%s\n' "$URL" "$TOKEN" "$INSECURE" "$ALLOW_HTTP" > "$CONF"
+    ACTIONS=$(sed -n 's/^ACTIONS=\([01]\)$/\1/p' "$CONF" 2>/dev/null)   # beholdes ved reinstallasjon
+    printf 'URL=%s\nTOKEN=%s\nINSECURE=%s\nALLOW_HTTP=%s\nACTIONS=%s\n' "$URL" "$TOKEN" "$INSECURE" "$ALLOW_HTTP" "${ACTIONS:-0}" > "$CONF"
     chmod 600 "$CONF"
     remove_listener   # hvis portalen koblet til agenten før
     info "installed: $BIN, $CONF and $(setup_units)"
@@ -914,6 +1054,7 @@ do_status() {
     if ((PULL)); then echo "Agent        : v$AGENT_VERSION, the portal connects to TCP port $PORT${ALLOW:+ (only from $ALLOW)}"
     else echo "Agent        : v$AGENT_VERSION, portal $URL ($(transport))"; fi
     echo "Signing      : $( [[ -s $SIGNPEM ]] && echo "pinned key $(sign_fp "$SIGNPEM" || echo ?)" || echo "no key pinned – updates are not signature-checked")"
+    echo "Actions      : $(actions_on && echo "on – the portal can install security updates and restart this machine" || echo "off – the portal can only read")"
     if have systemctl && [[ -d /run/systemd/system ]]; then
         echo "Timer        : $(systemctl is-enabled linkportal-agent.timer 2>&1) / $(systemctl is-active linkportal-agent.timer 2>&1)"
         echo "Next         : $(systemctl show linkportal-agent.timer -p NextElapseUSecRealtime --value 2>/dev/null)"
@@ -938,6 +1079,8 @@ do_status() {
 
 case $MODE in
     status)    do_status ;;
+    actions)   do_actions "${DO[0]}" ;;
+    do)        do_action "${DO[@]}" ;;
     install)   do_install ;;
     uninstall) do_uninstall ;;
     print)     build_report ;;

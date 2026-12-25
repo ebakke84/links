@@ -19,6 +19,7 @@
   the install file from there (-Install -Pull). The agent then listens on one TCP port and never calls the portal.
 
   Other options:  -Run (send now)   -Poll (what the task runs)   -Print (show the report)   -Uninstall
+                  -Actions on|off (let the portal install security updates and restart this machine; off by default)
 #>
 [CmdletBinding()]
 param(
@@ -39,11 +40,13 @@ param(
     [int]$Port = 0,
     [string]$Allow = '',
     [string]$Secret = '',
-    [string]$SignKeyFile = ''
+    [string]$SignKeyFile = '',
+    [string]$Actions = '',
+    [string]$Do = ''
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = 15
+$AgentVersion = 16
 $Dir      = Join-Path $env:ProgramData 'LinkPortalAgent'
 $ConfFile = Join-Path $Dir 'agent.conf'
 $Script   = Join-Path $Dir 'linkportal-agent.ps1'
@@ -529,7 +532,125 @@ function Get-Heartbeat($c, $last) {
     $st = @("version=$AgentVersion", "boot=$boot", "last_run=$last", ('transport=' + (Get-Transport $c)))
     try { $st += 'sign=' + $(if (Test-Path $SignXml) { 'pinned ' + (Get-SignFp (Get-Content -Path $SignXml -Raw)) } else { 'none' }) } catch { }
     if (Test-Path $ErrFile) { $st += 'error=' + ((Get-Content -Path $ErrFile -Raw) -replace '[\r\n]', ' ').Trim() }
+    $st += Get-Health $c
     return (($st -join "`n") + "`n")
+}
+
+# Drift: følger med i livstegnet, så portalen kan varsle uten å vente på neste rapport
+function Get-Health($c) {
+    $l = @()
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+        $cpu = (Get-CimInstance Win32_Processor -ErrorAction Stop | Measure-Object -Property LoadPercentage -Average).Average
+        $l += 'cpu={0:0}' -f [double]$cpu
+        $l += 'mem={0:0},{1:0},0' -f (($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) * 100 / $os.TotalVisibleMemorySize), ($os.TotalVisibleMemorySize / 1024)
+    } catch { }
+    try {
+        foreach ($d in Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' -ErrorAction Stop | Select-Object -First 12) {
+            if ($d.Size -gt 0) { $l += 'disk={0}|{1:0}|{2:0}|0' -f $d.DeviceID, ($d.Size / 1024), (($d.Size - $d.FreeSpace) / 1024) }
+        }
+    } catch { }
+    # Tjenester som skal gå, men som stoppet med en feil (1077 = ikke startet siden omstart)
+    try {
+        $bad = @(Get-CimInstance Win32_Service -Filter "StartMode='Auto' AND State='Stopped' AND ExitCode<>0 AND ExitCode<>1077" -ErrorAction Stop | Select-Object -First 15 | ForEach-Object { $_.Name -replace '[,\r\n]', '' })
+        $l += 'failed=' + ($bad -join ',')
+    } catch { }
+    if (Test-Path $RebootFile) {
+        $at = [long]0; [void][long]::TryParse((Get-Content -Path $RebootFile -Raw).Trim(), [ref]$at)
+        if ($at -gt [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) { $l += "reboot_at=$at" } else { Remove-Item -Path $RebootFile -Force -ErrorAction SilentlyContinue }
+    }
+    $l += 'actions=' + $(if (Test-Actions $c) { 1 } else { 0 })
+    if (Test-Path $ActFile) { $l += 'act=' + ((Get-Content -Path $ActFile -Raw -Encoding UTF8) -replace '[\r\n]+', ' ').Trim() }
+    return $l
+}
+
+# ---------------------------------------------------------------------------
+#  Handlinger fra portalen (av som standard)
+# ---------------------------------------------------------------------------
+# Slås på her på maskinen med -Actions on. Portalen kan ikke slå det på selv. Bare disse faste handlingene finnes,
+# og ingenting fra portalen blir noen gang kjørt som en kommando: security, reboot now|TT:MM, cancel.
+$ActFile    = Join-Path $Dir 'action'
+$ActDone    = Join-Path $Dir 'actions-done'
+$RebootFile = Join-Path $Dir 'reboot-at'
+$ActTask    = 'Link Portal Agent action'
+
+function Test-Actions($c) { return ($c['ACTIONS'] -eq '1') -and ((Get-Transport $c) -in 'https', 'https-pinned', 'portal') }
+function Set-ActState([string]$id, [string]$state, [string]$msg) {
+    $m = ConvertTo-Cell $msg; if ($m.Length -gt 280) { $m = $m.Substring(0, 280) }
+    Set-Content -Path $ActFile -Encoding UTF8 -Value ('{0} {1} {2} {3}' -f $id, $state, [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(), $m)
+}
+function Set-Actions([string]$v) {
+    if ($v -notin 'on', 'off') { throw 'use -Actions on or -Actions off' }
+    $c = Read-Conf
+    if ($v -eq 'on' -and (Get-Transport $c) -notin 'https', 'https-pinned', 'portal') { throw "actions need HTTPS with a verified certificate (now: $(Get-Transport $c)) - reinstall with the command under Add agent" }
+    $l = @(Get-Content -Path $ConfFile -Encoding UTF8 | Where-Object { $_ -notlike 'ACTIONS=*' }) + ('ACTIONS=' + $(if ($v -eq 'on') { 1 } else { 0 }))
+    Set-Content -Path $ConfFile -Encoding UTF8 -Value $l
+    if ($v -eq 'on') { Write-Log 'actions are on: the portal can install security updates and restart this machine. Turn off with -Actions off' }
+    else { Write-Log 'actions are off: the portal can only read from this machine' }
+}
+# Sjekk, husk ID-en (så samme bestilling aldri kjøres to ganger) og start i egen oppgave
+function Start-Action($c, [string]$id, [string]$kind, [string]$arg, [long]$exp) {
+    if ($id -cnotmatch '^[a-f0-9]{16}$' -or "$kind $arg" -cnotmatch '^(security -|cancel -|reboot (now|([01][0-9]|2[0-3]):[0-5][0-9]))$') { Write-Log 'ignored an unknown action from the portal'; return }
+    if (-not (Test-Actions $c)) { Write-Log 'refused an action from the portal: actions are off on this machine'; return }
+    $seen = @(); if (Test-Path $ActDone) { $seen = @(Get-Content -Path $ActDone) }
+    if ($seen -contains $id) { return }
+    try { if ([string](Get-ScheduledTask -TaskName $ActTask -ErrorAction Stop).State -eq 'Running') { return } } catch { }   # én om gangen; portalen spør igjen
+    Set-Content -Path $ActDone -Encoding ASCII -Value (@($seen | Select-Object -Last 200) + $id)
+    if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -gt $exp) { Set-ActState $id 'failed' 'the request was too old when it reached the machine (is the clock right?)'; return }
+    Write-Log "action from the portal: $kind $arg"
+    Set-ActState $id 'running' 'started'
+    $action    = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -Do "{1} {2} {3}"' -f $Script, $id, $kind, $arg)
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    $settings  = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 3) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName $ActTask -Action $action -Principal $principal -Settings $settings -Description 'Runs one action ordered in Link Portal' -Force | Out-Null
+    Start-ScheduledTask -TaskName $ActTask
+}
+function Install-SecurityUpdates {
+    $session = New-Object -ComObject Microsoft.Update.Session
+    $found   = $session.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+    $set     = New-Object -ComObject Microsoft.Update.UpdateColl
+    foreach ($u in $found.Updates) {
+        $cats = @(); foreach ($x in $u.Categories) { $cats += [string]$x.Name }
+        if (-not ($u.MsrcSeverity -or ($cats -match 'Security|Critical'))) { continue }
+        if ($u.InstallationBehavior.CanRequestUserInput) { continue }
+        if (-not $u.EulaAccepted) { $u.AcceptEula() }
+        [void]$set.Add($u)
+    }
+    if ($set.Count -eq 0) { return @{ State = 'ok'; Msg = 'no security updates were waiting' } }
+    $dl = $session.CreateUpdateDownloader(); $dl.Updates = $set; [void]$dl.Download()
+    $in = $session.CreateUpdateInstaller(); $in.Updates = $set; $res = $in.Install()
+    $ok = 0; $bad = @()
+    for ($i = 0; $i -lt $set.Count; $i++) {
+        $r = $res.GetUpdateResult($i)
+        if ($r.ResultCode -in 2, 3) { $ok++ } else { $bad += ('{0} (0x{1:X8})' -f $set.Item($i).Title, $r.HResult) }
+    }
+    $m = "$ok of $($set.Count) security updates installed" + $(if ($res.RebootRequired) { ' - restart needed' } else { '' })
+    if ($bad.Count) { return @{ State = 'failed'; Msg = "$m. Failed: " + ($bad -join ', ') } }
+    return @{ State = 'ok'; Msg = $m }
+}
+# Kjøres av Start-Action i egen oppgave
+function Invoke-Action([string]$spec) {
+    $id, $kind, $arg = $spec -split ' ', 3
+    try {
+        switch ($kind) {
+            'security' { $r = Install-SecurityUpdates; Set-ActState $id $r.State $r.Msg }
+            'reboot' {
+                $at = (Get-Date).AddSeconds(60)
+                if ($arg -ne 'now') { $at = (Get-Date).Date.Add([TimeSpan]::Parse($arg)); if ($at -le (Get-Date).AddSeconds(30)) { $at = $at.AddDays(1) } }
+                & shutdown.exe /r /t ([int]($at - (Get-Date)).TotalSeconds) /c 'Link Portal: restart ordered in the portal' | Out-Null
+                if ($LASTEXITCODE) { throw "shutdown ended with $LASTEXITCODE (is a restart already booked?)" }
+                Set-Content -Path $RebootFile -Encoding ASCII -Value ([DateTimeOffset]$at).ToUnixTimeSeconds()
+                Set-ActState $id 'ok' $(if ($arg -eq 'now') { 'restarts in one minute' } else { "restart booked for $arg" })
+            }
+            'cancel' {
+                & shutdown.exe /a 2>&1 | Out-Null
+                Remove-Item -Path $RebootFile -Force -ErrorAction SilentlyContinue
+                Set-ActState $id 'ok' 'the booked restart was cancelled'
+            }
+        }
+    } catch { Set-ActState $id 'failed' $_.Exception.Message }
+    Write-Log ("action ${kind}: " + (((Get-Content -Path $ActFile -Raw -Encoding UTF8).Trim() -split ' ', 4)[3]))
+    if ($kind -eq 'security') { Invoke-Run }
 }
 
 # Hvert 2. minutt: full rapport hvis det er gått en time, eller hvis noen har trykket «Sjekk nå»
@@ -545,6 +666,7 @@ function Invoke-Poll {
         Set-Content -Path $ErrFile -Encoding UTF8 -Value ('{0} contact with the portal failed (HTTP {1}): {2}' -f [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(), $r.Code, "$($r.Body)".Substring(0, [Math]::Min(200, "$($r.Body)".Length)))
         return
     }
+    if ($r.Body -cmatch '(?m)^action=([a-f0-9]{16}) ([a-z]+) ([a-z0-9:-]+) ([0-9]{10})\s*$') { Start-Action $c $Matches[1] $Matches[2] $Matches[3] ([long]$Matches[4]) }
     if ($r.Body -match '(?m)^run=1\s*$') { Write-Log 'the portal asked for a new check'; Invoke-Run; return }
     Update-Self $c $r.Body
 }
@@ -648,6 +770,13 @@ function Update-FromPortal($c) {
         $nl = [Array]::IndexOf($all, [byte]10)
         if ($nl -lt 1 -or $nl -gt 300) { throw 'unknown format' }
         $line = [Text.Encoding]::ASCII.GetString($all, 0, $nl)
+        # En handling i stedet for en oppdatering: LPC1 id handling verdi utløper mac
+        if ($line -cmatch '^LPC1 ([a-f0-9]{16}) ([a-z]+) ([a-z0-9:-]+) ([0-9]{10}) ([a-f0-9]{64})$') {
+            $a = @($Matches[1], $Matches[2], $Matches[3], $Matches[4], $Matches[5])
+            if ((Get-Hex (Get-Mac (Get-PullKey $c 'act') ([Text.Encoding]::ASCII.GetBytes($line.Substring(0, $line.LastIndexOf(' ')))))) -cne $a[4]) { Write-Log 'refused an action: wrong key'; return $false }
+            Start-Action $c $a[0] $a[1] $a[2] ([long]$a[3])
+            return $false
+        }
         if ($line -cnotmatch '^LPU1 ([0-9]{1,6}) windows ([0-9]{1,7}) ([0-9]{1,5}) ([0-9]{1,5}) ([a-f0-9]{64})$') { throw 'unknown format' }
         $v = [int]$Matches[1]; $ls = [int]$Matches[2]; $lg = [int]$Matches[3]; $lp = [int]$Matches[4]; $mac = $Matches[5]
         if ($all.Length - $nl - 1 -ne $ls + $lg + $lp) { throw 'unknown format' }
@@ -722,7 +851,8 @@ function Invoke-InstallPull {
     if ((Test-Path $ConfFile) -and -not (Select-String -Path $ConfFile -Pattern '^PULL=1' -Quiet)) { Write-Log 'the agent that contacted the portal from this machine is replaced (delete the old one in Security -> Agents)' }
     if ($SignKeyFile) { $xml = Get-Content -Path $SignKeyFile -Raw; [void](Get-SignFp $xml); Set-Content -Path $SignXml -Value $xml -Encoding UTF8 }
     if ($PSCommandPath -and ((Resolve-Path $PSCommandPath).Path -ne $Script)) { Copy-Item -Path $PSCommandPath -Destination $Script -Force }
-    Set-Content -Path $ConfFile -Encoding UTF8 -Value @('PULL', 'ID', 'PORT', 'ALLOW', 'SECRET' | ForEach-Object { "$_=" + $c[$_] })
+    $c['ACTIONS'] = Get-OldActions
+    Set-Content -Path $ConfFile -Encoding UTF8 -Value @('PULL', 'ID', 'PORT', 'ALLOW', 'SECRET', 'ACTIONS' | ForEach-Object { "$_=" + $c[$_] })
     Remove-Item -Path $LastRun, $ErrFile -Force -ErrorAction SilentlyContinue
     Set-Listener $c
     Write-Seal $c 'status' (Get-Heartbeat $c 0)
@@ -863,6 +993,9 @@ function Register-AgentTask {
     Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($every, $boot) -Principal $principal -Settings $settings -Description 'Sends security status to Link Portal (full report every hour, "Check now" within 2 min)' -Force | Out-Null
 }
 
+# Valget om handlinger beholdes ved reinstallasjon
+function Get-OldActions { if ((Test-Path $ConfFile) -and (Select-String -Path $ConfFile -Pattern '^ACTIONS=1' -Quiet)) { return '1' }; return '0' }
+
 function Invoke-Install {
     if ($Pull) { Invoke-InstallPull; return }
     if ($Url -notmatch '^https?://') { throw '-Url https://portal is missing' }
@@ -890,7 +1023,7 @@ function Invoke-Install {
     if ($token -notmatch '^[a-f0-9]{64}$') { throw 'got no token from the portal' }
 
     if ($PSCommandPath -and ((Resolve-Path $PSCommandPath).Path -ne $Script)) { Copy-Item -Path $PSCommandPath -Destination $Script -Force }
-    Set-Content -Path $ConfFile -Encoding UTF8 -Value @("URL=$base", "TOKEN=$token", ('INSECURE=' + $(if ($Insecure) { 1 } else { 0 })), ('CA_SHA256=' + $CaSha256.ToUpper()))
+    Set-Content -Path $ConfFile -Encoding UTF8 -Value @("URL=$base", "TOKEN=$token", ('INSECURE=' + $(if ($Insecure) { 1 } else { 0 })), ('CA_SHA256=' + $CaSha256.ToUpper()), ('ACTIONS=' + (Get-OldActions)))
 
     Remove-Listener   # hvis portalen koblet til agenten før
     Register-AgentTask
@@ -901,6 +1034,7 @@ function Invoke-Install {
 
 function Invoke-Uninstall {
     try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop } catch { }
+    try { Unregister-ScheduledTask -TaskName $ActTask -Confirm:$false -ErrorAction Stop } catch { }
     Remove-Listener
     if (Test-Path $Dir) { Remove-Item -Path $Dir -Recurse -Force }
     Write-Host 'linkportal-agent: removed (delete it in Security -> Agents too)'
@@ -911,6 +1045,8 @@ try {
     elseif ($Uninstall) { Invoke-Uninstall }
     elseif ($Print)     { Build-Report }
     elseif ($Poll)      { Invoke-Poll }
+    elseif ($Actions)   { Set-Actions $Actions }
+    elseif ($Do)        { Invoke-Action $Do }
     elseif ($Setup)     { $c = Read-Conf; if ($c['PULL'] -eq '1') { Set-Listener $c }; Register-AgentTask; Write-Log 'scheduled task updated' }
     else                { Invoke-Run }
 } catch {

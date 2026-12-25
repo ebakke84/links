@@ -43,6 +43,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `manifest.webmanifest`, `icons/` | App-ikon og fullskjerm når portalen legges på Hjem-skjermen |
 | `fgt_vulns.php` | Kjente CVE-er i FortiOS (NVD) som kilde i Sikkerhet |
 | `unifi.php`, `bin/unifi-collect.php` | UniFi-kontrollere: forsidekort, enheter i overvåkingen og fastvarefunn (systemd: `linkportal-unifi.timer`) |
+| `agent_health.php`, `agent_docker.php`, `agent_changes.php`, `agent_actions.php`, `views/agent-ops.php` | Helse og varsler, containere, endringslogg og handlinger for maskinene med agent |
 | `agent_auto.php` | Tolker innstillingene for automatiske oppdateringer fra agentene |
 | `agent_pull.php`, `bin/agent-pull.php` | Agenter portalen kobler til selv, hvert minutt (systemd: `linkportal-agent-pull.timer`, og `.path` ved «Check now» og «Test connection») |
 | `agent.php`, `agents.php`, `vuln.php` | Mottak fra agentene, behandling av rapporter (OSV.dev) og felles funksjoner for funn |
@@ -528,6 +529,41 @@ Unattended-Upgrade::Automatic-Reboot "true";
 Unattended-Upgrade::Automatic-Reboot-Time "03:30";
 ```
 
+### Helse, containere, endringer og handlinger
+
+Krever agent v16. **Agents** har tre faner: *Machines*, *Containers* og *What changed*.
+
+**Health** måles hver gang agenten tar kontakt (Linux hvert minutt, Windows hvert annet). Du varsles når et problem har vart i 5 minutter, og når det er løst, gjennom kanalene under *Settings → Notifications*. Det vises også under «Needs a look» på forsiden, der navn på maskin og problem er synlig uten innlogging.
+
+| Varsler når | Gul | Rød |
+|---|---|---|
+| Disk | over 90 % og under 50 GB igjen, eller full innen 14 dager i samme tempo | over 95 % og under 20 GB igjen, eller over 97 % |
+| Inoder (Linux) | 90 % | 97 % |
+| Minne, CPU/last | over 95 % minne eller CPU, eller last over to ganger antall kjerner, i en halv time | – |
+| Tjenester | en systemd-enhet har feilet, eller en Windows-tjeneste med automatisk start stoppet med feil | – |
+| Containere | `unhealthy` | starter på nytt hele tiden, eller `dead` |
+
+Prognosen trenger minst fire dager med tall. **Ignore** gjør at en advarsel ikke varsles på den maskinen.
+
+**Containers** viser Docker-containere på Linux. En gang i døgnet spør portalen registeret om samme tagg peker på et nytt image. Den spør bare kjente, offentlige registre (Docker Hub, GitHub, Quay, Microsoft, GitLab m.fl.), og laster ikke ned noe. En fast tagg som `1.27.3` endres sjelden, så nye versjonsnumre oppdages ikke. Portalen trenger utgående HTTPS til registrene.
+
+**What changed** sammenligner hver rapport med den forrige. Tidspunktet er når portalen så endringen, så det kan være opptil en time etter at den skjedde. Dynamiske porter tas ikke med. De siste 500 endringene per maskin beholdes.
+
+**Actions** er av som standard, og kan bare slås på lokalt på maskinen:
+
+```bash
+sudo linkportal-agent --actions on      # av igjen: --actions off
+```
+```powershell
+powershell -ExecutionPolicy Bypass -File "C:\ProgramData\LinkPortalAgent\linkportal-agent.ps1" -Actions on
+```
+
+- Agenten godtar bare tre ting: installer sikkerhetsoppdateringer, start på nytt (nå eller et klokkeslett i maskinens egen tid) og avbryt omstart. Ingenting fra portalen kjøres som en kommando.
+- Det krever HTTPS med sjekket sertifikat, eller at portalen kobler til agenten. Med HTTP eller `--insecure` nekter agenten.
+- Hver bestilling varer i 15 minutter og kan bare brukes én gang. Den logges i systemloggen og under *What changed*.
+- På Debian/Ubuntu beholdes egne konfigurasjonsfiler, og ingen pakker fjernes. Loggen ligger i `/var/lib/linkportal-agent/action.log`. Maskinen startes ikke på nytt etter installasjonen.
+- **Alle som kan logge inn i Security, kan da bruke knappene.** Slå på signerte agentoppdateringer også: uten signering kan en portal på avveie uansett sende ny agentkode til maskinene.
+
 ### Når serveren ikke når portalen: portalen kobler til agenten
 
 Vanligvis kontakter agenten portalen. For enkelte servere kan du snu det: agenten lytter på én TCP-port, brannmuren der serveren står sender porten inn til den (NAT), og portalen kobler til hvert minutt. Andre agenter berøres ikke.
@@ -607,7 +643,7 @@ sudo /usr/local/sbin/linkportal-agent --status
 ```
 
 ```
-Agent        : v15, portal https://portal.example.no (https-pinned)
+Agent        : v16, portal https://portal.example.no (https-pinned)
 Timer        : enabled / active
 Next         : Tue 2026-12-15 07:31:00 CET
 Last run     : Tue 2026-12-15 07:30:04 CET (status 0)

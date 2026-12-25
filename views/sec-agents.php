@@ -1,5 +1,6 @@
 <?php
 // Sikkerhet › Agenter (inkluderes fra security.php)
+    require_once __DIR__ . '/agent-ops.php';
     $base = (($_SERVER['HTTPS'] ?? '') === 'on' || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https' ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? 'portal');
     $ago = function (?int $ts): string {
         if (!$ts) return 'never';
@@ -107,6 +108,8 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
 </div>
 <?php endif; ?>
 <?php if (!$pull || $d): // ikke satt opp ennå: ingenting å vise under ?>
+<nav class="seg subnav ops-jump" aria-label="On this page"><a href="#health">Health</a><a href="#actions">Actions</a><a href="#funn">Findings</a><a href="#auto">Updates</a><?php if (!empty($rp['containers'])): ?><a href="#containers">Containers</a><?php endif; ?><a href="#changes">What changed</a></nav>
+<?php ops_health_card($ag, $contact); ops_actions_card($ag, $contact, $d); ?>
 
 <div class="sev-tiles">
   <?php foreach (VULN_SEVERITIES as $s): ?>
@@ -162,6 +165,7 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
 
 <?= accepted_section($acc, 'agents', $hid) ?>
 
+<?php ops_changes_card($ag); ops_containers_card($ag, $rp); ?>
 <?php $au = agent_auto($rp); $isW = ($ag['os_family'] ?? '') === 'windows'; if ($d): ?>
 <div class="card" id="auto">
   <h2>Automatic updates <?php if ($au): ?><span class="tag <?= AUTO_TAG[$au['state']] ?>"><?= h($au['label']) ?></span><?php endif; ?> <?= help($isW
@@ -297,12 +301,18 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
   <form method="post" data-confirm="Delete <?= h(agent_display($ag)) ?> and all its data?"><?= csrf_field() ?><input type="hidden" name="a" value="agent_delete"><input type="hidden" name="t" value="agents"><?= $hid ?><button class="btn danger">Delete the agent</button></form>
 </div>
 
+<?php elseif (in_array($_GET['v'] ?? '', ['containers', 'changes'], true)): $vv = $_GET['v']; ?>
+<nav class="seg subnav"><a href="?t=agents">Machines</a><a href="?t=agents&amp;v=containers"<?= $vv === 'containers' ? ' class="on"' : '' ?>>Containers</a><a href="?t=agents&amp;v=changes"<?= $vv === 'changes' ? ' class="on"' : '' ?>>What changed</a></nav>
+<?php $vv === 'containers' ? ops_containers_page() : ops_changes_page(); ?>
+
 <?php else:
-    $list = agents_list();
+    $list = agents_list(); $hp = []; foreach (health_active() as [$hi, $hx]) $hp[$hi][] = $hx;
     $sum = agents_summary() ?? ['total' => 0, 'offline' => 0, 'security_updates' => 0, 'counts' => array_fill_keys(VULN_SEVERITIES, 0)];
     $key = agents_enroll_key();
     $adding = isset($_GET['add']) || !$list;
     $allowNow = agents_conf()['allow']; ?>
+<?php if ($list): ?><nav class="seg subnav"><a href="?t=agents" class="on">Machines</a><a href="?t=agents&amp;v=containers">Containers</a><a href="?t=agents&amp;v=changes">What changed</a></nav>
+<?php endif; ?>
 <?php if ($list): ?>
 <div class="sev-tiles">
   <?php foreach (VULN_SEVERITIES as $s): ?><div class="sev-tile sev-<?= $s ?>"><b><?= (int)$sum['counts'][$s] ?></b><span><?= VULN_SEV_NO[$s] ?></span></div><?php endforeach; ?>
@@ -322,7 +332,7 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
     <?php foreach ($list as $ag): $dd = $ag['data'] ?? []; ?>
       <tr>
         <td><a href="?t=agents&amp;id=<?= h($ag['id']) ?>" class="agent-link"><span class="dot <?= $ag['online'] ? 'up' : (agent_is_pull($ag) && !$ag['contact'] ? 'warn' : 'down') ?>"></span><strong><?= h(agent_display($ag)) ?></strong></a>
-          <?php if (($ag['name'] ?? '') !== ''): ?><span class="muted small mono"> <?= h($ag['hostname']) ?></span><?php endif; ?><?php if (agent_is_pull($ag)): ?> <span class="tag" title="The portal connects to <?= h($ag['pull']['host'] . ' port ' . $ag['pull']['port']) ?>">portal connects</span><?php endif; ?></td>
+          <?php if (($ag['name'] ?? '') !== ''): ?><span class="muted small mono"> <?= h($ag['hostname']) ?></span><?php endif; ?><?php if (agent_is_pull($ag)): ?> <span class="tag" title="The portal connects to <?= h($ag['pull']['host'] . ' port ' . $ag['pull']['port']) ?>">portal connects</span><?php endif; ?><?php foreach (array_slice(array_filter($hp[$ag['id']] ?? [], fn($x) => !isset($ag['mute'][$x['k']])), 0, 3) as $x): ?><br><a class="small ops-lp <?= $x['l'] ?>" href="?t=agents&amp;id=<?= h($ag['id']) ?>#health"><?= h($x['txt']) ?></a><?php endforeach; ?></td>
         <td class="small"><?= h(($dd['os_name'] ?? '') ?: ($ag['os'] ?? '')) ?><?= !empty($dd['eol']) && $dd['eol']['ts'] < time() ? ' <span class="tag gone">unsupported</span>' : '' ?></td>
         <td class="mono small"><?php $tp = AGENT_TRANSPORT[$ag['transport'] ?? ''] ?? null; if ($tp && $tp[0] !== 'ok'): ?><span class="tag <?= $tp[0] ?>" title="<?= h($tp[2]) ?>"><?= h($tp[1]) ?></span> <?php endif; ?><?= h($ag['ip'] ?? '') ?><?php foreach (sec_assets() as $asx) if (($asx['agent_id'] ?? '') === $ag['id']) { if (!empty($asx['links']['net'])) echo ' <span class="src-b b-net" title="Also seen in the network scan">scan</span>'; break; } ?></td>
         <td data-v="<?= (int)$ag['contact'] ?>" class="small<?= $ag['online'] || (agent_is_pull($ag) && !$ag['contact']) ? '' : ' bad' ?>" title="Last report: <?= h($ago($ag['last_seen'] ?? 0)) ?>"><?= agent_is_pull($ag) && !$ag['contact'] ? 'not connected yet' : h($ago($ag['contact'])) ?><?= agent_check_pending($ag) ? ' <span class="tag warn">checking …</span>' : '' ?></td>

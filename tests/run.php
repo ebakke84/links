@@ -431,6 +431,54 @@ test('automatic updates: the Linux agent reads the apt history and ini files', f
     eq('no', trim((string)shell_exec('bash -c ' . escapeshellarg($m[0] . 'ini_val "$1" commands apply_updates') . ' x ' . escapeshellarg($f)))); unlink($f);
 });
 
+echo "Server health, containers, changes and actions\n";
+test('health: parsing, thresholds and the disk forecast', function () {
+    $G = 1 << 20; $id = str_repeat('a', 12);
+    eq(null, health_parse("version=15\nboot=1\n"), 'older agents');
+    $h = health_parse("load=0.5,9.0,4\nmem=50,8000,0\ndisk=/|" . 100 * $G . '|' . 92 * $G . "|10\ndisk=/big|" . 4000 * $G . '|' . 3700 * $G . "|1\ndisk=/i|" . 100 * $G . "|1|98\ndisk=x|0|0|0\nfailed=a.service,b.service\ncbad=web|unhealthy\ncbad=job|restarting\nctr=1,3\n");
+    eq([3, ['a.service', 'b.service'], [1, 3]], [count($h['disks']), $h['failed'], $h['ctr']]);
+    $p = array_column(health_problems(['id' => $id, 'mute' => ['svc:a.service' => 1]], ['h' => $h], ['full' => [], 'mem' => false, 'cpu' => true]), null, 'k');
+    eq(['disk:/', 'inode:/i', 'svc:a.service', 'svc:b.service', 'ctr:web', 'ctr:job', 'cpu'], array_keys($p)); eq(['wn', 'dn', true, false, 'dn'], [$p['disk:/']['l'], $p['inode:/i']['l'], $p['svc:a.service']['mute'], $p['svc:b.service']['mute'], $p['ctr:job']['l']]);
+    $days = fn(callable $f, int $n = 10, int $sz = 100) => array_combine(array_map(fn($i) => date('Y-m-d', strtotime("2026-03-01 +$i day")), range(0, $n - 1)), array_map(fn($i) => ['/' => [(int)($f($i) * $G), $sz * $G]], range(0, $n - 1)));
+    eq(20.0, round(health_forecast($days(fn($i) => 71 + $i), '/', 100 * $G), 1)); eq(null, health_forecast($days(fn($i) => 80), '/', 100 * $G), 'not growing'); eq(null, health_forecast($days(fn($i) => 80 - $i), '/', 100 * $G), 'shrinking');
+    eq(null, health_forecast($days(fn($i) => 50 + $i, 3), '/', 100 * $G), 'too few days'); eq(16.0, round(health_forecast($days(fn($i) => $i < 5 ? 92 : 75 + $i), '/', 100 * $G), 1), 'starts again after a clean-up');
+    eq('9.6 GB', health_size(9.6 * $G)); eq('2 TB', health_size(2048 * $G));
+});
+test('health: one notification per problem, worse and solved', function () {
+    [$id] = agent_enroll(agents_enroll_key(), ['hostname' => 'h1', 'os_family' => 'linux'], '192.0.2.5'); $a = agents_conf()['agents'][$id]; $G = 1 << 20; $now = time(); $got = [];
+    $hb = fn(int $pct, string $failed = '') => agent_contact_save($a, "version=16\nboot=5\nload=0,0,2\nmem=10,1000,0\ndisk=/|" . 100 * $G . '|' . $pct * $G . "|1\nfailed=$failed\nactions=1\n", '192.0.2.5');
+    $tick = function (int $t) use (&$got) { $got = []; health_tick($t, function ($l) use (&$got) { $got = $l; }); return count($got); };
+    $hb(92, 'x.service'); eq(0, $tick($now)); eq([], health_active()); eq(0, $tick($now + 120), 'waits five minutes'); eq(2, $tick($now + 301)); eq(2, count(health_active())); eq(0, $tick($now + 360), 'only once');
+    $hb(98, 'x.service'); eq(1, $tick($now + 400), 'worse'); eq(true, str_contains($got[0], '🔴'));
+    require_once dirname(__DIR__) . '/attention.php'; eq(true, in_array('h1', array_column(attention_list(), 't'), true));
+    health_mute($id, 'disk:/', true); $hb(98); eq(0, $tick($now + 420)); eq(0, $tick($now + 500)); patch(data_file("agents/$id.contact.json"), fn($c) => ['t' => $now + 1100] + $c); eq(1, $tick($now + 1100), 'service solved, ignored disk is silent'); eq(true, str_contains($got[0], 'x.service')); eq([], health_active());
+    $e = array_column(chg_list($id), 'm'); eq(['Service x.service is no longer failed'], array_values(array_filter($e, fn($m) => str_contains($m, 'no longer')))); agent_delete($id); eq([], glob(data_file("agents/$id.*")));
+});
+test('changes: the difference between two reports', function () {
+    $r = fn(string $x) => agent_parse_report("LPAGENT 16\n@meta\nhostname=a\nos_family=linux\nagent_version=16\n$x");
+    $a = $r("kernel=1\n@packages\nssl\t1\nold\t1\n@ports\ntcp\t127.0.0.1\t5432\tpg\ntcp\t0.0.0.0\t22\tsshd\ntcp\t0.0.0.0\t60000\tx\n@users\nroot\t1\t1\t\nper\t0\t1\t\n@checks\nfirewall\tpass\tok\n@containers\nweb\tnginx:1\trunning\t\t0\t\t0\t\t\t\t\taaa\n");
+    $b = $r("kernel=2\n@packages\nssl\t2\nnew\t1\n@ports\ntcp\t0.0.0.0\t5432\tpg\ntcp\t0.0.0.0\t60001\ty\n@users\nroot\t1\t1\t\nper\t1\t1\t\n@checks\nfirewall\tfail\tno\n@containers\nweb\tnginx:1\texited\t\t0\t\t1\t\t\t\t\tbbb\n");
+    eq([], chg_diff($a, $a)); $m = array_column(chg_diff($a, $b), 1);
+    foreach (['Kernel: 1 → 2', 'Updated ssl 1 → 2', 'Installed new 1', 'Removed old 1', 'Port 5432/tcp can now be reached from the network (pg)', 'Port 22/tcp closed (sshd)', 'User per got administrator rights', 'Host firewall is no longer OK: no', 'Container web got a new version of nginx:1', 'Container web stopped (exited, exit code 1)'] as $x) eq(true, in_array($x, $m, true), $x);
+    eq(10, count($m), 'dynamic ports are left out'); $e = $r("kernel=2\n"); eq(['Kernel: 1 → 2', 'Container web removed'], array_column(chg_diff($a, $e), 1), 'an empty list is not «everything removed»');
+});
+test('containers: image names, registries and newer versions', function () {
+    eq(['docker.io', 'library/nginx', 'latest'], img_ref('nginx')); eq(['docker.io', 'a/b', '1'], img_ref('a/b:1')); eq(['ghcr.io', 'x/y', 'v2'], img_ref('ghcr.io/x/y:v2')); eq(['reg.lan:5000', 'app', '2'], img_ref('reg.lan:5000/app:2'));
+    foreach (['nginx@sha256:' . str_repeat('a', 64), str_repeat('a', 64), '', 'a b', '../etc:1', "x\r\ny"] as $x) eq(null, img_ref($x), $x);
+    foreach (['reg.lan:5000', '127.0.0.1', 'localhost'] as $x) { try { img_remote($x, 'a', 'b'); throw new LogicException("asked $x"); } catch (RuntimeException $e) { eq(true, str_contains($e->getMessage(), 'not checked')); } }
+});
+test('actions: off until the machine allows it, once, and with a time limit', function () {
+    [$id] = agent_enroll(agents_enroll_key(), ['hostname' => 'h2', 'os_family' => 'linux'], '192.0.2.6'); $a = agents_conf()['agents'][$id];
+    $no = function (callable $f, string $has) { try { $f(); } catch (RuntimeException $e) { eq(true, str_contains($e->getMessage(), $has), $e->getMessage()); return; } throw new LogicException("accepted: $has"); };
+    agent_contact_save($a, "version=16\nboot=1\nactions=0\n", ''); $no(fn() => act_order($id, 'security', '', 'x'), 'not turned on');
+    agent_contact_save($a, "version=16\nboot=1\nactions=1\n", ''); $no(fn() => act_order($id, 'shell', 'id', 'x'), 'Unknown action'); foreach (['', '25:00', '3:00', 'now;id', '03:00 '. "\n-x"] as $t) $no(fn() => act_order($id, 'reboot', $t, 'x'), 'HH:MM');
+    eq('', act_line($id)); $x = act_order($id, 'reboot', '03:00', 'x'); $no(fn() => act_order($id, 'security', '', 'x'), 'already under way');
+    require_once dirname(__DIR__) . '/agent_pull.php'; eq("{$x['id']} reboot 03:00 {$x['exp']}", act_line($id)); eq(1, preg_match("/^LPC1 {$x['id']} reboot 03:00 \d{10} [a-f0-9]{64}\n$/", act_pull_body($id, str_repeat('b', 64))));
+    act_ack($a, str_repeat('0', 16) . ' ok ' . time() . ' other'); eq('sent', act_get($id)['state'], 'another id is ignored'); eq('expired', act_get($id, time() + 1000)['state']);
+    agent_contact_save($a, "version=16\nboot=1\nactions=1\nact={$x['id']} ok " . time() . " restart booked\n", ''); eq(['ok', 'restart booked', ''], [act_get($id)['state'], act_get($id)['msg'], act_line($id)]);
+    eq('Restart at 03:00: restart booked', chg_list($id, 'act')[0]['m']); agent_delete($id);
+});
+
 echo "Agents the portal connects to\n";
 require_once "$root/agent_pull.php";
 test('agent pull: adding, addresses and the install file', function () {

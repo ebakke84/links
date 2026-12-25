@@ -528,8 +528,8 @@ details.card[open] > summary { margin-bottom:12px; }
 .agent-meta > div { min-width:0; }
 .agent-meta dt { font-size:max(11px, var(--tmin)); text-transform:uppercase; letter-spacing:.06em; color:var(--mut); margin-bottom:2px; }
 .agent-meta dd { margin:0; font-size:13px; overflow-wrap:anywhere; }
-.agent-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(420px, 1fr)); gap:14px; margin-bottom:14px; }
-.agent-grid > .card { margin:0; }
+.agent-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap:14px; margin-bottom:14px; }
+.agent-grid > .card { margin:0; min-width:0; }
 .checks td { vertical-align:top; }
 .chk-ico { width:28px; text-align:center; font-weight:800; }
 .chk-ico .ok { color:var(--up); }
@@ -2146,4 +2146,36 @@ a.att-go { cursor:pointer; }
   .web-tbl tr { display:block; padding:12px 0; border-bottom:1px solid var(--line); } .web-tbl tr[hidden] { display:none; } .web-tbl tr:last-child { border-bottom:0; }
   .web-tbl td, .web-tbl td.nowrap { display:block; width:auto; padding:3px 20px; border:0; }
   .web-tbl td[data-l]::before { content:attr(data-l) ': '; color:var(--mut); }
+}
+
+/* Agenter: helse, handlinger, containere og endringer (views/agent-ops.php) */
+#health, #actions, #funn, #auto, #containers, #changes { scroll-margin-top:76px; }
+.ops-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:16px 22px; margin-top:12px; }
+.ops-k { display:flex; justify-content:space-between; gap:8px; align-items:baseline; font-size:13.5px; margin-bottom:5px; }
+.ops-k span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ops-m { display:block; width:100%; height:6px; border-radius:3px; margin-bottom:5px; }
+.ops-m .bg { fill:var(--line); } .ops-m .fg { fill:var(--up); } .ops-m.wn .fg { fill:var(--wn); } .ops-m.dn .fg { fill:var(--dn); }
+.ops-p { display:flex; align-items:center; gap:10px; padding:8px 12px; border-radius:10px; margin:8px 0; font-size:14px; background:var(--wnb); }
+.ops-p.dn { background:var(--dnb); } .ops-p.mute { background:none; border:1px solid var(--line); }
+.ops-p > span:nth-child(2) { flex:1; overflow-wrap:anywhere; }
+.ops-hist { margin-top:14px; } .ops-hist summary { cursor:pointer; color:var(--mut); font-size:13px; }
+.ops-c { display:block; width:100%; height:56px; margin-top:4px; border-bottom:1px solid var(--line); }
+.ops-c .l { fill:none; stroke:var(--blue); stroke-width:1.6; vector-effect:non-scaling-stroke; } .ops-c .a { fill:var(--blue); opacity:.12; }
+.ops-act { display:flex; flex-wrap:wrap; gap:10px 14px; align-items:center; margin:12px 0 6px; }
+.ops-re { display:flex; gap:8px; align-items:center; } .ops-re label { display:flex; gap:8px; align-items:center; white-space:nowrap; }
+.ops-last { padding:10px 12px; border:1px solid var(--line); border-radius:10px; overflow-wrap:anywhere; }
+.ops-lp { color:var(--wn); } .ops-lp.dn { color:var(--dn); }
+.ops-ctr td { vertical-align:top; overflow-wrap:anywhere; } .ops-ctr .dot { margin-right:4px; }
+.ops-kn { margin:4px 0 12px; }
+.ops-chg h3 { margin:16px 0 6px; font-size:13px; color:var(--mut); font-weight:600; }
+.ops-chg ul { list-style:none; margin:0; padding:0; }
+.ops-chg li { display:grid; grid-template-columns:44px 92px 1fr; gap:10px; align-items:baseline; padding:7px 0 7px 10px; border-left:3px solid var(--line); font-size:14px; }
+.ops-chg li.imp { border-left-color:var(--wn); }
+.ops-chg li .tag { justify-self:start; margin:0; } .ops-chg li div { overflow-wrap:anywhere; min-width:0; }
+.ops-chg summary { cursor:pointer; } .ops-chg pre { white-space:pre-wrap; margin:6px 0 0; max-height:320px; overflow:auto; }
+.ops-tm { color:var(--mut); }
+@media (max-width:760px) {
+  .ops-grid { grid-template-columns:1fr 1fr; } .ops-hist .ops-grid { grid-template-columns:1fr; }
+  .ops-chg li { grid-template-columns:44px 1fr; } .ops-chg li > div { grid-column:1 / -1; }
+  .ops-ctr thead { display:none; } .ops-ctr tr { display:block; padding:10px 0; } .ops-ctr tr + tr { border-top:1px solid var(--line); } .ops-ctr td { display:block; border:0; padding:3px 20px; }
 }

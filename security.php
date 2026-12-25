@@ -184,6 +184,19 @@ if ($a !== '') {
                 flash(count($ids) > 1 ? 'All agents check within a couple of minutes.' : 'The agent checks within a couple of minutes. The page updates by itself.');
                 if (count($ids) > 1) $back = 'security.php?t=agents';
                 break;
+            case 'agent_action':
+                $ai = (string)($_POST['id'] ?? '');
+                $arg = (string)($_POST['when'] ?? '') === 'now' ? 'now' : (string)($_POST['time'] ?? '');
+                $ax = act_order($ai, (string)($_POST['kind'] ?? ''), $arg, sec_who());
+                pull_trigger();
+                flash(act_label($ax) . ' is ordered. The machine picks it up within a couple of minutes.');
+                $back .= '#actions';
+                break;
+            case 'agent_mute':
+                health_mute((string)($_POST['id'] ?? ''), (string)($_POST['key'] ?? ''), ($_POST['op'] ?? '') === 'mute');
+                flash(($_POST['op'] ?? '') === 'mute' ? 'The warning is ignored on this machine. It still shows on this page.' : 'The warning counts again.');
+                $back .= '#health';
+                break;
             // Portalen kobler til agenten (agent_pull.php)
             case 'agent_pull_add':
                 $back = 'security.php?t=agents&id=' . pull_add($_POST);

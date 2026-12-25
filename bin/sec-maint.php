@@ -56,6 +56,8 @@ if ($feeds['eol'] ?? true) {   // livssyklus fra endoflife.date, ukentlig
 }
 require_once dirname(__DIR__) . '/webcheck.php';
 $step('Web services', fn() => webc_run());
+require_once dirname(__DIR__) . '/agents.php';
+$step('Container images', fn() => img_run());
 $step('Sync', fn() => sec_sync(null, null, $force));
 if ($feeds['epss']) $step('EPSS', fn() => sec_epss_refresh());
 $step('Expired acceptances', fn() => sec_expire());
