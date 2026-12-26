@@ -39,8 +39,9 @@ try {
         $auth = (string)($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '');
         $agent = preg_match('/^Bearer\s+([a-f0-9]{64})$/i', trim($auth), $m) ? agent_by_token(strtolower($m[1])) : null;
         if (!$agent) { lplog_throttled("agent401:$ip", 3600, 'agent', 'warn', "Unknown or revoked agent from $ip"); agent_out(401, 'error=unknown or revoked agent – enrol again'); }
-        agent_contact_save($agent, $raw, $ip);
-        agent_out(200, 'run=' . (agent_check_pending($agent) ? 1 : 0) . "\nlatest=" . agent_latest_offered() . (($al = act_line((string)$agent['id'])) !== '' ? "\naction=$al" : ''));
+        $web = agent_contact_save($agent, $raw, $ip);
+        agent_out(200, 'run=' . (agent_check_pending($agent) ? 1 : 0) . "\nlatest=" . agent_latest_offered() . (($al = act_line((string)$agent['id'])) !== '' ? "\naction=$al" : '')
+            . ((int)(agent_contact((string)$agent['id'])['version'] ?? 0) >= WT_AGENT ? "\nweb=" . (wt_want($agent) ? 1 : 0) : '') . implode('', array_map(fn($w) => "\nweb_ok=$w", $web)));
     }
 
     if ($a === 'report') {

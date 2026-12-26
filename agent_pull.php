@@ -15,7 +15,7 @@ require_once __DIR__ . '/agents.php';
 const PULL_PORT        = 28443;                 // forslag til port
 const PULL_TIMEOUT     = 8;                     // sekunder for å koble til
 const PULL_DEADLINE    = 40;                    // sekunder for hele samtalen
-const PULL_MAX_STATUS  = 64 * 1024;
+const PULL_MAX_STATUS  = 8 * 1024 * 1024;       // webtrafikken følger med livstegnet
 const PULL_STALE       = 15 * 60;               // agenten svarer, men statusen dens er ikke fornyet
 const PULL_RUN_RETRY   = 10 * 60;               // be om ny sjekk på nytt hvis det ikke kom noen rapport
 const PULL_UPD_RETRY   = 3600;                  // tilby samme oppdatering på nytt
@@ -208,6 +208,7 @@ function pull_collect(string $id): string {
         if ($have && $offer > $have && ($st['upd'] !== $offer || $st['upd_at'] < $now - PULL_UPD_RETRY)) $body = pull_update_body($a, $offer);
         $upd = $body !== '';
         if (!$upd) $body = act_pull_body($id, $a['pull']['secret']);   // en bestilt handling
+        if ($body === '' && $st['ok']) $body = wt_pull_body($a, $c);
         $err = '';
         try {
             $r = pull_talk($a, $run, (int)$st['have'], $body);

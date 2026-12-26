@@ -15,7 +15,7 @@ require_once __DIR__ . '/dns.php';
 admin_session_start();
 $GLOBALS['LP_LANG'] = 'en';   // Sikkerhet er kun på engelsk
 
-const SEC_TABS = ['oversikt' => 'Overview', 'funn' => 'Findings', 'enheter' => 'Devices', 'net' => 'Network scan', 'web' => 'Web services', 'agents' => 'Agents', 'rapport' => 'Report', 'innst' => 'Settings'];
+const SEC_TABS = ['oversikt' => 'Overview', 'funn' => 'Findings', 'enheter' => 'Devices', 'net' => 'Network scan', 'web' => 'Web services', 'traffic' => 'Web traffic', 'agents' => 'Agents', 'rapport' => 'Report', 'innst' => 'Settings'];
 $t = isset(SEC_TABS[$_GET['t'] ?? '']) ? $_GET['t'] : 'oversikt';
 $authed = !empty($_SESSION['admin']);
 $a = (string)($_POST['a'] ?? '');
@@ -195,7 +195,31 @@ if ($a !== '') {
             case 'agent_mute':
                 health_mute((string)($_POST['id'] ?? ''), (string)($_POST['key'] ?? ''), ($_POST['op'] ?? '') === 'mute');
                 flash(($_POST['op'] ?? '') === 'mute' ? 'The warning is ignored on this machine. It still shows on this page.' : 'The warning counts again.');
-                $back .= '#health';
+                $back = $tb === 'traffic' && preg_match('/^[a-f0-9]{12}$/', (string)($_POST['site'] ?? '')) ? 'security.php?t=traffic&site=' . $_POST['site'] : $back . '#health';
+                break;
+            // Webtrafikk (webtraffic.php)
+            case 'wt_set':
+                $on = ($_POST['on'] ?? '') === '1'; $ids = ($_POST['id'] ?? '') === 'web' ? array_filter((array)($_POST['ids'] ?? []), 'is_string') : [(string)($_POST['id'] ?? '')];
+                foreach ($ids as $wi) wt_set((string)$wi, $on);
+                pull_trigger();
+                flash($on ? 'Turned on. The first numbers come within a few minutes.' : 'Turned off. The agent stops reading the logs within a couple of minutes.');
+                // Landdatabasen hentes ellers av jobben hver time
+                if ($on && !geo_ready()) { @set_time_limit(100); try { geo_refresh(true); wt_geo_fill(); } catch (Throwable $e) { flash('The country database could not be downloaded: ' . $e->getMessage() . ' The portal tries again every hour.', 'warn'); } }
+                $back = 'security.php?t=traffic#machines';
+                break;
+            case 'wt_forget':
+                wt_forget((string)($_POST['id'] ?? '')); flash('The web traffic numbers from the machine are deleted.');
+                $back = 'security.php?t=traffic#machines';
+                break;
+            case 'wt_save':
+                $wd = (int)($_POST['days'] ?? 0); if (!in_array($wd, WT_DAYS, true)) throw new RuntimeException('Choose one of the periods.');
+                save_settings(['web_days' => $wd]); wt_prune(); flash('Saved. Older addresses and pages are deleted.');
+                $back = 'security.php?t=traffic#machines';
+                break;
+            case 'wt_geo':
+                @set_time_limit(100);
+                flash('Country database: ' . geo_refresh(true) . '. ' . (($wn = wt_geo_fill()) ? "$wn addresses got a country." : ''));
+                $back = 'security.php?t=traffic#machines';
                 break;
             // Portalen kobler til agenten (agent_pull.php)
             case 'agent_pull_add':
@@ -998,6 +1022,11 @@ elseif ($t === 'net'):
 // =====================================================================
 elseif ($t === 'web'):
     include __DIR__ . '/views/sec-web.php';
+
+// =====================================================================
+elseif ($t === 'traffic'):
+    require_once __DIR__ . '/views/agent-ops.php';
+    include __DIR__ . '/views/sec-traffic.php';
 
 // =====================================================================
 elseif ($t === 'agents'):

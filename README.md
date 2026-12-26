@@ -26,7 +26,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `status.php`, `bin/status-collect.php`, `views/adm-status.php` | Admin → Status: jobber og tjenester under panseret (systemd: `linkportal-status.timer`, hvert minutt) |
 | `security.php` | Sikkerhet: samlet sårbarhetsoversikt – funn, enheter, nettverksskann, agenter, rapport og innstillinger |
 | `sec_core.php`, `sources/` | Rammeverket bak Sikkerhet (funndatabase, enheter, frister, KEV/EPSS, varsler) og kildene som fyller det – se `sources/README.md` |
-| `views/` | Fanene Network scan (`sec-net.php`) og Agents (`sec-agents.php`) i Security |
+| `views/` | Fanene i Security: Network scan (`sec-net.php`), Web services (`sec-web.php`), Web traffic (`sec-traffic.php`) og Agents (`sec-agents.php`) |
 | `bin/sec-maint.php` | Vedlikehold av Sikkerhet hver time (systemd: `linkportal-sec.timer`) |
 | `monitor.php`, `bin/mon-check.php` | Overvåking fra serveren: ping, TCP, HTTP/HTTPS, avhengigheter og vedlikeholdsvinduer (systemd: `linkportal-mon.timer`, hvert minutt) |
 | `fleet.php` | Fleet: alt utstyr fra alle plattformer i én liste, og hva som er stjernemerket (★) til forsiden |
@@ -44,6 +44,8 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `fgt_vulns.php` | Kjente CVE-er i FortiOS (NVD) som kilde i Sikkerhet |
 | `unifi.php`, `bin/unifi-collect.php` | UniFi-kontrollere: forsidekort, enheter i overvåkingen og fastvarefunn (systemd: `linkportal-unifi.timer`) |
 | `agent_health.php`, `agent_docker.php`, `agent_changes.php`, `agent_actions.php`, `views/agent-ops.php` | Helse og varsler, containere, endringslogg og handlinger for maskinene med agent |
+| `webtraffic.php`, `views/sec-traffic.php` | Security → Web traffic: trafikk, status, angrepstegn og drill-ned for nettsidene på maskinene med agent (egen database `web.db`) |
+| `geoip.php`, `vendor/world.json` | Land og nettverk for IP-adresser fra DB-IP Lite, slått opp lokalt, og verdenskartet (Natural Earth, public domain) |
 | `agent_auto.php` | Tolker innstillingene for automatiske oppdateringer fra agentene |
 | `agent_pull.php`, `bin/agent-pull.php` | Agenter portalen kobler til selv, hvert minutt (systemd: `linkportal-agent-pull.timer`, og `.path` ved «Check now» og «Test connection») |
 | `agent.php`, `agents.php`, `vuln.php` | Mottak fra agentene, behandling av rapporter (OSV.dev) og felles funksjoner for funn |
@@ -564,6 +566,55 @@ powershell -ExecutionPolicy Bypass -File "C:\ProgramData\LinkPortalAgent\linkpor
 - På Debian/Ubuntu beholdes egne konfigurasjonsfiler, og ingen pakker fjernes. Loggen ligger i `/var/lib/linkportal-agent/action.log`. Maskinen startes ikke på nytt etter installasjonen.
 - **Alle som kan logge inn i Security, kan da bruke knappene.** Slå på signerte agentoppdateringer også: uten signering kan en portal på avveie uansett sende ny agentkode til maskinene.
 
+### Webtrafikk (Web traffic)
+
+**Security → Web traffic** viser om nettsidene på maskinene med agent er i bruk, feiler eller blir angrepet, og hvor trafikken kommer fra. Krever agent v17. Agenten leser tilgangsloggene til nginx og Apache (Linux) og IIS (Windows).
+
+Det er av som standard. Slå det på per maskin nederst på siden. Første gang tas inntil ett døgn av loggene med, så kurven har innhold etter et par minutter.
+
+| Status | Betyr |
+|---|---|
+| **Possible attack** | Én adresse med minst 30 innloggingsforsøk på 20 minutter (eller 100 til sammen), minst 20 forsøk på injeksjon, over 600 forespørsler i minuttet fra én adresse, eller svar 200 på en fil som aldri skal ut (`.env`, `.git`, databasekopi) |
+| **Failing** | Minst 5 % av forespørslene, og minst 10, ga serverfeil (5xx) siste kvarter |
+| **Stopped** | Ingen besøk på en halv time, på et tidspunkt der det har vært trafikk hver dag |
+| **Unusual traffic** | Over tre ganger den travleste timen siste to uker, eller et land som ellers ikke er innom, står for over 60 % |
+| **In use** / **Quiet** | Besøk siste time / ingen besøk siste time |
+
+Problemer som varer i 5 minutter, varsles som resten av helsen, og kan ignoreres per nettside. *Stopped* og *Unusual traffic* trenger minst tre dager med tall. Leting etter svake punkter (`wp-login`, phpMyAdmin og lignende) vises, men varsles ikke, for det skjer hele døgnet på alt som er åpent mot internett. På forsiden, som kan ses uten innlogging, står bare navnet på nettsiden og hva slags problem det er.
+
+**Drill-ned:** nettside → stolpe i kurven (dag, så time) → land, adresse, side, svarkode eller angrepstype. En adresse kan ses på tvers av alle nettsidene.
+
+**Dette vet den ikke:**
+
+- Den viser forsøk, ikke om de lyktes, og finner ikke angripere som oppfører seg som vanlige besøkende. Portalen blokkerer ingenting; det gjøres i brannmuren.
+- Land er som regel riktig, men VPN, Tor og skytjenester skjuler hvor folk er. Bak Cloudflare eller en annen proxy må webserveren logge den ekte adressen. Siden til nettsiden sier fra når det trengs, og viser oppsettet.
+- Listene over adresser og sider er de mest aktive per time. Summene er fullstendige.
+
+**Personvern:** besøkendes IP-adresser er personopplysninger.
+
+- Bare sammendrag forlater maskinen, aldri hele logglinjer. Alt etter `?`, brukernavn, nettleser og henvisning sendes aldri, og deler av adressen som ligner nøkler eller e-postadresser byttes med `*`.
+- Adresser og sider slettes etter 14 dager (3, 7, 14 eller 30 kan velges), summene uten adresser etter 90. De ligger i `web.db` i datamappen, som **ikke** er med i backupen.
+- Agenten nekter med HTTP eller uten sjekket sertifikat. `sudo linkportal-agent --web block` på maskinen gjør at portalen aldri kan slå det på (`--web allow` angrer; Windows: `-Web block`).
+
+**Logger som leses:** agenten finner dem selv fra oppsettet til nginx, Apache og IIS. `sudo linkportal-agent --web show` viser hvilke, og hva som ville blitt sendt. En logg til legges til med `sudo linkportal-agent --web-log NAVN=/sti/access.log` (Linux). Loggen må være i det vanlige formatet («combined») eller W3C for IIS; JSON, Caddy, Traefik og Nginx Proxy Manager støttes ikke.
+
+Svartid finnes i IIS fra før. I nginx og Apache må den legges til i loggformatet. Bytt ut den eksisterende `access_log`- eller `CustomLog`-linjen, ellers skrives hver forespørsel to ganger:
+
+```nginx
+log_format portal '$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent" rt=$request_time host=$host';
+access_log /var/log/nginx/access.log portal;
+```
+```apache
+LogFormat "%h %l %u %t \"%r\" %>s %O \"%{Referer}i\" \"%{User-Agent}i\" rtus=%D host=%v" portal
+CustomLog /var/log/apache2/access.log portal
+```
+
+`host=` skiller nettsider som deler samme logg.
+
+**Belastning:** 83 000 linjer (16 MB) tok under 2 sekunder på testmaskinen, og et vanlig minutt noen hundredeler. Det leses høyst 16 MB i minuttet på Linux, og 60 000 linjer eller 25 sekunder per gang på Windows; resten tas neste gang.
+
+**Land og nettverk** slås opp i databasene *IP to Country Lite* og *IP to ASN Lite* fra [DB-IP](https://db-ip.com) (CC BY 4.0), som lastes ned til `geo/` i datamappen og fornyes hver måned. Ingen adresser sendes ut. Serveren må nå `download.db-ip.com`. Lisensen krever lenken «IP Geolocation by DB-IP» på sidene som bruker dem.
+
 ### Når serveren ikke når portalen: portalen kobler til agenten
 
 Vanligvis kontakter agenten portalen. For enkelte servere kan du snu det: agenten lytter på én TCP-port, brannmuren der serveren står sender porten inn til den (NAT), og portalen kobler til hvert minutt. Andre agenter berøres ikke.
@@ -760,7 +811,7 @@ Bruker du bare basic auth (ingen `--site-allow`), trenger du ikke `--agent-allow
 
 - Registreringsnøkkelen brukes bare første gang. Hver maskin får sin egen token, som lagres som SHA-256 i portalen. Sletter du maskinen i admin, slutter tokenet å virke. Nøkkelen kan byttes uten at installerte agenter påvirkes.
 - `agent.php` ligger utenfor basic auth, fordi agentene ikke kan logge inn der. Den krever token, rapporten er maks 8 MB, og samme agent kan ikke rapportere oftere enn hvert 20. sekund.
-- Agenten sender aldri passord, hasher eller filinnhold. På Linux leser den `/etc/shadow` bare for å se om kontoer er låst eller mangler passord.
+- Agenten sender aldri passord, hasher eller filinnhold. Unntaket er sammendrag av webloggene, når du har slått på [Webtrafikk](#webtrafikk-web-traffic) for maskinen. På Linux leser den `/etc/shadow` bare for å se om kontoer er låst eller mangler passord.
 - CVE-matchingen skjer på portalserveren mot `api.osv.dev`, så serveren må nå den. Svarene caches (12 t per pakkeversjon, 14 d per sårbarhet). Agenten selv snakker bare med portalen.
 - Bare sårbarheter som distroen har rettet, blir funn. Kjente CVE-er uten rettelse vises bare som et tall, ellers drukner det i støy.
 
@@ -882,6 +933,7 @@ Portalen passer også på seg selv: har overvåkingen, en innsamler (FortiGate, 
 | **Devices** | Én enhet per maskin, satt sammen fra skann og agenter. Navn, hvor kritisk den er, lokasjon, merker og notat. Viser porter sett utenfra og porter som lytter på maskinen – og hvilke som lytter men ikke nås av skannet |
 | **Network scan** | Som før (status live, Skann nå/Stopp, mål, tidsplan), nå med kolonnen **Enhet**: har IP-en en agent, vises det med lenke og antall sikkerhetsoppdateringer; ser maskinen ut som en server/PC (SSH, RDP, SMB) uten agent, står det «ingen agent». Pluss **Sammenlign skanninger** mellom to lagrede kjøringer |
 | **Web services** | Nettjenester valgt fra **Links**, sjekket én gang i døgnet: sertifikat, TLS-versjoner, ukryptert tilgang og sikkerhetsheadere. Se [Nettjenester](#nettjenester-web-services) |
+| **Web traffic** | Trafikk, status, angrepstegn og land for nettsidene på maskinene med agent. Se [Webtrafikk](#webtrafikk-web-traffic) |
 | **Agents** | Som før, med lenke til enheten (alle funn, også fra skann) |
 | **Report** | Utskriftsvennlig rapport (Skriv ut / PDF) for en periode og eventuelt én kunde: score, sammendrag, nye og løste funn, viktigste åpne funn, enheter og akseptert risiko |
 | **Settings** | Frister, varsling (webhook og e-post), KEV/EPSS, leverandørsårbarheter (FortiOS, UniFi), kunder og lokasjoner, og hvilke kilder som er i bruk |
@@ -1137,7 +1189,7 @@ Funn, enheter, hendelser og overvåkingshistorikk ligger i SQLite-databasen `lin
 
 ### Full backup
 
-**Admin → Data → Full backup** laster ned hele datamappen som én fil: lenker, innstillinger, oppsett (DNS, FortiGate, overvåking, agenter), databasen og historikk. Sesjoner, låsefiler, cache og MAC-produsentlisten `oui.csv` (lastes ned på nytt) tas ikke med. Backupen bygges og krypteres i `tmp/` i datamappa, i biter, så den virker innenfor PHP-FPMs `open_basedir` og minnegrense uansett størrelse. Databasen kopieres konsistent (`VACUUM INTO`), også mens den er i bruk.
+**Admin → Data → Full backup** laster ned hele datamappen som én fil: lenker, innstillinger, oppsett (DNS, FortiGate, overvåking, agenter), databasen og historikk. Sesjoner, låsefiler, cache og MAC-produsentlisten `oui.csv` og landdatabasen (lastes ned på nytt) tas ikke med, og heller ikke webtrafikken (`web.db`), fordi den har besøkendes adresser. Backupen bygges og krypteres i `tmp/` i datamappa, i biter, så den virker innenfor PHP-FPMs `open_basedir` og minnegrense uansett størrelse. Databasen kopieres konsistent (`VACUUM INTO`), også mens den er i bruk.
 
 - **Med passfrase** (minst 12 tegn, anbefalt): filen krypteres med AES-256 og kan bare åpnes med passfrasen. Den kan også dekrypteres uten portalen:
   ```bash

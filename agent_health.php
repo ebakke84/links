@@ -93,6 +93,7 @@ function health_problems(array $a, ?array $contact, ?array $calc = null): array 
     }
     foreach ($h['failed'] as $s) $add("svc:$s", 'wn', "Service $s has failed");
     foreach ($h['cbad'] as [$n, $why]) $add("ctr:$n", $why === 'unhealthy' ? 'wn' : 'dn', "Container $n is $why");
+    foreach (wt_problems((string)$a['id']) as [$k, $l, $t]) $add($k, $l, $t);
     if ($calc['mem'] && ($h['mem'][0] ?? 0) >= 95) $add('mem', 'wn', "Memory has been over 95% used for half an hour");
     if ($calc['cpu'] && ($h['cpu'] !== null ? $h['cpu'] >= 95 : ($h['load'][1] ?? 0) >= 2 * ($h['load'][2] ?? 1))) $add('cpu', 'wn', $h['cpu'] !== null ? 'The CPU has been fully used for half an hour' : 'The load has been over twice the number of cores for half an hour');
     return $out;

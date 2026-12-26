@@ -2,6 +2,16 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.37.0 – 2026-12-26
+
+- **Web traffic** (`Security & EOL → Web traffic`): shows whether the websites on your machines are in use, failing, stopped or possibly under attack. The agent finds and reads the logs of nginx, Apache and IIS every minute. Off by default, turned on per machine at the bottom of the page.
+- For each website: requests, addresses, errors, response time and data for the last hour, day, week and month. Click a bar to zoom in on a day or an hour, and then an address, page, country, answer or attack type to see what happened.
+- **Where from:** country and network owner for every address, with a world map. Looked up in a database on the portal (DB-IP Lite, updated monthly), so no addresses are sent out.
+- **Attack signs:** password guessing, SQL and command injection, attempts to read files, floods from one address, scanners, and sensitive files such as `.env` or `.git` that the server actually answered on.
+- You are notified about server errors, possible attacks, traffic that stops at a time when there always is some, unusually much traffic, and a country that suddenly dominates. Each warning can be ignored per website.
+- **Privacy:** only summaries leave the machine. Everything after `?` in addresses, user names and browsers are never sent. Visitors’ addresses are deleted after 14 days (can be changed) and are not in the backup. `linkportal-agent --web block` on a machine makes sure the portal can never turn it on.
+- All agents get version 17.
+
 ## 1.36.0 – 2026-12-25
 
 - **Server health** (`Security & EOL → Agents → a machine → Health`): disks, inodes, memory, load or CPU, failed services and containers with problems, measured every minute, with curves for the last 7 days. The portal works out when a disk will be full at the current pace. You are notified when a problem has lasted 5 minutes and when it is solved, and it shows under *Needs a look* on the Overview. Warnings you already know about can be ignored per machine.
