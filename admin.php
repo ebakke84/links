@@ -435,6 +435,47 @@ if ($a !== '') {
                 flash("$n checks run now.");
                 break;
 
+            // ---------- Varsling (Webhook, Push, E-post) ----------
+            case 'notify_save':
+                require_once __DIR__ . '/sec_core.php';
+                require_once __DIR__ . '/agent_live.php';
+                $url = trim((string)($_POST['url'] ?? ''));
+                if ($url !== '' && (!preg_match('#^https://[^\s]+$#', $url) || strlen($url) > 1000)) throw new RuntimeException('The webhook address must start with https://');
+                sec_save_settings(['notify' => ['url' => $url, 'type' => in_array($_POST['type'] ?? '', ['teams', 'slack', 'json'], true) ? $_POST['type'] : 'teams',
+                    'min_sev' => in_array($_POST['min_sev'] ?? '', VULN_SEVERITIES, true) ? $_POST['min_sev'] : 'high', 'kev' => isset($_POST['kev']),
+                    'digest_hour' => ($_POST['digest_hour'] ?? '') === '' ? '' : max(0, min(23, (int)$_POST['digest_hour'])),
+                    'offline_hours' => max(0, min(720, (int)($_POST['offline_hours'] ?? 24))),
+                    'offline_min' => in_array((int)($_POST['offline_min'] ?? 3), LIVE_ALERT, true) ? (int)$_POST['offline_min'] : 3]]);
+                flash('Notifications saved.');
+                break;
+            case 'notify_test':
+                require_once __DIR__ . '/sec_core.php';
+                sec_notify_send('Link Portal: test notification', ['Notifications from Link Portal work 👍', 'Sent ' . date('d.m.Y H:i')], [], 'webhook');
+                flash('Test notification sent.');
+                break;
+            case 'push_save':
+                require_once __DIR__ . '/push.php';
+                push_save($_POST);
+                flash('Push settings saved.');
+                break;
+            case 'push_test':
+                require_once __DIR__ . '/push.php';
+                if (!push_ready()) throw new RuntimeException('Push is not set up.');
+                push_post(push_conf(), 'Link Portal: test', 'Push notifications work 👍', 'normal');
+                flash('Test sent to ' . PUSH_TYPES[push_conf()['type']] . '.');
+                break;
+            case 'mail_save':
+                require_once __DIR__ . '/mail.php';
+                mail_save($_POST);
+                flash('E-mail settings saved.');
+                break;
+            case 'mail_test':
+                require_once __DIR__ . '/mail.php';
+                $mc = mail_conf();
+                mail_send('Link Portal: test e-mail', "E-mail notifications from Link Portal work.\n\nSent " . date('d.m.Y H:i') . ' from ' . gethostname() . '.', null, $mc + ['enabled' => true]);
+                flash('Test e-mail sent to ' . implode(', ', (array)$mc['to']) . '.');
+                break;
+
         }
         lplog_action('admin', $a);
     } catch (Throwable $e) {
@@ -478,21 +519,35 @@ page_head('Admin', '', $right, [
 ]);
 foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></div><?php endforeach; ?>
 
-<div class="adminbar">
-  <nav class="seg">
-    <a href="?p=labels" class="<?= $p === 'labels' ? 'on' : '' ?>">Texts</a>
-    <a href="?p=settings" class="<?= $p === 'settings' ? 'on' : '' ?>">Settings</a>
-    <a href="?p=data" class="<?= $p === 'data' ? 'on' : '' ?>">Data</a>
-    <?php if (dns_enabled()): ?><a href="?p=dns" class="<?= $p === 'dns' ? 'on' : '' ?>">DNS</a><?php endif; ?>
-    <a href="?p=fgt" class="<?= $p === 'fgt' ? 'on' : '' ?>">FortiGate</a>
-    <a href="?p=unifi" class="<?= $p === 'unifi' ? 'on' : '' ?>">UniFi</a>
-    <a href="?p=meraki" class="<?= $p === 'meraki' ? 'on' : '' ?>">Meraki</a>
-    <a href="?p=snmp" class="<?= $p === 'snmp' ? 'on' : '' ?>">Synology &amp; Proxmox</a>
-    <a href="?p=mon" class="<?= $p === 'mon' ? 'on' : '' ?>">Monitoring</a>
-    <?php $stb = status_badge(); ?><a href="?p=status" class="<?= $p === 'status' ? 'on' : '' ?>">Status<?= $stb ? ' <span class="nb-dot ' . ($stb === 'fail' ? 'dn' : 'wn') . '" title="' . ($stb === 'fail' ? 'A job or service has failed' : 'Something needs a look') . '"></span>' : '' ?></a>
-    <a href="?p=log" class="<?= $p === 'log' ? 'on' : '' ?>">System log</a>
-    <a href="?p=news" class="<?= $p === 'news' ? 'on' : '' ?>">What's new<?= news_unseen() ? ' <span class="nb-dot" title="New since last visit"></span>' : '' ?></a>
-  </nav>
+<div class="adminbar adm-groups">
+  <div class="adm-grp">
+    <span class="adm-glbl">General</span>
+    <nav class="seg">
+      <a href="?p=labels" class="<?= $p === 'labels' ? 'on' : '' ?>">Texts</a>
+      <a href="?p=settings" class="<?= $p === 'settings' ? 'on' : '' ?>">Settings</a>
+      <a href="?p=notify" class="<?= $p === 'notify' ? 'on' : '' ?>">Notifications</a>
+      <a href="?p=data" class="<?= $p === 'data' ? 'on' : '' ?>">Data</a>
+    </nav>
+  </div>
+  <div class="adm-grp">
+    <span class="adm-glbl">Integrations</span>
+    <nav class="seg">
+      <a href="?p=fgt" class="<?= $p === 'fgt' ? 'on' : '' ?>">FortiGate</a>
+      <a href="?p=unifi" class="<?= $p === 'unifi' ? 'on' : '' ?>">UniFi</a>
+      <a href="?p=meraki" class="<?= $p === 'meraki' ? 'on' : '' ?>">Meraki</a>
+      <a href="?p=snmp" class="<?= $p === 'snmp' ? 'on' : '' ?>">Synology &amp; Proxmox</a>
+      <?php if (dns_enabled()): ?><a href="?p=dns" class="<?= $p === 'dns' ? 'on' : '' ?>">DNS</a><?php endif; ?>
+    </nav>
+  </div>
+  <div class="adm-grp">
+    <span class="adm-glbl">Operations</span>
+    <nav class="seg">
+      <a href="?p=mon" class="<?= $p === 'mon' ? 'on' : '' ?>">Monitoring</a>
+      <?php $stb = status_badge(); ?><a href="?p=status" class="<?= $p === 'status' ? 'on' : '' ?>">Status<?= $stb ? ' <span class="nb-dot ' . ($stb === 'fail' ? 'dn' : 'wn') . '" title="' . ($stb === 'fail' ? 'A job or service has failed' : 'Something needs a look') . '"></span>' : '' ?></a>
+      <a href="?p=log" class="<?= $p === 'log' ? 'on' : '' ?>">System log</a>
+      <a href="?p=news" class="<?= $p === 'news' ? 'on' : '' ?>">What's new<?= news_unseen() ? ' <span class="nb-dot" title="New since last visit"></span>' : '' ?></a>
+    </nav>
+  </div>
 </div>
 
 <?php if ($p === 'labels'):
@@ -1372,6 +1427,9 @@ pveum user token add linkportal@pve monitor --privsep 0</pre>
   </div>
 </div>
 </div>
+
+<?php elseif ($p === 'notify'):
+    require __DIR__ . '/views/adm-notify.php'; ?>
 
 <?php endif;
 page_foot();

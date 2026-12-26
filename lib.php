@@ -687,6 +687,8 @@ function page_head(string $title, string $nav = '', string $right = '', array $o
     $sub = (string)setting('subtitle', '');
     $page = (string)($opts['page'] ?? 'portal');
     $adminPage = (string)($opts['admin_page'] ?? '');
+    $secTab = (string)($opts['sec_tab'] ?? '');
+    $isAgents = $page === 'security' && $secTab === 'agents';
     $isStatus = $page === 'admin' && $adminPage === 'status';
     $isDns = $page === 'admin' && $adminPage === 'dns';
     $railStarlink = !empty($opts['rail_starlink']);
@@ -739,6 +741,7 @@ function page_head(string $title, string $nav = '', string $right = '', array $o
         <button type="button" class="rail-item on" data-view="links" title="Overview"><?= icon('grid') ?><span class="rail-txt">Overview</span></button>
         <button type="button" class="rail-item" data-view="library" title="Links – all links, ★ for Quick Launch"><?= icon('link') ?><span class="rail-txt">Links</span></button>
         <button type="button" class="rail-item" data-view="fleet" title="Fleet – all devices and sites"><?= icon('site') ?><span class="rail-txt">Fleet</span><span class="nb-dot dn" id="rail-fleet-dot" hidden title="Something is down"></span></button>
+        <?php if ($railSec): ?><a class="rail-item" href="security.php?t=agents" title="Servers &amp; Agents – health, containers, updates and actions"><?= icon('server') ?><span class="rail-txt">Servers &amp; Agents</span></a><?php endif; ?>
         <button type="button" class="rail-item" data-view="monitor" data-vsub="checks" title="Monitor &amp; Map"><?= icon('pulse') ?><span class="rail-txt">Monitor &amp; Map</span></button>
         <button type="button" class="rail-item" data-view="monitor" data-vsub="incidents" title="Incidents"><?= icon('warn') ?><span class="rail-txt">Incidents</span><span class="nb-dot dn" id="rail-inc-dot" hidden title="Ongoing incident"></span></button>
         <button type="button" class="rail-item" id="rail-starlink" data-view="monitor" data-vsub="starlink" title="Starlink"<?= $railStarlink ? '' : ' hidden' ?>><?= icon('dish') ?><span class="rail-txt">Starlink</span></button>
@@ -747,6 +750,7 @@ function page_head(string $title, string $nav = '', string $right = '', array $o
         <a class="rail-item" href="index.php#links" title="Overview"><?= icon('grid') ?><span class="rail-txt">Overview</span></a>
         <a class="rail-item" href="index.php#library" title="Links"><?= icon('link') ?><span class="rail-txt">Links</span></a>
         <a class="rail-item" href="index.php#fleet" title="Fleet – all devices and sites"><?= icon('site') ?><span class="rail-txt">Fleet</span></a>
+        <?php if ($railSec): ?><a class="rail-item<?= $isAgents ? ' on' : '' ?>" href="security.php?t=agents" title="Servers &amp; Agents – health, containers, updates and actions"><?= icon('server') ?><span class="rail-txt">Servers &amp; Agents</span></a><?php endif; ?>
         <a class="rail-item" href="index.php#monitor/checks" title="Monitor &amp; Map"><?= icon('pulse') ?><span class="rail-txt">Monitor &amp; Map</span></a>
         <a class="rail-item" href="index.php#monitor/incidents" title="Incidents"><?= icon('warn') ?><span class="rail-txt">Incidents</span></a>
         <?php if ($railStarlink): ?><a class="rail-item" href="index.php#monitor/starlink" title="Starlink"><?= icon('dish') ?><span class="rail-txt">Starlink</span></a><?php endif; ?>
@@ -756,14 +760,14 @@ function page_head(string $title, string $nav = '', string $right = '', array $o
       <div class="rail-group">
         <div class="rail-lbl">System</div>
         <?php if ($railSec): ?>
-        <a class="rail-item<?= $page === 'security' ? ' on' : '' ?>" href="security.php" title="Security &amp; EOL"><?= icon('shield') ?><span class="rail-txt">Security &amp; EOL</span><?php if ($railSecGrade !== ''): ?><span class="rail-badge grade-<?= h($railSecGrade) ?>"><?= h($railSecGrade) ?></span><?php endif; ?></a>
+        <a class="rail-item<?= $page === 'security' && !$isAgents ? ' on' : '' ?>" href="security.php" title="Security &amp; EOL"><?= icon('shield') ?><span class="rail-txt">Security &amp; EOL</span><?php if ($railSecGrade !== ''): ?><span class="rail-badge grade-<?= h($railSecGrade) ?>"><?= h($railSecGrade) ?></span><?php endif; ?></a>
         <?php endif; ?>
         <?php if ($railDns): ?>
         <a class="rail-item<?= $isDns ? ' on' : '' ?>" href="admin.php?p=dns" title="Internal DNS"><?= icon('globe') ?><span class="rail-txt">DNS</span></a>
         <?php endif; ?>
         <a class="rail-item<?= $page === 'admin' && !$isStatus && !$isDns ? ' on' : '' ?>" href="<?= $railNews ? 'admin.php?p=news' : 'admin.php' ?>" title="<?= h(t('top.admin')) ?><?= $railNews && $ver !== '' ? ' – new in v' . h($ver) : '' ?>"><?= icon('admin') ?><span class="rail-txt"><?= h(t('top.admin')) ?></span><?php if ($railNews): ?><span class="nb-dot" title="New since last visit"></span><?php endif; ?></a>
         <?php if ($railStatus !== null): ?>
-        <a class="rail-item<?= $isStatus ? ' on' : '' ?>" href="admin.php?p=status" title="System Status"><?= icon('server') ?><span class="rail-txt">System Status</span><?php if ($stLvl === 'fail' || $stLvl === 'warn'): ?><span class="nb-dot <?= $stLvl === 'fail' ? 'dn' : 'wn' ?>"></span><?php endif; ?></a>
+        <a class="rail-item<?= $isStatus ? ' on' : '' ?>" href="admin.php?p=status" title="System Status"><?= icon('info') ?><span class="rail-txt">System Status</span><?php if ($stLvl === 'fail' || $stLvl === 'warn'): ?><span class="nb-dot <?= $stLvl === 'fail' ? 'dn' : 'wn' ?>"></span><?php endif; ?></a>
         <?php endif; ?>
       </div>
     </nav>
