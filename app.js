@@ -532,17 +532,17 @@ function portal(CFG) {
 
   function syncRail() {
     document.querySelectorAll('#rail-nav [data-view]').forEach((b) => {
-      const match = b.dataset.view === view && (!b.dataset.vsub || b.dataset.vsub === subState[view]);
+      const match = b.dataset.view === view && (!b.dataset.vsub || b.dataset.vsub === subState[view] || (view === 'monitor' && b.dataset.vsub === 'checks' && subState.monitor === 'map'));
       b.classList.toggle('on', match);
     });
     const h = $('page-heading');
     if (h) {
       h.textContent = view === 'monitor'
-        ? (subState.monitor === 'starlink' ? 'Starlink' : subState.monitor === 'incidents' ? 'Incidents' : 'Monitor & Map')
+        ? (subState.monitor === 'starlink' ? 'Starlink' : subState.monitor === 'incidents' ? 'Incidents' : subState.monitor === 'map' ? 'Topology Map' : 'Monitor & Map')
         : view === 'tools' ? 'NetOps & Tools' : view === 'fleet' ? 'Fleet' : view === 'library' ? 'Links' : 'Overview';
     }
     const sb = $('site-bar');
-    if (sb) sb.hidden = (view !== 'links' && !(view === 'monitor' && subState.monitor === 'checks')) || siteList.length < 2;
+    if (sb) sb.hidden = (view !== 'links' && !(view === 'monitor' && (subState.monitor === 'checks' || subState.monitor === 'map'))) || siteList.length < 2;
   }
 
   function setView(v, sub) {
@@ -996,7 +996,7 @@ function portal(CFG) {
         const st = liveStatus ? siteHealth(s) : 'idle';
         return `<button type="button" class="site-pill${activeSite === s ? ' on' : ''}" data-site="${esc(s)}"><span class="dot ${st}"></span>${esc(s)}</button>`;
       }).join('');
-    sb.hidden = view !== 'links' && !(view === 'monitor' && subState.monitor === 'checks');
+    sb.hidden = view !== 'links' && !(view === 'monitor' && (subState.monitor === 'checks' || subState.monitor === 'map'));
   }
 
   let lastFgtDevs = [], lastUnifiCtrls = [];
@@ -1482,12 +1482,17 @@ function portal(CFG) {
   // -------------------------------------------------------------
   //  Monitor: overvåking kjørt av serveren (bin/mon-check.php) – lenker, tjenester fra skann og egne sjekker
   // -------------------------------------------------------------
-  let monData = [], monTimer = null, monFilter = 'all', monQ = '', monBusy = false;
+  let monData = [], monMaint = [], monTimer = null, monFilter = 'all', monPlat = 'all', monQ = '', monBusy = false;
   const monFold = new Set();   // sammenklappede grupper (huskes i nettleseren)
   try { (JSON.parse(localStorage.getItem('lp.monFold') || '[]') || []).forEach((k) => monFold.add(String(k))); } catch (e) { /* privat modus */ }
   const saveFold = () => { try { localStorage.setItem('lp.monFold', JSON.stringify([...monFold])); } catch (e) { /* ignore */ } };
   const MON_NO = { up: 'UP', down: 'DOWN', warn: 'WARNING', unknown: 'PENDING', off: 'OFF', unreach: 'UNREACHABLE' };
   const MON_CLS = { up: 'up', down: 'down', warn: 'warn', unreach: 'unreach' };
+  const MON_PLAT_DEF = [
+    ['all', 'All'], ['agent', 'Servers'], ['fortinet', 'FortiGate'], ['unifi', 'UniFi'],
+    ['meraki', 'Meraki'], ['snmp', 'Synology & Proxmox'], ['other', 'Links & Services'],
+  ];
+  const monPlatOf = (m) => (['agent', 'fortinet', 'unifi', 'meraki', 'snmp'].includes(m.src) ? m.src : 'other');
   const fmtUp = (v) => (v == null ? '–' : (v >= 99.995 ? '100' : v.toFixed(v >= 99 ? 2 : 1)) + ' %');
   const fmtAgo = (ts) => {
     if (!ts) return '–';
@@ -1530,6 +1535,7 @@ function portal(CFG) {
     try {
       const d = await api({ a: 'mon', bars: monBars.range });
       monData = d.checks || [];
+      monMaint = d.maint || [];
       if (d.bars) monBars = { ...d.bars, bars: d.bars.bars || {} };
       $('mon-stale').hidden = !!d.running || !monData.length;
       buildSiteBar();
@@ -1538,12 +1544,28 @@ function portal(CFG) {
     finally { monBusy = false; }
   }
 
-  let monTopoPref = 'auto';
-  try { const tp = localStorage.getItem('lp.monTopo'); if (tp === 'on' || tp === 'off') monTopoPref = tp; } catch (e) {}
-  let monTopoMode = 'all';
+  // ---- Topology Map (egen fullbredde-fane under Monitor med zoom, pan og gruppefilter) ----
+  let monTopoMode = 'all', monTopoGrp = '';
+  let topoScale = 1, topoPanX = 0, topoPanY = 0, topoSvgW = 0, topoSvgH = 0, topoAutoFit = true;
   try { monTopoMode = localStorage.getItem('lp.topoMode') === 'issues' ? 'issues' : 'all'; } catch (e) {}
   const syncTopoModeUi = () => {
     $('topo-mode')?.querySelectorAll('button[data-tm]').forEach((b) => b.classList.toggle('on', b.dataset.tm === monTopoMode));
+  };
+  const applyTopoTransform = () => {
+    const host = $('mon-topo'), lbl = $('topo-z-lbl');
+    if (host) host.style.transform = `translate(${topoPanX.toFixed(1)}px, ${topoPanY.toFixed(1)}px) scale(${topoScale.toFixed(3)})`;
+    if (lbl) lbl.textContent = Math.round(topoScale * 100) + '%';
+  };
+  const fitTopology = () => {
+    const stage = $('mon-topo-stage');
+    if (!stage || !topoSvgW || !topoSvgH) { topoScale = 1; topoPanX = 0; topoPanY = 0; applyTopoTransform(); return; }
+    const sw = Math.max(320, stage.clientWidth - 24);
+    const sh = Math.max(260, stage.clientHeight - 24);
+    const s = Math.min(1.15, Math.max(0.35, Math.min(sw / topoSvgW, sh / topoSvgH)));
+    topoScale = s;
+    topoPanX = Math.max(0, (stage.clientWidth - topoSvgW * s) / 2);
+    topoPanY = Math.max(12, (stage.clientHeight - topoSvgH * s) / 2);
+    applyTopoTransform();
   };
   syncTopoModeUi();
   $('topo-mode')?.addEventListener('click', (e) => {
@@ -1551,17 +1573,64 @@ function portal(CFG) {
     if (!b) return;
     monTopoMode = b.dataset.tm === 'issues' ? 'issues' : 'all';
     try { localStorage.setItem('lp.topoMode', monTopoMode); } catch (err) {}
+    topoAutoFit = true;
     syncTopoModeUi();
-    paintMonitor();
+    renderMonTopology();
   });
+  $('topo-grp')?.addEventListener('change', (e) => {
+    monTopoGrp = e.target.value || '';
+    topoAutoFit = true;
+    renderMonTopology();
+  });
+  $('topo-z-in')?.addEventListener('click', () => { topoAutoFit = false; topoScale = Math.min(2, topoScale * 1.2); applyTopoTransform(); });
+  $('topo-z-out')?.addEventListener('click', () => { topoAutoFit = false; topoScale = Math.max(0.35, topoScale / 1.2); applyTopoTransform(); });
+  $('topo-z-fit')?.addEventListener('click', () => { topoAutoFit = true; fitTopology(); });
+  (() => {
+    const stage = $('mon-topo-stage');
+    if (!stage) return;
+    let drag = false, sx = 0, sy = 0, ox = 0, oy = 0, moved = false;
+    stage.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || e.target.closest('[data-mon], [data-tgrp], button')) return;
+      drag = true; moved = false; sx = e.clientX; sy = e.clientY; ox = topoPanX; oy = topoPanY;
+      stage.classList.add('dragging'); stage.setPointerCapture(e.pointerId);
+    });
+    stage.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const dx = e.clientX - sx, dy = e.clientY - sy;
+      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true;
+      topoPanX = ox + dx; topoPanY = oy + dy; topoAutoFit = false;
+      applyTopoTransform();
+    });
+    const end = (e) => { if (!drag) return; drag = false; stage.classList.remove('dragging'); try { stage.releasePointerCapture(e.pointerId); } catch (err) {} };
+    stage.addEventListener('pointerup', end);
+    stage.addEventListener('pointercancel', end);
+    stage.addEventListener('wheel', (e) => {
+      if (!topoSvgW) return;
+      e.preventDefault();
+      topoAutoFit = false;
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      const ns = Math.min(2, Math.max(0.35, topoScale * factor));
+      const rect = stage.getBoundingClientRect();
+      const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+      topoPanX = mx - ((mx - topoPanX) * ns) / topoScale;
+      topoPanY = my - ((my - topoPanY) * ns) / topoScale;
+      topoScale = ns;
+      applyTopoTransform();
+    }, { passive: false });
+    stage.dataset.moved = () => moved;
+  })();
 
-  function renderMonTopology(rows) {
-    const card = $('mon-topo-card'), host = $('mon-topo'), meta = $('mon-topo-meta'), btn = $('mon-topo-btn');
-    if (!card || !host || !btn) return;
+  function renderMonTopology() {
+    const host = $('mon-topo'), meta = $('mon-topo-meta'), sel = $('topo-grp');
+    if (!host) return;
+    if (subState.monitor !== 'map') return;
+    syncTopoModeUi();
+    const sq = activeSite.toLowerCase();
+    const baseRows = monData.filter((m) => !sq || String(m.group || '').toLowerCase().includes(sq));
     const allById = new Map(monData.map((r) => [String(r.id), r]));
-    const scopeMap = new Map(rows.map((r) => [String(r.id), r]));
+    const scopeMap = new Map(baseRows.map((r) => [String(r.id), r]));
     if (activeSite) {
-      rows.forEach((r) => {
+      baseRows.forEach((r) => {
         let cur = r, guard = 0;
         while (cur && cur.parent_id && guard++ < 6) {
           const p = allById.get(String(cur.parent_id));
@@ -1571,24 +1640,49 @@ function portal(CFG) {
         }
       });
     }
-    const topoRows = [...scopeMap.values()];
+    const allTopoRows = [...scopeMap.values()];
+    const allScopeById = new Map(allTopoRows.map((r) => [String(r.id), r]));
+    const allEdges = [];
+    allTopoRows.forEach((r) => {
+      const pid = String(r.parent_id || '');
+      if (pid && pid !== String(r.id) && allScopeById.has(pid)) allEdges.push([pid, String(r.id)]);
+    });
+
+    // Fyll gruppevelgeren basert på kjeder (eller alle grupper hvis ingen kjeder)
+    const grpSet = new Set();
+    if (allEdges.length) {
+      const usedAll = new Set();
+      allEdges.forEach(([p, c]) => { usedAll.add(p); usedAll.add(c); });
+      allTopoRows.forEach((r) => { if (usedAll.has(String(r.id)) && r.group) grpSet.add(r.group); });
+    } else {
+      allTopoRows.forEach((r) => { if (r.group) grpSet.add(r.group); });
+    }
+    const grpList = [...grpSet].sort((a, b) => a.localeCompare(b));
+    if (monTopoGrp && !grpSet.has(monTopoGrp)) monTopoGrp = '';
+    if (sel) {
+      sel.innerHTML = `<option value="">All groups (${grpList.length})</option>` + grpList.map((g) => `<option value="${esc(g)}"${g === monTopoGrp ? ' selected' : ''}>${esc(g)}</option>`).join('');
+      sel.hidden = grpList.length < 2;
+    }
+
+    const topoRows = monTopoGrp ? allTopoRows.filter((r) => r.group === monTopoGrp) : allTopoRows;
+    if (!topoRows.length) {
+      topoSvgW = 0; topoSvgH = 0;
+      if (meta) meta.textContent = '0 nodes';
+      host.innerHTML = '<div class="topo-ok"><span class="dot"></span><span>No monitored checks to map yet.</span></div>';
+      applyTopoTransform();
+      return;
+    }
     const byId = new Map(topoRows.map((r) => [String(r.id), r]));
     const edges = [];
     topoRows.forEach((r) => {
       const pid = String(r.parent_id || '');
       if (pid && pid !== String(r.id) && byId.has(pid)) edges.push([pid, String(r.id)]);
     });
-    const show = topoRows.length > 0 && (monTopoPref === 'on' || (monTopoPref === 'auto' && edges.length > 0 && window.innerWidth > 760));
-    btn.hidden = !rows.length;
-    btn.classList.toggle('on', show);
-    card.hidden = !show;
-    if (!show) { host.innerHTML = ''; return; }
-    syncTopoModeUi();
 
-    const nodeW = 204, nodeH = 54, gapX = 20, gapY = 42, padX = 16, padY = 12;
+    const nodeW = 212, nodeH = 58, gapX = 22, gapY = 48, padX = 24, padY = 20;
     const cut = (s, n) => { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
-    const pillTxt = (m) => (m.st === 'up' && m.ms != null && m.type !== 'unifi' && m.type !== 'meraki' && m.type !== 'fortinet' ? fmtMs(m.ms) + ' ms' : (MON_NO[m.st] || m.st));
-    const subTxt = (m) => (m.st === 'unreach' ? 'Alerts suppressed' : m.st === 'down' ? (m.err || 'No response') : (m.target || m.host || ''));
+    const pillTxt = (m) => (m.st === 'up' && m.ms != null && (m.type === 'ping' || m.type === 'tcp' || m.type === 'http' || m.type === 'https' || m.kind === 'sla') ? fmtMs(m.ms) + ' ms' : (MON_NO[m.st] || m.st));
+    const subTxt = (m) => (m.st === 'unreach' ? 'Alerts suppressed' : (m.st === 'down' || m.st === 'warn') && m.err ? m.err : (m.model || m.target || m.host || ''));
     const isBad = (m) => m && (m.st === 'down' || m.st === 'unreach' || m.st === 'warn');
 
     if (edges.length > 0) {
@@ -1596,6 +1690,7 @@ function portal(CFG) {
       edges.forEach(([p, c]) => { used.add(p); used.add(c); });
       let active = topoRows.filter((r) => used.has(String(r.id)));
       const totalChainCount = active.length;
+      const hiddenOrphans = topoRows.length - totalChainCount;
       if (monTopoMode === 'issues') {
         const pMap = new Map(), cMap = new Map();
         edges.forEach(([p, c]) => {
@@ -1608,50 +1703,71 @@ function portal(CFG) {
         const addDown = (id, g = 0) => { if (g > 8) return; keep.add(id); (cMap.get(id) || []).forEach((ch) => addDown(ch, g + 1)); };
         active.filter(isBad).forEach((r) => { const id = String(r.id); addUp(id); addDown(id); });
         if (!keep.size) {
-          if (meta) meta.textContent = `0 issues · ${totalChainCount} monitored`;
-          host.innerHTML = `<div class="topo-ok"><span class="dot up"></span><span>All ${totalChainCount} monitored nodes are healthy</span><button type="button" class="btn small ghost" data-topo-all="1">Show all</button></div>`;
+          topoSvgW = 0; topoSvgH = 0;
+          if (meta) meta.textContent = `0 issues · ${totalChainCount} linked nodes`;
+          host.innerHTML = `<div class="topo-ok"><span class="dot up"></span><span>All ${totalChainCount} dependency-linked nodes are healthy</span><button type="button" class="btn small ghost" data-topo-all="1">Show all</button></div>`;
+          applyTopoTransform();
           return;
         }
         active = active.filter((r) => keep.has(String(r.id)));
       }
-      active = active.slice(0, 24);
       const activeIds = new Set(active.map((r) => String(r.id)));
       const aEdges = edges.filter(([p, c]) => activeIds.has(p) && activeIds.has(c));
-      const parentOf = new Map();
-      aEdges.forEach(([p, c]) => { if (!parentOf.has(c)) parentOf.set(c, p); });
-      const depth = new Map();
-      const getDepth = (id, seen = new Set()) => {
-        if (depth.has(id)) return depth.get(id);
-        if (seen.has(id)) return 0;
+      const parentOf = new Map(), kidsOf = new Map();
+      aEdges.forEach(([p, c]) => {
+        if (!parentOf.has(c)) parentOf.set(c, p);
+        if (!kidsOf.has(p)) kidsOf.set(p, []);
+        kidsOf.get(p).push(c);
+      });
+      const roots = active.filter((r) => !parentOf.has(String(r.id)));
+      roots.sort((a, b) => (isBad(b) - isBad(a)) || String(a.group || '').localeCompare(String(b.group || '')) || String(a.name).localeCompare(String(b.name)));
+
+      // Rekursiv tre-layout per rot, så søsken og barn ligger rett under sin egen forelder
+      const subW = new Map();
+      const measure = (id, seen = new Set()) => {
+        if (subW.has(id)) return subW.get(id);
+        if (seen.has(id)) return nodeW;
         seen.add(id);
-        const p = parentOf.get(id);
-        const d = p ? getDepth(p, seen) + 1 : 0;
-        depth.set(id, d);
-        return d;
+        const kids = (kidsOf.get(id) || []).filter((k) => !seen.has(k));
+        if (!kids.length) { subW.set(id, nodeW); return nodeW; }
+        const w = kids.reduce((sum, k) => sum + measure(k, new Set(seen)), 0) + (kids.length - 1) * gapX;
+        const out = Math.max(nodeW, w);
+        subW.set(id, out);
+        return out;
       };
-      active.forEach((r) => getDepth(String(r.id)));
-      const levels = new Map();
-      active.forEach((r) => {
-        const d = Math.min(3, depth.get(String(r.id)) || 0);
-        if (!levels.has(d)) levels.set(d, []);
-        levels.get(d).push(r);
-      });
-      // Sort nodes within each level so problem branches appear cleanly together
-      const lvKeys = [...levels.keys()].sort((a, b) => a - b);
-      lvKeys.forEach((lk) => {
-        levels.get(lk).sort((a, b) => String(parentOf.get(String(a.id)) || a.name).localeCompare(String(parentOf.get(String(b.id)) || b.name)));
-      });
-      const maxCols = Math.max(1, ...lvKeys.map((k) => levels.get(k).length));
-      const svgW = padX * 2 + maxCols * nodeW + Math.max(0, maxCols - 1) * gapX;
-      const svgH = padY * 2 + lvKeys.length * nodeH + Math.max(0, lvKeys.length - 1) * gapY;
+      roots.forEach((r) => measure(String(r.id)));
+
       const pos = new Map();
-      lvKeys.forEach((lk, li) => {
-        const list = levels.get(lk);
-        const rowW = list.length * nodeW + Math.max(0, list.length - 1) * gapX;
-        const startX = (svgW - rowW) / 2;
-        const y = padY + li * (nodeH + gapY);
-        list.forEach((m, ri) => pos.set(String(m.id), { x: startX + ri * (nodeW + gapX), y, m }));
+      let maxX = padX, maxY = padY;
+      const place = (id, leftX, depth, seen = new Set()) => {
+        if (seen.has(id) || pos.has(id)) return;
+        seen.add(id);
+        const m = byId.get(id);
+        const w = subW.get(id) || nodeW;
+        const x = leftX + (w - nodeW) / 2;
+        const y = padY + depth * (nodeH + gapY);
+        pos.set(id, { x, y, m });
+        if (x + nodeW > maxX) maxX = x + nodeW;
+        if (y + nodeH > maxY) maxY = y + nodeH;
+        const kids = (kidsOf.get(id) || []).filter((k) => !seen.has(k));
+        kids.sort((a, b) => (isBad(byId.get(b)) - isBad(byId.get(a))) || String(byId.get(a)?.name || '').localeCompare(String(byId.get(b)?.name || '')));
+        const kidsTot = kids.reduce((s, k) => s + (subW.get(k) || nodeW), 0) + Math.max(0, kids.length - 1) * gapX;
+        let cx = leftX + (w - kidsTot) / 2;
+        kids.forEach((k) => {
+          place(k, cx, depth + 1, new Set(seen));
+          cx += (subW.get(k) || nodeW) + gapX;
+        });
+      };
+
+      let curX = padX;
+      roots.forEach((r) => {
+        const id = String(r.id);
+        place(id, curX, 0);
+        curX += (subW.get(id) || nodeW) + gapX * 1.8;
       });
+
+      const svgW = Math.ceil(maxX + padX), svgH = Math.ceil(maxY + padY);
+      topoSvgW = svgW; topoSvgH = svgH;
       const paths = aEdges.map(([p, c]) => {
         const a = pos.get(p), b = pos.get(c);
         if (!a || !b) return '';
@@ -1660,36 +1776,40 @@ function portal(CFG) {
         return `<path class="topo-edge st-${esc(b.m.st)}" d="M${x1},${y1} C${x1},${cy} ${x2},${cy} ${x2},${y2}"/>`;
       }).join('');
       const nodes = [...pos.values()].map(({ x, y, m }) => `
-        <g class="topo-node st-${esc(m.st)}" data-mon="${esc(m.id)}" transform="translate(${x},${y})" tabindex="0" role="button" aria-label="${esc(m.name)} – ${esc(MON_NO[m.st] || m.st)}">
+        <g class="topo-node st-${esc(m.st)}" data-mon="${esc(m.id)}" transform="translate(${x.toFixed(1)},${y.toFixed(1)})" tabindex="0" role="button" aria-label="${esc(m.name)} – ${esc(MON_NO[m.st] || m.st)}">
           <rect width="${nodeW}" height="${nodeH}" rx="10"/>
-          <circle class="tn-dot" cx="14" cy="20" r="4"/>
-          <text class="tn-name" x="24" y="24">${esc(cut(m.name, 14))}</text>
-          <text class="tn-pill" x="${nodeW - 10}" y="23" text-anchor="end">${esc(cut(pillTxt(m), 9))}</text>
-          <text class="tn-sub" x="14" y="42">${esc(cut(subTxt(m), 26))}</text>
+          <circle class="tn-dot" cx="14" cy="21" r="4"/>
+          <text class="tn-name" x="24" y="25">${esc(cut(m.name, 16))}</text>
+          <text class="tn-pill" x="${nodeW - 10}" y="24" text-anchor="end">${esc(cut(pillTxt(m), 9))}</text>
+          <text class="tn-sub" x="14" y="44">${esc(cut(subTxt(m), 28))}</text>
         </g>`).join('');
       const impacted = active.filter(isBad).length;
-      if (meta) meta.textContent = impacted
-        ? `${impacted} node${impacted === 1 ? '' : 's'} impacted · ${active.length}${monTopoMode === 'issues' && totalChainCount > active.length ? ' of ' + totalChainCount : ' total'}`
-        : `${active.length} nodes · ${aEdges.length} dependency link${aEdges.length === 1 ? '' : 's'}`;
+      if (meta) meta.textContent = (impacted
+        ? `${impacted} impacted · ${active.length} nodes`
+        : `${active.length} nodes · ${aEdges.length} links`) + (hiddenOrphans > 0 ? ` · ${hiddenOrphans} standalone hidden` : '');
       host.innerHTML = `<svg class="topo-svg" width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" role="img" aria-label="Live Dependency Topology">${paths}${nodes}</svg>`;
+      if (topoAutoFit) requestAnimationFrame(fitTopology); else applyTopoTransform();
       return;
     }
 
     // Gruppebasert oversikt når ingen eksplisitte parent-avhengigheter er satt
     const groups = new Map();
-    rows.forEach((m) => { const g = m.group || m.host || 'Checks'; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(m); });
+    topoRows.forEach((m) => { const g = m.group || m.host || 'Checks'; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(m); });
     let gList = [...groups.entries()];
     if (monTopoMode === 'issues') {
       gList = gList.filter(([, list]) => list.some(isBad));
       if (!gList.length) {
-        if (meta) meta.textContent = `0 issues · ${rows.length} checks`;
-        host.innerHTML = `<div class="topo-ok"><span class="dot up"></span><span>All ${rows.length} monitored checks are healthy</span><button type="button" class="btn small ghost" data-topo-all="1">Show all</button></div>`;
+        topoSvgW = 0; topoSvgH = 0;
+        if (meta) meta.textContent = `0 issues · ${topoRows.length} checks`;
+        host.innerHTML = `<div class="topo-ok"><span class="dot up"></span><span>All ${topoRows.length} monitored checks are healthy</span><button type="button" class="btn small ghost" data-topo-all="1">Show all</button></div>`;
+        applyTopoTransform();
         return;
       }
     }
-    gList = gList.slice(0, 6);
+    gList.sort((a, b) => (b[1].some(isBad) - a[1].some(isBad)) || a[0].localeCompare(b[0]));
     const svgW = padX * 2 + Math.max(1, gList.length) * nodeW + Math.max(0, gList.length - 1) * gapX;
     const svgH = padY * 2 + nodeH * 2 + gapY;
+    topoSvgW = svgW; topoSvgH = svgH;
     const rx = (svgW - nodeW) / 2, ry = padY;
     const rowW = gList.length * nodeW + Math.max(0, gList.length - 1) * gapX;
     const startX = (svgW - rowW) / 2, gy = padY + nodeH + gapY;
@@ -1703,40 +1823,37 @@ function portal(CFG) {
       paths.push(`<path class="topo-edge st-${st}" d="M${x1},${y1} C${x1},${cy} ${x2},${cy} ${x2},${y2}"/>`);
       nodes.push(`<g class="topo-node topo-grp st-${st}" data-tgrp="${esc(name)}" transform="translate(${x},${gy})" tabindex="0" role="button">
         <rect width="${nodeW}" height="${nodeH}" rx="10"/>
-        <circle class="tn-dot" cx="14" cy="20" r="4"/>
-        <text class="tn-name" x="24" y="24">${esc(cut(name, 16))}</text>
-        <text class="tn-pill" x="${nodeW - 10}" y="23" text-anchor="end">${bad ? bad + ' dn' : wn ? wn + ' wn' : 'UP'}</text>
-        <text class="tn-sub" x="14" y="42">${list.length - bad - wn}/${list.length} healthy</text>
+        <circle class="tn-dot" cx="14" cy="21" r="4"/>
+        <text class="tn-name" x="24" y="25">${esc(cut(name, 16))}</text>
+        <text class="tn-pill" x="${nodeW - 10}" y="24" text-anchor="end">${bad ? bad + ' dn' : wn ? wn + ' wn' : 'UP'}</text>
+        <text class="tn-sub" x="14" y="44">${list.length - bad - wn}/${list.length} healthy</text>
       </g>`);
     });
     const rootNode = `<g class="topo-node st-up" transform="translate(${rx},${ry})">
       <rect width="${nodeW}" height="${nodeH}" rx="10"/>
-      <circle class="tn-dot" cx="14" cy="20" r="4"/>
-      <text class="tn-name" x="24" y="24">Link Portal</text>
-      <text class="tn-pill" x="${nodeW - 10}" y="23" text-anchor="end">${rows.length}</text>
-      <text class="tn-sub" x="14" y="42">Set parent checks for chains</text>
+      <circle class="tn-dot" cx="14" cy="21" r="4"/>
+      <text class="tn-name" x="24" y="25">Link Portal</text>
+      <text class="tn-pill" x="${nodeW - 10}" y="24" text-anchor="end">${topoRows.length}</text>
+      <text class="tn-sub" x="14" y="44">Set parent checks for chains</text>
     </g>`;
     if (meta) meta.textContent = `${gList.length} groups · set parent checks in Admin → Monitoring for chains`;
     host.innerHTML = `<svg class="topo-svg" width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" role="img" aria-label="Monitor group topology">${paths.join('')}${rootNode}${nodes.join('')}</svg>`;
+    if (topoAutoFit) requestAnimationFrame(fitTopology); else applyTopoTransform();
   }
-  $('mon-topo-btn')?.addEventListener('click', () => {
-    const shown = !$('mon-topo-card').hidden;
-    monTopoPref = shown ? 'off' : 'on';
-    try { localStorage.setItem('lp.monTopo', monTopoPref); } catch (e) {}
-    paintMonitor();
-  });
   $('mon-topo')?.addEventListener('click', (e) => {
     if (e.target.closest('[data-topo-all]')) {
       monTopoMode = 'all';
       try { localStorage.setItem('lp.topoMode', 'all'); } catch (err) {}
+      topoAutoFit = true;
       syncTopoModeUi();
-      paintMonitor();
+      renderMonTopology();
       return;
     }
     const grp = e.target.closest('[data-tgrp]');
     if (grp) {
       monQ = grp.dataset.tgrp;
       if ($('mon-q')) $('mon-q').value = monQ;
+      setSub('monitor', 'checks');
       paintMonitor();
       return;
     }
@@ -1755,57 +1872,207 @@ function portal(CFG) {
     }
   });
 
+  // Klikk på KPI-kort, plattform-chips og aktiv vedlikeholds-/ack-linje
+  const syncMonFilterUi = () => {
+    $('mon-filter')?.querySelectorAll('button[data-f]').forEach((x) => x.classList.toggle('on', x.dataset.f === monFilter));
+  };
+  $('mon-kpis')?.addEventListener('click', (e) => {
+    const k = e.target.closest('[data-kf]')?.dataset.kf;
+    if (!k) return;
+    monFilter = monFilter === k ? 'all' : k;
+    syncMonFilterUi();
+    paintMonitor();
+  });
+  $('mon-plat')?.addEventListener('click', (e) => {
+    const p = e.target.closest('[data-plat]')?.dataset.plat;
+    if (!p) return;
+    monPlat = p;
+    paintMonitor();
+  });
+  $('mon-active-bar')?.addEventListener('click', async (e) => {
+    const endBtn = e.target.closest('[data-end-maint]');
+    if (endBtn) {
+      endBtn.disabled = true;
+      try {
+        const r = await api({ a: 'mon_mute' }, { method: 'POST', body: JSON.stringify({ maint_id: endBtn.dataset.endMaint, unmute: true, csrf: CFG.csrf }) });
+        if (r.error) throw new Error(r.error);
+        toast('Maintenance window ended', 'ok');
+        loadMonitor();
+      } catch (err) { toast('Could not end maintenance: ' + err.message, 'err'); endBtn.disabled = false; }
+      return;
+    }
+    const ackBtn = e.target.closest('[data-clear-ack]');
+    if (ackBtn) {
+      ackBtn.disabled = true;
+      try {
+        const ids = ackBtn.dataset.clearAck.split(',').filter(Boolean);
+        const r = await api({ a: 'mon_ack' }, { method: 'POST', body: JSON.stringify({ ids, clear: true, csrf: CFG.csrf }) });
+        if (r.error) throw new Error(r.error);
+        toast('Acknowledgement removed', 'ok');
+        loadMonitor();
+      } catch (err) { toast('Could not clear acknowledgement: ' + err.message, 'err'); ackBtn.disabled = false; }
+    }
+  });
+  $('mon-fold-ok')?.addEventListener('click', () => {
+    document.querySelectorAll('#mon tr.mon-grp').forEach((tr) => {
+      if (tr.dataset.healthy === '1') monFold.add(tr.dataset.grp);
+      else monFold.delete(tr.dataset.grp);
+    });
+    saveFold();
+    paintMonitor();
+  });
+
   function paintMonitor() {
+    const sq = activeSite.toLowerCase();
+    const scoped = monData.filter((m) => !sq || String(m.group || '').toLowerCase().includes(sq));
+    const nowSec = Date.now() / 1000;
+    const certDays = (m) => (m.cert_end ? Math.floor((m.cert_end - nowSec) / 86400) : null);
+
     const c = { up: 0, down: 0, warn: 0, unreach: 0, other: 0 };
-    monData.forEach((m) => { c[m.st in c ? m.st : 'other']++; });
-    const nMaint = monData.filter((m) => m.maint).length;
+    scoped.forEach((m) => { c[m.st in c ? m.st : 'other']++; });
+    const nMaint = scoped.filter((m) => m.maint).length;
+    const nAck = scoped.filter((m) => m.ack && m.st !== 'up').length;
+    const nMuted = scoped.filter((m) => m.maint || (m.ack && m.st !== 'up')).length;
+    const nCert = scoped.filter((m) => { const d = certDays(m); return d !== null && d < 30; }).length;
+    const nCertCrit = scoped.filter((m) => { const d = certDays(m); return d !== null && d < 14; }).length;
+    const upVals = scoped.map((m) => m.up24).filter((v) => v != null);
+    const avgUp = upVals.length ? upVals.reduce((a, b) => a + b, 0) / upVals.length : (scoped.length ? (100 * (c.up + c.warn)) / Math.max(1, scoped.length - c.other) : null);
+
+    // 1. Klikkbare KPI-kort
+    const kpiHost = $('mon-kpis');
+    if (kpiHost) {
+      const kTile = (kf, lbl, val, sub, cls = '') => `<button type="button" class="mon-kpi ${cls}${monFilter === kf ? ' on' : ''}" data-kf="${kf}"><span>${lbl}</span><b>${val}</b><small>${sub}</small></button>`;
+      kpiHost.innerHTML = [
+        kTile('all', 'Availability (24h)', avgUp == null ? '–' : fmtUp(avgUp), `${c.up} of ${scoped.length} up`, avgUp != null && avgUp < 99 ? (avgUp < 95 ? 'dn' : 'wn') : 'ok'),
+        kTile('down', 'Down / Unreachable', c.down + c.unreach, c.unreach ? `${c.down} down · ${c.unreach} unreachable` : (c.down ? 'needs attention' : 'all reachable'), c.down ? 'dn' : c.unreach ? 'wn' : 'ok'),
+        kTile('warn', 'Warnings', c.warn, c.warn ? 'health, SLA or cert' : 'no warnings', c.warn ? 'wn' : 'zero'),
+        kTile('muted', 'Maint / Known', nMuted, `${nMaint} maint · ${nAck} known`, nMuted ? 'mt' : 'zero'),
+        kTile('cert', 'Expiring certs', nCert, nCertCrit ? `${nCertCrit} under 14 days` : (nCert ? 'within 30 days' : 'all valid > 30 d'), nCertCrit ? 'dn' : nCert ? 'wn' : 'zero'),
+      ].join('');
+    }
+
+    // 2. Aktiv vedlikeholds- og «kjent feil»-linje
+    const bar = $('mon-active-bar');
+    if (bar) {
+      const acked = scoped.filter((m) => m.ack && m.st !== 'up');
+      const pills = [];
+      monMaint.forEach((w) => {
+        pills.push(`<span class="ma-pill maint"><b>MAINT</b> ${esc(w.name)} <span class="muted">(${esc(w.when)})</span>${CFG.isAdmin ? `<button type="button" class="ma-x" data-end-maint="${esc(w.id)}" title="End maintenance window now">End</button>` : ''}</span>`);
+      });
+      if (acked.length) {
+        const ids = acked.map((m) => m.id).join(',');
+        const lbl = acked.length === 1 ? acked[0].name + (acked[0].ack.note ? ' – ' + acked[0].ack.note : '') : `${acked.length} acknowledged checks`;
+        pills.push(`<span class="ma-pill ack"><b>KNOWN</b> ${esc(lbl)}${CFG.isAdmin ? `<button type="button" class="ma-x" data-clear-ack="${esc(ids)}" title="Remove acknowledgement">Clear</button>` : ''}</span>`);
+      }
+      bar.hidden = !pills.length;
+      bar.innerHTML = pills.join('');
+    }
+
+    // 3. Sammendrag i tabellhodet
     $('mon-sum').innerHTML = `<span class="ms-k up"><b>${c.up}</b> up</span><span class="ms-k down"><b>${c.down}</b> down</span><span class="ms-k warn"><b>${c.warn}</b> warning</span>`
       + (c.unreach ? `<span class="ms-k unreach" title="Down because a check they depend on is down"><b>${c.unreach}</b> unreachable</span>` : '')
-      + (c.other ? `<span class="ms-k"><b>${c.other}</b> pending/off</span>` : '')
-      + (nMaint ? `<span class="ms-k maint" title="In a maintenance window – no notifications"><b>${nMaint}</b> in maintenance</span>` : '');
+      + (c.other ? `<span class="ms-k"><b>${c.other}</b> pending/off</span>` : '');
+
+    // 4. Plattform-filterchips (kun plattformer som faktisk har sjekker)
+    const platHost = $('mon-plat');
+    if (platHost) {
+      const pStats = {};
+      scoped.forEach((m) => {
+        const p = monPlatOf(m);
+        if (!pStats[p]) pStats[p] = { n: 0, dn: 0, wn: 0 };
+        pStats[p].n++;
+        if (m.st === 'down' || m.st === 'unreach') pStats[p].dn++;
+        else if (m.st === 'warn') pStats[p].wn++;
+      });
+      const activePlats = MON_PLAT_DEF.filter(([k]) => k === 'all' || (pStats[k] && pStats[k].n > 0));
+      if (monPlat !== 'all' && !pStats[monPlat]) monPlat = 'all';
+      platHost.hidden = activePlats.length <= 2;
+      platHost.innerHTML = activePlats.map(([k, lbl]) => {
+        const cnt = k === 'all' ? scoped.length : pStats[k].n;
+        const dot = k === 'all' ? '' : (pStats[k].dn ? '<span class="dot down"></span>' : pStats[k].wn ? '<span class="dot warn"></span>' : '');
+        return `<button type="button" class="mon-pchip${monPlat === k ? ' on' : ''}" data-plat="${k}">${dot}${esc(lbl)} <span class="mp-n">${cnt}</span></button>`;
+      }).join('');
+    }
+
+    // 5. Filtrer sjekker
     const q = monQ.toLowerCase();
-    const sq = activeSite.toLowerCase();
-    const rows = monData.filter((m) => (!sq || String(m.group || '').toLowerCase().includes(sq))
-      && (monFilter === 'all' || (monFilter === 'bad' ? m.st === 'down' || m.st === 'warn' || m.st === 'unreach' : m.st === monFilter))
-      && (!q || `${m.name} ${m.target} ${m.group} ${m.host}`.toLowerCase().includes(q)));
-    renderMonTopology(rows);
+    const rows = scoped.filter((m) => {
+      if (monPlat !== 'all' && monPlatOf(m) !== monPlat) return false;
+      if (monFilter === 'bad' && !(m.st === 'down' || m.st === 'warn' || m.st === 'unreach')) return false;
+      if (monFilter === 'down' && !(m.st === 'down' || m.st === 'unreach')) return false;
+      if (monFilter === 'warn' && m.st !== 'warn') return false;
+      if (monFilter === 'up' && m.st !== 'up') return false;
+      if (monFilter === 'muted' && !(m.maint || (m.ack && m.st !== 'up'))) return false;
+      if (monFilter === 'cert') { const d = certDays(m); if (d === null || d >= 30) return false; }
+      return !q || `${m.name} ${m.target} ${m.group} ${m.host} ${m.model || ''} ${m.err || ''}`.toLowerCase().includes(q);
+    });
+
+    renderMonTopology();
+
     const tb = $('mon').tBodies[0];
     if (!rows.length) {
       tb.innerHTML = `<tr><td colspan="6" class="empty">${monData.length ? 'No checks match this filter.' : esc(L('mon.empty'))}</td></tr>`;
+      if ($('mon-fold')) $('mon-fold').hidden = true;
+      if ($('mon-fold-ok')) $('mon-fold-ok').hidden = true;
       return;
     }
-    // Én gruppe per lenkegruppe (UniFi: per site). Feil øverst i gruppa. Grupper kan klappes sammen (huskes);
-    // med søk eller filter vises alt.
+
+    // 6. Gruppering: feil øverst (både grupper med feil først, og sjekker med feil først i gruppa)
     const RANK = { down: 0, unreach: 1, warn: 2, unknown: 3, up: 4, off: 5 };
+    const SRC_TAG = { unifi: 'UniFi', meraki: 'Meraki', fortinet: 'FortiGate', snmp: 'SNMP', agent: 'Agent' };
     const groups = new Map();
-    rows.forEach((m) => { const k = (m.src === 'unifi' || m.src === 'meraki' || m.src === 'fortinet') ? m.src + '|' + m.group : 'g|' + m.group; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(m); });
-    const forced = !!q || monFilter !== 'all';
-    let html = '';
-    for (const [k, g] of groups) {
+    rows.forEach((m) => {
+      const k = (m.src in SRC_TAG) ? m.src + '|' + m.group : 'g|' + m.group;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(m);
+    });
+    const sortedGroups = [...groups.entries()].map(([k, g]) => {
       g.sort((a, b) => (RANK[a.st] ?? 3) - (RANK[b.st] ?? 3) || String(a.name).localeCompare(String(b.name)));
-      const m = g[0], uni = m.src === 'unifi', mk = m.src === 'meraki', fo = m.src === 'fortinet', fleet = uni || mk || fo, n = (st) => g.filter((x) => x.st === st).length;
-      const bad = n('down') + n('unreach'), warn = n('warn'), up = n('up'), off = g.length - bad - warn - up;
+      const bad = g.filter((x) => x.st === 'down' || x.st === 'unreach').length;
+      const warn = g.filter((x) => x.st === 'warn').length;
+      return [k, g, bad, warn];
+    }).sort((a, b) => (b[2] > 0) - (a[2] > 0) || (b[3] > 0) - (a[3] > 0) || String(a[1][0].group).localeCompare(String(b[1][0].group)));
+
+    const forced = !!q || monFilter !== 'all';
+    let html = '', hasHealthyGrp = false, hasProblemGrp = false;
+    for (const [k, g, bad, warn] of sortedGroups) {
+      const m0 = g[0], tagLbl = SRC_TAG[m0.src] || '', fleet = !!tagLbl;
+      const up = g.filter((x) => x.st === 'up').length, off = g.length - bad - warn - up;
+      const healthy = bad === 0 && warn === 0;
+      if (healthy) hasHealthyGrp = true; else hasProblemGrp = true;
       const shut = !forced && monFold.has(k);
       const hosts = [...new Set(g.map((x) => x.host).filter(Boolean))];
-      html += `<tr class="mon-grp${shut ? ' shut' : ''}" data-grp="${esc(k)}" tabindex="0" aria-expanded="${shut ? 'false' : 'true'}"><td colspan="6">
-        <span class="mg-chev" aria-hidden="true"></span><span class="dot ${bad ? 'down' : warn ? 'warn' : up && !off ? 'up' : up ? 'up' : ''}"></span><b>${esc(m.group)}</b>${uni ? ' <span class="tag">UniFi</span>' : mk ? ' <span class="tag">Meraki</span>' : fo ? ' <span class="tag">FortiGate</span>' : ''}
-        <span class="mg-sum small"><span class="muted">${g.length} ${fleet ? 'device' : 'check'}${g.length > 1 ? 's' : ''}</span>${up ? ` · <span class="up-t">${up} up</span>` : ''}${warn ? ` · <span class="warn-t">${warn} warning</span>` : ''}${bad ? ` · <span class="bad">${bad} down</span>` : ''}${off ? ` · <span class="muted">${off} pending/off</span>` : ''}</span>
+      const unit = m0.src === 'agent' ? 'server' : (fleet ? 'device' : 'check');
+      html += `<tr class="mon-grp${shut ? ' shut' : ''}${!healthy ? ' has-issue' : ''}" data-grp="${esc(k)}" data-healthy="${healthy ? '1' : '0'}" tabindex="0" aria-expanded="${shut ? 'false' : 'true'}"><td colspan="6">
+        <span class="mg-chev" aria-hidden="true"></span><span class="dot ${bad ? 'down' : warn ? 'warn' : up ? 'up' : ''}"></span><b>${esc(m0.group)}</b>${tagLbl ? ` <span class="tag">${esc(tagLbl)}</span>` : ''}
+        <span class="mg-sum small"><span class="muted">${g.length} ${unit}${g.length > 1 ? 's' : ''}</span>${up ? ` · <span class="up-t">${up} up</span>` : ''}${warn ? ` · <span class="warn-t">${warn} warning</span>` : ''}${bad ? ` · <span class="bad">${bad} down</span>` : ''}${off ? ` · <span class="muted">${off} pending/off</span>` : ''}</span>
         ${shut && !fleet && hosts.length ? `<span class="mg-hosts muted small mono">${esc(hosts.slice(0, 4).join(' · '))}${hosts.length > 4 ? ' …' : ''}</span>` : ''}</td></tr>`;
       if (shut) continue;
       g.forEach((m) => {
-      const cert = m.cert_end ? Math.floor((m.cert_end - Date.now() / 1000) / 86400) : null;
-      const isCloud = m.type === 'unifi' || m.type === 'meraki' || m.type === 'fortinet';
-      html += `<tr class="mon-row" data-mon="${esc(m.id)}" tabindex="0">
-        <td><span class="badge ${MON_CLS[m.st] || ''}" title="${esc(m.st === 'unreach' && m.parent ? 'Depends on ' + m.parent + ', which is down' : m.err || '')}">${MON_NO[m.st] || esc(m.st)}</span>${m.maint ? `<span class="tag maint" title="${esc('Maintenance window: ' + m.maint + ' – no notifications')}">MAINT</span>` : ''}${m.ack && m.st !== 'up' ? `<span class="tag ack" title="${esc('Known issue' + (m.ack.note ? ': ' + m.ack.note : '') + ' – no new notifications')}">KNOWN</span>` : ''}</td>
-        <td><span class="mon-name">${esc(m.name)}</span> <span class="tag mon-type">${esc(isCloud ? (m.model || (m.type === 'meraki' ? 'Meraki' : m.type === 'fortinet' ? 'Fortinet' : 'UniFi')) : m.type.toUpperCase())}</span>${cert !== null && cert < 30 ? ` <span class="tag ${cert < 14 ? 'gone' : 'warn'}" title="Certificate expires">${cert < 0 ? 'cert. expired' : 'cert. ' + cert + ' d'}</span>` : ''}${m.st === 'down' && m.err ? `<div class="small bad">${esc(m.err)}</div>` : ''}${m.st === 'unreach' && m.parent ? `<div class="small muted">Depends on ${esc(m.parent)}, which is down</div>` : ''}</td>
-        <td class="mono small">${m.url ? `<a href="${esc(safeHref(m.url))}" target="_blank" rel="noopener noreferrer">${esc(m.target)}</a>` : esc(m.target)}</td>
-        <td class="nowrap">${m.type === 'unifi' ? '<span class="small muted mono">via controller</span>' : m.type === 'meraki' ? '<span class="small muted mono">via Meraki cloud</span>' : m.type === 'fortinet' ? `<span class="small muted mono">${m.kind === 'gateway' ? 'SNMP' : 'via FortiGate'}</span>` : `<canvas class="spark" id="msp-${esc(m.id)}"></canvas> <span class="small muted mono">${m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</span>`}</td>
-        <td class="mon-up">${barsHtml(m.id)}</td>
-        <td class="small muted nowrap" title="${m.since ? esc(new Date(m.since * 1000).toLocaleString('en-GB')) : ''}">${m.st === 'off' ? '' : fmtAgo(m.since)}</td></tr>`;
+        const cert = certDays(m);
+        const hasSpark = m.type === 'ping' || m.type === 'tcp' || m.type === 'http' || m.type === 'https' || (m.type === 'fortinet' && m.kind === 'sla');
+        const isPlat = m.type === 'unifi' || m.type === 'meraki' || m.type === 'fortinet' || m.type === 'snmphost' || m.type === 'agent';
+        const viaTxt = m.type === 'unifi' ? 'via UniFi' : m.type === 'meraki' ? 'via Meraki' : m.type === 'agent' ? 'via Agent'
+          : m.type === 'snmphost' ? (m.kind === 'vm' ? 'via Proxmox' : 'SNMP')
+          : m.type === 'fortinet' ? (m.kind === 'gateway' ? 'SNMP' : 'via FortiGate') : '';
+        const latCell = hasSpark
+          ? `<canvas class="spark" id="msp-${esc(m.id)}"></canvas> <span class="small muted mono">${m.ms != null && m.st !== 'down' ? fmtMs(m.ms) + ' ms' : '–'}</span>`
+          : `<span class="small muted mono">${esc(viaTxt)}</span>`;
+        const errLine = m.st === 'down' && m.err ? `<div class="small bad">${esc(m.err)}</div>`
+          : m.st === 'warn' && m.err ? `<div class="small warn-t">${esc(m.err)}</div>`
+          : m.st === 'unreach' && m.parent ? `<div class="small muted">Depends on ${esc(m.parent)}, which is down</div>` : '';
+        html += `<tr class="mon-row" data-mon="${esc(m.id)}" tabindex="0">
+          <td><span class="badge ${MON_CLS[m.st] || ''}" title="${esc(m.st === 'unreach' && m.parent ? 'Depends on ' + m.parent + ', which is down' : m.err || '')}">${MON_NO[m.st] || esc(m.st)}</span>${m.maint ? `<span class="tag maint" title="${esc('Maintenance window: ' + m.maint + ' – no notifications')}">MAINT</span>` : ''}${m.ack && m.st !== 'up' ? `<span class="tag ack" title="${esc('Known issue' + (m.ack.note ? ': ' + m.ack.note : '') + ' – no new notifications')}">KNOWN</span>` : ''}</td>
+          <td><span class="mon-name">${esc(m.name)}</span> <span class="tag mon-type">${esc(isPlat ? (m.model || m.type) : m.type.toUpperCase())}</span>${cert !== null && cert < 30 ? ` <span class="tag ${cert < 14 ? 'gone' : 'warn'}" title="Certificate expires">${cert < 0 ? 'cert. expired' : 'cert. ' + cert + ' d'}</span>` : ''}${errLine}</td>
+          <td class="mono small">${m.url ? `<a href="${esc(safeHref(m.url))}"${m.src === 'agent' ? '' : ' target="_blank" rel="noopener noreferrer"'}>${esc(m.target)}</a>` : esc(m.target)}</td>
+          <td class="nowrap">${latCell}</td>
+          <td class="mon-up">${barsHtml(m.id)}</td>
+          <td class="small muted nowrap" title="${m.since ? esc(new Date(m.since * 1000).toLocaleString('en-GB')) : ''}">${m.st === 'off' ? '' : fmtAgo(m.since)}</td></tr>`;
       });
     }
-    const fb = $('mon-fold');
-    if (fb) { fb.hidden = groups.size < 2 || forced; fb.textContent = [...groups.keys()].every((k) => monFold.has(k)) ? 'Expand all' : 'Collapse all'; }
+    const fb = $('mon-fold'), fok = $('mon-fold-ok');
+    if (fb) { fb.hidden = sortedGroups.length < 2 || forced; fb.textContent = sortedGroups.every(([k]) => monFold.has(k)) ? 'Expand all' : 'Collapse all'; }
+    if (fok) fok.hidden = forced || !hasHealthyGrp || !hasProblemGrp;
     tb.innerHTML = html;
     rows.forEach((m) => $('msp-' + m.id) && drawSpark($('msp-' + m.id), (m.hist || []).map((v) => (v == null ? 0 : v || 0.1)), MON_CLS[m.st] === 'down' ? 'down' : m.st === 'warn' ? 'warn' : 'up'));
   }
@@ -1824,8 +2091,9 @@ function portal(CFG) {
       monTimer = setInterval(() => { if (view === 'monitor' && subState.monitor === 'starlink' && !document.hidden) renderStarlink(); else if (view !== 'monitor') clearInterval(monTimer); }, 60000);
       return;
     }
+    if (subState.monitor === 'map') topoAutoFit = true;
     loadMonitor();
-    monTimer = setInterval(() => { if (view === 'monitor' && subState.monitor === 'checks' && !document.hidden) loadMonitor(); else if (view !== 'monitor') clearInterval(monTimer); }, 20000);
+    monTimer = setInterval(() => { if (view === 'monitor' && (subState.monitor === 'checks' || subState.monitor === 'map') && !document.hidden) loadMonitor(); else if (view !== 'monitor') clearInterval(monTimer); }, 20000);
   }
 
   // ---- Monitor → Incidents: statusendringer samlet til hendelser med rotårsak (incidents.php) ----

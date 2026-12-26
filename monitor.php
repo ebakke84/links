@@ -25,12 +25,12 @@ const MON_WEB_PORTS = [80 => 'http', 8080 => 'http', 8000 => 'http', 8008 => 'ht
 function mon_conf(): array {
     $c = (array)read_json('monitors.json', []);
     return ['monitors' => (array)($c['monitors'] ?? []), 'link_off' => (array)($c['link_off'] ?? []), 'unifi_off' => (array)($c['unifi_off'] ?? []),
-            'meraki_off' => (array)($c['meraki_off'] ?? []), 'fab_off' => (array)($c['fab_off'] ?? []), 'snmp_off' => (array)($c['snmp_off'] ?? []), 'ack' => (array)($c['ack'] ?? []), 'maint' => (array)($c['maint'] ?? []),
+            'meraki_off' => (array)($c['meraki_off'] ?? []), 'fab_off' => (array)($c['fab_off'] ?? []), 'snmp_off' => (array)($c['snmp_off'] ?? []), 'agent_off' => (array)($c['agent_off'] ?? []), 'ack' => (array)($c['ack'] ?? []), 'maint' => (array)($c['maint'] ?? []),
             'settings' => array_merge(['links' => true, 'fails' => 2, 'notify' => true, 'timeout' => 5, 'deps' => true], (array)($c['settings'] ?? []))];
 }
 function mon_update(callable $fn): void {
     update_json('monitors.json', fn($d) => $fn(['monitors' => (array)($d['monitors'] ?? []), 'link_off' => (array)($d['link_off'] ?? []), 'unifi_off' => (array)($d['unifi_off'] ?? []),
-        'meraki_off' => (array)($d['meraki_off'] ?? []), 'fab_off' => (array)($d['fab_off'] ?? []), 'snmp_off' => (array)($d['snmp_off'] ?? []), 'ack' => (array)($d['ack'] ?? []), 'maint' => (array)($d['maint'] ?? []), 'settings' => (array)($d['settings'] ?? [])]));
+        'meraki_off' => (array)($d['meraki_off'] ?? []), 'fab_off' => (array)($d['fab_off'] ?? []), 'snmp_off' => (array)($d['snmp_off'] ?? []), 'agent_off' => (array)($d['agent_off'] ?? []), 'ack' => (array)($d['ack'] ?? []), 'maint' => (array)($d['maint'] ?? []), 'settings' => (array)($d['settings'] ?? [])]));
 }
 
 function mon_valid_host(string $h): bool {
@@ -99,6 +99,8 @@ function mon_toggle(string $id): void {
             if (isset($c['fab_off'][$id])) unset($c['fab_off'][$id]); else $c['fab_off'][$id] = true;
         } elseif (str_starts_with($id, 'h')) {   // Synology/Proxmox (ikke et heks-tegn)
             if (isset($c['snmp_off'][$id])) unset($c['snmp_off'][$id]); else $c['snmp_off'][$id] = true;
+        } elseif (str_starts_with($id, 's')) {   // Servere med agent (ikke et heks-tegn)
+            if (isset($c['agent_off'][$id])) unset($c['agent_off'][$id]); else $c['agent_off'][$id] = true;
         } elseif (isset($c['monitors'][$id])) {
             $c['monitors'][$id]['enabled'] = empty($c['monitors'][$id]['enabled']);
         }
@@ -171,6 +173,11 @@ function mon_all(bool $withOff = true): array {
     }
     foreach (mon_snmp_checks() as $id => $m) {
         $m['enabled'] = !isset($c['snmp_off'][$id]);
+        if (!$withOff && !$m['enabled']) continue;
+        $out[$id] = $m;
+    }
+    foreach (mon_agent_checks() as $id => $m) {
+        $m['enabled'] = !isset($c['agent_off'][$id]);
         if (!$withOff && !$m['enabled']) continue;
         $out[$id] = $m;
     }
@@ -264,12 +271,15 @@ function mon_fortinet_checks(): array {
     $out = [];
     foreach (fgt_devices() as $d) {
         $f = fgt_fabric($d['id']);
-        if (empty($f['seen'])) continue;              // FortiGate uten svitsjer/AP-er: ingen egne sjekker
+        $v = fgt_cache_view((string)$d['id']);
+        $vpns = (array)($v['vpn'] ?? []);
+        $slas = (array)($v['sla'] ?? []);
+        if (empty($f['seen']) && !$vpns && !$slas) continue;   // FortiGate uten svitsjer/AP-er/VPN/SD-WAN: ingen egne sjekker
         $grp = $d['name'];
         $gid = 'g' . substr(sha1($d['id'] . ':fgt'), 0, 12);
         $base = ['type' => 'fortinet', 'port' => 0, 'path' => '/', 'expect' => 'any', 'interval' => 60, 'src' => 'fortinet', 'via' => 'fortigate', 'client' => '', 'fgt' => $d['id'], 'site' => (string)($d['site'] ?? ''), 'group' => $grp];
         $out[$gid] = $base + ['id' => $gid, 'name' => $d['name'], 'host' => $d['host'], 'dev' => '', 'model' => 'FortiGate', 'kind' => 'gateway', 'mac' => ''];
-        $seen = (array)$f['seen'];
+        $seen = (array)($f['seen'] ?? []);
         foreach (['sw' => 'switch', 'ap' => 'ap'] as $k => $kind) {
             if ($k === 'ap' && $mode === 'infra') continue;
             foreach ((array)($f[$k] ?? []) as $x) {
@@ -279,6 +289,20 @@ function mon_fortinet_checks(): array {
                 $out[$id] = $base + ['id' => $id, 'name' => ($x['name'] ?? '') !== '' ? $x['name'] : $x['serial'], 'host' => $x['ip'] !== '' ? $x['ip'] : $x['serial'],
                                      'dev' => "$k:{$x['serial']}", 'model' => $model, 'kind' => $kind, 'mac' => '', 'auto_parent' => $gid];
             }
+        }
+        foreach ($vpns as $vname => $_up) {
+            $vname = (string)$vname;
+            if ($vname === '') continue;
+            $id = 'g' . substr(sha1("{$d['id']}:vpn:$vname"), 0, 12);
+            $out[$id] = $base + ['id' => $id, 'name' => $vname, 'host' => $d['host'], 'dev' => 'vpn:' . $vname, 'model' => 'IPsec VPN', 'kind' => 'vpn', 'mac' => '', 'auto_parent' => $gid];
+        }
+        foreach ($slas as $x) {
+            $chk = (string)($x['check'] ?? ''); $if = (string)($x['if'] ?? '');
+            if ($chk === '' && $if === '') continue;
+            $key = $if . '|' . $chk;
+            $id = 'g' . substr(sha1("{$d['id']}:sla:$key"), 0, 12);
+            $out[$id] = $base + ['id' => $id, 'name' => $chk !== '' && $if !== '' ? "$chk ($if)" : ($chk ?: $if), 'host' => $if !== '' ? $if : $d['host'],
+                                 'dev' => 'sla:' . $key, 'model' => 'SD-WAN SLA', 'kind' => 'sla', 'mac' => '', 'auto_parent' => $gid];
         }
     }
     return $memo = $out;
@@ -317,12 +341,46 @@ function mon_snmp_checks(): array {
     return $memo = $out;
 }
 
+/**
+ * Sjekker for servere med agent (Linux og Windows Server – vanlige Windows-PC-er hoppes over siden de slås av).
+ * Status kommer fra livstegn/agent_live og helsedata (disk, tjenester, containere, CPU/minne).
+ */
+function mon_agent_checks(): array {
+    if (!is_file(__DIR__ . '/agents.php')) return [];
+    require_once __DIR__ . '/agents.php';
+    $ags = agents_conf()['agents'];
+    if (!$ags) return [];
+    static $memo = null;
+    if ($memo !== null) return $memo;
+    $out = [];
+    foreach ($ags as $aid => $a) {
+        $aid = (string)$aid; $a['id'] = $aid;
+        if (!health_server($a)) continue;
+        $c = agent_contact($aid);
+        $ip = (string)($c['ip'] ?? $a['ip'] ?? $a['hostname'] ?? '');
+        $os = trim((string)($a['os'] ?? ''));
+        $model = $os !== '' ? str_cut($os, 28) : (($a['os_family'] ?? '') === 'windows' ? 'Windows Server' : 'Linux Server');
+        $id = 's' . substr(sha1($aid), 0, 12);
+        $out[$id] = ['id' => $id, 'name' => agent_display($a), 'host' => $ip !== '' ? $ip : $aid, 'type' => 'agent', 'port' => 0, 'path' => '/',
+                     'expect' => 'any', 'interval' => 60, 'src' => 'agent', 'via' => 'agent', 'client' => '', 'agent_id' => $aid,
+                     'model' => $model, 'kind' => 'server', 'mac' => '', 'group' => 'Servers'];
+    }
+    return $memo = $out;
+}
+
 function mon_target(array $m): string {
     return match ($m['type']) {
         'unifi' => 'UniFi ' . ($m['model'] !== '' ? $m['model'] . ' · ' : '') . $m['host'],
         'meraki' => 'Meraki ' . ($m['model'] !== '' ? $m['model'] . ' · ' : '') . $m['host'],
         'snmphost' => $m['kind'] === 'vm' ? 'Proxmox · ' . $m['host'] : 'SNMP · ' . $m['host'],
-        'fortinet' => ($m['kind'] === 'gateway' ? 'SNMP · ' : ($m['kind'] === 'ap' ? 'FortiAP · ' : 'FortiSwitch · ')) . $m['host'],
+        'fortinet' => match ($m['kind']) {
+            'gateway' => 'SNMP · ' . $m['host'],
+            'ap'      => 'FortiAP · ' . $m['host'],
+            'vpn'     => 'IPsec VPN · ' . $m['host'],
+            'sla'     => 'SD-WAN · ' . $m['host'],
+            default   => 'FortiSwitch · ' . $m['host'],
+        },
+        'agent' => 'Agent · ' . $m['host'],
         'ping' => $m['host'],
         'tcp' => $m['host'] . ':' . $m['port'],
         default => $m['type'] . '://' . (str_contains($m['host'], ':') ? "[{$m['host']}]" : $m['host']) . ((int)$m['port'] === ($m['type'] === 'https' ? 443 : 80) ? '' : ':' . $m['port']) . ($m['path'] !== '/' ? $m['path'] : ''),
@@ -330,7 +388,7 @@ function mon_target(array $m): string {
 }
 /** Navn på enheten en sjekk hører til (gruppering i Monitor) */
 function mon_group(array $m): string {
-    if (in_array($m['src'] ?? '', ['unifi', 'meraki', 'fortinet', 'snmp'], true)) return (string)$m['group'];
+    if (in_array($m['src'] ?? '', ['unifi', 'meraki', 'fortinet', 'snmp', 'agent'], true)) return (string)$m['group'];
     if (function_exists('device_name') && ($n = device_name($m['host'])) !== '') return $n;
     if (function_exists('sec_assets')) foreach (sec_assets() as $a) if (isset($a['ips'][$m['host']])) return sec_asset_label($a);
     return $m['src'] === 'link' ? ($m['client'] !== '' ? $m['client'] : $m['host']) : $m['host'];
@@ -425,11 +483,11 @@ function mon_public(): array {
                   'parent_id' => $pid !== null ? (string)$pid : '', 'parent' => $pid !== null ? ($mons[$pid]['name'] !== '' ? $mons[$pid]['name'] : mon_target($mons[$pid])) : '',
                   'parent_st' => $pid !== null ? (empty($mons[$pid]['enabled']) ? 'off' : (string)($st[$pid]['st'] ?? 'unknown')) : '',
                   'kind' => (string)($m['kind'] ?? ''), 'model' => (string)($m['model'] ?? ''),
-                  'url' => $m['src'] === 'link' ? $m['link_url'] : (in_array($m['type'], ['http', 'https'], true) ? mon_target($m) : '')];
+                  'url' => $m['src'] === 'link' ? $m['link_url'] : ($m['src'] === 'agent' ? 'security.php?t=agents&id=' . rawurlencode((string)($m['agent_id'] ?? '')) : (in_array($m['type'], ['http', 'https'], true) ? mon_target($m) : ''))];
     }
-    // UniFi / Meraki: per site/nettverk, gateway først, så svitsjer og AP-er etter navn. Ellers per enhet med ping først.
-    $key = fn($x) => in_array($x['src'], ['unifi', 'meraki', 'fortinet', 'snmp'], true)
-        ? [strtolower($x['group']), (string)(['gateway' => 0, 'switch' => 1, 'ap' => 2][$x['kind']] ?? 3), strtolower($x['name']), false, '']
+    // UniFi / Meraki / FortiGate / SNMP / Agent: per site/gruppe, gateway/server først, så svitsjer, AP-er, VPN/SLA/VM. Ellers per enhet med ping først.
+    $key = fn($x) => in_array($x['src'], ['unifi', 'meraki', 'fortinet', 'snmp', 'agent'], true)
+        ? [strtolower($x['group']), (string)(['gateway' => 0, 'server' => 0, 'switch' => 1, 'ap' => 2, 'vpn' => 3, 'sla' => 4, 'vm' => 3][$x['kind']] ?? 5), strtolower($x['name']), false, '']
         : [strtolower($x['group']), $x['host'], '', $x['type'] !== 'ping', $x['name']];
     usort($out, fn($a, $b) => $key($a) <=> $key($b));
     return $out;
@@ -438,7 +496,7 @@ function mon_public(): array {
 // ---------------------------------------------------------------------
 //  Kjøring av sjekker (fra bin/mon-check.php)
 // ---------------------------------------------------------------------
-/** Kjør sjekkene parallelt. @return array<id, array{ok:bool, ms:?float, err:string, code:int, cert_end:?int}> */
+/** Kjør sjekkene parallelt. @return array<id, array{ok:bool, ms:?float, err:string, code:int, cert_end:?int, warn?:string}> */
 function mon_run(array $mons, int $timeout = 5): array {
     $res = [];
     // UniFi: status fra kontrolleren (bufferen). Er dataene gamle eller kontrolleren svarer ikke, hoppes sjekken over –
@@ -478,11 +536,12 @@ function mon_run(array $mons, int $timeout = 5): array {
             if ($st === null) continue;
             $up = meraki_up($st);
             if ($up === null) continue;
-            $res[$id] = ['ok' => $up, 'ms' => $up ? 0.0 : null, 'err' => $up ? '' : 'Meraki: ' . (MERAKI_STATE_EN[$st] ?? ucfirst($st)), 'code' => 0, 'cert_end' => null];
+            $warn = $up && strtolower($st) === 'alerting' ? 'Meraki: Alerting' : '';
+            $res[$id] = ['ok' => $up, 'ms' => $up ? 0.0 : null, 'err' => $up ? '' : 'Meraki: ' . (MERAKI_STATE_EN[$st] ?? ucfirst($st)), 'code' => 0, 'cert_end' => null, 'warn' => $warn];
         }
         $mons = array_diff_key($mons, $mk);
     }
-    // FortiGate / FortiSwitch / FortiAP: fra SNMP-målingen (fabric.json og FortiGate-cachen). Gamle data hoppes over.
+    // FortiGate / FortiSwitch / FortiAP / IPsec VPN / SD-WAN SLA: fra SNMP-målingen (fabric.json og FortiGate-cachen).
     $fn = array_filter($mons, fn($m) => $m['type'] === 'fortinet');
     if ($fn) {
         require_once __DIR__ . '/fortigate.php';
@@ -493,16 +552,38 @@ function mon_run(array $mons, int $timeout = 5): array {
             $fresh = ($f['ts'] ?? 0) > $now - 300;
             // FortiGate svarer på SNMP? (cachen fra fgt-collect, høyst 5 min gammel)
             $v = $views[$m['fgt']] ??= fgt_cache_view((string)$m['fgt']);
-            if ($m['kind'] !== 'gateway' && ($v['ts'] ?? 0) >= $now - 300 && empty($v['ok'])) {
-                // Svarer ikke FortiGate-en, vet vi ikke noe om svitsjene og AP-ene: nede → «Unreachable» via avhengigheten.
+            $vFresh = ($v['ts'] ?? 0) >= $now - 300;
+            if ($m['kind'] !== 'gateway' && $vFresh && empty($v['ok'])) {
+                // Svarer ikke FortiGate-en, vet vi ikke noe om svitsjer/AP-er/VPN/SLA: nede → «Unreachable» via avhengigheten.
                 // Er FortiGate-sjekken slått av, finnes ingen forelder å skylde på – da beholdes forrige status.
                 if (!isset($off[$m['auto_parent']])) $res[$id] = ['ok' => false, 'ms' => null, 'err' => 'The FortiGate does not answer', 'code' => 0, 'cert_end' => null];
                 continue;
             }
             if ($m['kind'] === 'gateway') {
-                if (($v['ts'] ?? 0) < $now - 300) continue;
+                if (!$vFresh) continue;
                 $ok = !empty($v['ok']);
                 $res[$id] = ['ok' => $ok, 'ms' => $ok ? 0.0 : null, 'err' => $ok ? '' : 'FortiGate: ' . ($v['error'] ?? 'not answering SNMP'), 'code' => 0, 'cert_end' => null];
+                continue;
+            }
+            if ($m['kind'] === 'vpn') {
+                if (!$vFresh || empty($v['ok'])) continue;
+                $vname = substr((string)$m['dev'], 4);
+                if (!array_key_exists($vname, (array)($v['vpn'] ?? []))) continue;
+                $up = !empty($v['vpn'][$vname]);
+                $res[$id] = ['ok' => $up, 'ms' => $up ? 0.0 : null, 'err' => $up ? '' : 'IPsec VPN tunnel is down', 'code' => 0, 'cert_end' => null];
+                continue;
+            }
+            if ($m['kind'] === 'sla') {
+                if (!$vFresh || empty($v['ok'])) continue;
+                $key = substr((string)$m['dev'], 4);
+                $found = null;
+                foreach ((array)($v['sla'] ?? []) as $x) if ((($x['if'] ?? '') . '|' . ($x['check'] ?? '')) === $key) { $found = $x; break; }
+                if (!$found) continue;
+                $up = !empty($found['up']);
+                $loss = isset($found['loss']) ? (float)$found['loss'] : 0.0;
+                $lat = isset($found['lat']) ? round((float)$found['lat'], 1) : 0.0;
+                $warn = $up && $loss >= 5.0 ? 'SD-WAN packet loss ' . round($loss, 1) . '%' : '';
+                $res[$id] = ['ok' => $up, 'ms' => $up ? $lat : null, 'err' => $up ? '' : 'SD-WAN health check failed', 'code' => 0, 'cert_end' => null, 'warn' => $warn];
                 continue;
             }
             if (!$fresh || ($f['err'] ?? '') !== '') continue;
@@ -528,7 +609,12 @@ function mon_run(array $mons, int $timeout = 5): array {
             if (($st['ts'] ?? 0) < $now - 300) continue;
             if ($m['kind'] !== 'vm') {
                 $ok = !empty($st['ok']);
-                $res[$id] = ['ok' => $ok, 'ms' => $ok ? 0.0 : null, 'err' => $ok ? '' : 'SNMP: ' . ($st['error'] ?? 'no answer'), 'code' => 0, 'cert_end' => null];
+                $warn = '';
+                if ($ok) {
+                    $probs = array_values(array_filter(snmph_problems($st), fn($p) => !str_contains((string)$p[0], 'update available') && !str_contains((string)$p[0], 'package updates on')));
+                    if ($probs) $warn = $probs[0][0] . (count($probs) > 1 ? ' (+' . (count($probs) - 1) . ' more)' : '');
+                }
+                $res[$id] = ['ok' => $ok, 'ms' => $ok ? 0.0 : null, 'err' => $ok ? '' : 'SNMP: ' . ($st['error'] ?? 'no answer'), 'code' => 0, 'cert_end' => null, 'warn' => $warn];
                 continue;
             }
             if (empty($st['ok'])) {   // verten er nede: VM-ene blir «Unreachable» via avhengigheten
@@ -543,6 +629,29 @@ function mon_run(array $mons, int $timeout = 5): array {
             $res[$id] = ['ok' => $ok, 'ms' => $ok ? 0.0 : null, 'err' => $ok ? '' : 'Proxmox: ' . $vm['status'], 'code' => 0, 'cert_end' => null];
         }
         $mons = array_diff_key($mons, $sn);
+    }
+    // Servere med agent: på nett (agent_online) + helseproblemer (disk, tjenester, containere, CPU/minne).
+    $ag = array_filter($mons, fn($m) => $m['type'] === 'agent');
+    if ($ag) {
+        require_once __DIR__ . '/agents.php';
+        $ags = agents_conf()['agents'];
+        foreach ($ag as $id => $m) {
+            $aid = (string)($m['agent_id'] ?? '');
+            if (!isset($ags[$aid])) continue;
+            $a = $ags[$aid]; $a['id'] = $aid;
+            $c = agent_contact($aid);
+            $ok = agent_online($a);
+            if (!$ok) {
+                $last = agent_last_contact($a);
+                $err = $last ? 'Agent offline (last seen ' . mon_fmt_dur(max(0, time() - $last)) . ' ago)' : 'Agent has never reported';
+                $res[$id] = ['ok' => false, 'ms' => null, 'err' => $err, 'code' => 0, 'cert_end' => null];
+                continue;
+            }
+            $probs = array_values(array_filter(health_problems($a, $c), fn($p) => empty($p['mute']) && ($p['k'] ?? '') !== 'offline'));
+            $warn = $probs ? $probs[0]['t'] . (count($probs) > 1 ? ' (+' . (count($probs) - 1) . ' more)' : '') : '';
+            $res[$id] = ['ok' => true, 'ms' => 0.0, 'err' => '', 'code' => 0, 'cert_end' => null, 'warn' => $warn];
+        }
+        $mons = array_diff_key($mons, $ag);
     }
     // HTTP/HTTPS: curl_multi
     $mh = curl_multi_init(); $handles = [];
@@ -658,7 +767,8 @@ function mon_tick(bool $all = false): int {
             $s['v'] = 2;
             $prev = $s['st'] === 'unreach' ? 'down' : $s['st'];
             $certWarn = $r['ok'] && $r['cert_end'] && $r['cert_end'] < $now + MON_CERT_WARN;
-            if ($r['ok']) { $s['fails'] = 0; $new = $certWarn ? 'warn' : 'up'; }
+            $warnMsg = $r['ok'] ? trim((string)($r['warn'] ?? '')) : '';
+            if ($r['ok']) { $s['fails'] = 0; $new = ($certWarn || $warnMsg !== '') ? 'warn' : 'up'; }
             else { $s['fails'] = (int)$s['fails'] + 1; $new = $s['fails'] >= $failsDown ? 'down' : ($prev === 'unknown' ? 'unknown' : $prev); }
             $raw[$id] = [$s, $new, $r];
         }
@@ -679,13 +789,14 @@ function mon_tick(bool $all = false): int {
             $new = $resolve((string)$id);
             $prev = $s['st'];
             $name = $m['name'] !== '' ? $m['name'] : mon_target($m);
+            $warnMsg = $r['ok'] ? trim((string)($r['warn'] ?? '')) : '';
             if ($new !== $prev && !($prev === 'unknown' && $new === 'up')) {
                 $pid = $new === 'unreach' ? mon_parent($m, $mons) : null;
                 $msg = match ($new) {
                     'down'    => 'Down – ' . ($r['err'] ?: 'not responding'),
                     'unreach' => 'Unreachable – depends on “' . ($pid && isset($mons[$pid]) ? ($mons[$pid]['name'] !== '' ? $mons[$pid]['name'] : mon_target($mons[$pid])) : '?') . '”, which is down',
                     'up'      => 'Up again' . (in_array($prev, ['down', 'unreach'], true) && $s['since'] ? ' after ' . mon_fmt_dur($now - (int)$s['since']) : ''),
-                    'warn'    => $r['cert_end'] < $now ? 'Certificate has expired' : 'Certificate expires ' . date('d.m.Y', (int)$r['cert_end']),
+                    'warn'    => $warnMsg !== '' ? $warnMsg : ($r['cert_end'] && $r['cert_end'] < $now ? 'Certificate has expired' : ($r['cert_end'] ? 'Certificate expires ' . date('d.m.Y', (int)$r['cert_end']) : 'Warning')),
                     default   => MON_STATE_EN[$new] ?? $new,
                 };
                 $events[] = ['t' => $now, 'id' => $id, 'name' => $name, 'target' => mon_target($m), 'st' => $new, 'prev' => $prev, 'msg' => $msg,
@@ -693,7 +804,7 @@ function mon_tick(bool $all = false): int {
             }
             if ($new !== $prev) $s['since'] = $now;
             $s['st'] = $new;
-            $s['last'] = $now; $s['ms'] = $r['ms']; $s['err'] = $r['err']; $s['code'] = $r['code'];
+            $s['last'] = $now; $s['ms'] = $r['ms']; $s['err'] = $r['err'] !== '' ? $r['err'] : $warnMsg; $s['code'] = $r['code'];
             if ($m['type'] === 'https') $s['cert_end'] = $r['cert_end'];
             $s['hist'] = array_slice(array_merge((array)$s['hist'], [$r['ok'] ? $r['ms'] : null]), -60);
             $day = date('Ymd', $now);
@@ -719,7 +830,7 @@ function mon_tick(bool $all = false): int {
                 $name = $m['name'] !== '' ? $m['name'] : mon_target($m);
                 $ev = null;
                 foreach ($events as $e) if ($e['id'] === $id) $ev = $e;
-                $msg = $ev['msg'] ?? match ($st) { 'down' => 'Still down – ' . ($s['err'] ?: 'not responding'), 'up' => 'Up', 'warn' => 'Certificate warning', default => $st };
+                $msg = $ev['msg'] ?? match ($st) { 'down' => 'Still down – ' . ($s['err'] ?: 'not responding'), 'up' => 'Up', 'warn' => $s['err'] ?: 'Warning', default => $st };
                 if ($st === 'up' && $ntf === null) { $s['ntf'] = 'up'; unset($s); continue; }
                 $notify[] = ['t' => $now, 'id' => $id, 'name' => $name, 'target' => mon_target($m), 'st' => $st, 'msg' => $msg];
                 $s['ntf'] = $st;
@@ -803,7 +914,7 @@ function mon_parent(array $m, array $mons): ?string {
     if ($p === 'none') return null;
     if ($p !== '' && $p !== $m['id'] && isset($mons[$p])) return $p;
     if (!empty($m['auto_parent'])) return isset($mons[$m['auto_parent']]) ? (string)$m['auto_parent'] : null;
-    if (in_array($m['type'], ['ping', 'unifi', 'meraki', 'fortinet', 'snmphost'], true)) return null;
+    if (in_array($m['type'], ['ping', 'unifi', 'meraki', 'fortinet', 'snmphost', 'agent'], true)) return null;
     foreach ($mons as $id => $x) if ($x['type'] === 'ping' && $x['host'] === $m['host'] && (string)$id !== $m['id']) return (string)$id;
     return null;
 }
@@ -812,6 +923,16 @@ function mon_parent(array $m, array $mons): ?string {
 //  Vedlikeholdsvinduer: sjekkene kjører som vanlig, men det varsles ikke
 // ---------------------------------------------------------------------
 const MON_DAYS = [1 => 'Mon', 2 => 'Tue', 3 => 'Wed', 4 => 'Thu', 5 => 'Fri', 6 => 'Sat', 7 => 'Sun'];
+
+/** Aktive vedlikeholdsvinduer akkurat nå (til statuslinjen i Monitor) */
+function mon_active_maint(?array $conf = null, ?int $now = null): array {
+    $conf ??= mon_conf(); $now ??= time(); $out = [];
+    foreach ((array)($conf['maint'] ?? []) as $w) {
+        if (!mon_maint_active($w, $now)) continue;
+        $out[] = ['id' => (string)($w['id'] ?? ''), 'name' => (string)($w['name'] ?? 'Maintenance'), 'scope' => (string)($w['scope'] ?? '*'), 'when' => mon_maint_when($w)];
+    }
+    return $out;
+}
 
 /** Vinduet som gjelder for $m nå, eller null */
 function mon_in_maint(array $m, array $conf, int $now): ?array {
@@ -846,6 +967,7 @@ function mon_maint_covers(array $w, array $m): bool {
         if (($m['src'] ?? '') === 'snmp' && ($x === strtolower((string)$m['group']) || $x === strtolower((string)$m['site']) || $x === strtolower((string)$m['name']) || in_array($x, ['synology', 'proxmox', 'snmp'], true))) return true;
         if (($m['src'] ?? '') === 'fortinet' && ($x === strtolower((string)$m['group']) || $x === strtolower((string)$m['site']) || $x === strtolower((string)$m['name']) || $x === 'fortinet')) return true;
         if (($m['src'] ?? '') === 'meraki' && ($x === strtolower((string)$m['site']) || $x === strtolower((string)($m['org'] ?? '')) || $x === strtolower((string)$m['name']) || $x === 'meraki')) return true;
+        if (($m['src'] ?? '') === 'agent' && ($x === strtolower((string)$m['name']) || in_array($x, ['agent', 'agents', 'servers'], true))) return true;
     }
     return false;
 }

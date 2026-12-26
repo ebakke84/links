@@ -234,46 +234,67 @@ page_head('Overview', '', $right, [
 <section id="v-monitor" hidden>
   <nav class="seg mon-tabs" data-subnav="monitor" aria-label="Monitor">
     <button type="button" data-sub="checks" class="on"><?= icon('pulse') ?> Checks</button>
+    <button type="button" data-sub="map"><?= icon('topo') ?> Topology Map</button>
     <button type="button" data-sub="incidents"><?= icon('warn') ?> Incidents</button>
     <button type="button" data-sub="starlink" id="mon-tab-sl" hidden>✦ Starlink</button>
   </nav>
   <div data-pane="monitor-checks">
-  <a class="inc-banner" id="inc-banner" href="#monitor/incidents" hidden></a>
-  <p class="flash warn small" id="mon-stale" hidden>Monitoring has not run in the last 10 minutes. Check that <code>linkportal-mon.timer</code> is running (<code>sudo ./install.sh</code> sets it up).</p>
-  <div class="card mon-topo-card" id="mon-topo-card" hidden>
-    <div class="topo-head">
-      <div class="topo-title-grp">
-        <span class="w-title"><?= icon('topo') ?> Live Dependency Topology</span>
-        <span id="mon-topo-meta" class="muted small"></span>
+    <a class="inc-banner" id="inc-banner" href="#monitor/incidents" hidden></a>
+    <p class="flash warn small" id="mon-stale" hidden>Monitoring has not run in the last 10 minutes. Check that <code>linkportal-mon.timer</code> is running (<code>sudo ./install.sh</code> sets it up).</p>
+    <div class="mon-kpis" id="mon-kpis"></div>
+    <div class="mon-active-bar" id="mon-active-bar" hidden></div>
+    <div class="card mon-tbl-card">
+      <div class="mon-card-head">
+        <div class="mon-head-l">
+          <h2>Checks</h2>
+          <div class="mon-sum" id="mon-sum">…</div>
+        </div>
+        <div class="mon-head-r">
+          <div class="seg" id="mon-filter"><button type="button" data-f="all" class="on">All</button><button type="button" data-f="bad">Issues</button><button type="button" data-f="up">Up</button></div>
+          <input id="mon-q" type="search" placeholder="Search checks, host, group …" autocomplete="off">
+          <button type="button" class="btn small ghost" id="mon-fold-ok" title="Collapse all healthy groups, keep groups with issues open" hidden>Collapse healthy</button>
+          <button type="button" class="btn small ghost" id="mon-fold" title="Collapse or expand all groups">Collapse all</button>
+          <a class="btn small" href="admin.php?p=mon" title="Add services from the network scan, custom checks and notifications"><?= icon('admin') ?> Manage</a>
+        </div>
       </div>
-      <div class="topo-head-r">
-        <div class="seg mini" id="topo-mode"><button type="button" data-tm="all" class="on">All</button><button type="button" data-tm="issues">Only issues</button></div>
-        <span class="muted small">Auto-refresh: 20s</span>
+      <div class="mon-plat-bar" id="mon-plat" hidden></div>
+      <div class="mon-tbl-wrap">
+        <table class="list mon-tbl" id="mon">
+          <thead><tr><th><?= h(t('mon.status')) ?></th><th><?= h(t('mon.name')) ?></th><th><?= h(t('mon.target')) ?></th><th><?= h(t('mon.latency')) ?></th><th class="mon-up-h"><?= h(t('mon.uptime')) ?> <span class="seg mini" id="mon-bars-range"><button type="button" data-r="24h" class="on">24 h</button><button type="button" data-r="14d">14 d</button></span></th><th><?= h(t('mon.since')) ?></th></tr></thead>
+          <tbody><tr><td colspan="6" class="empty">…</td></tr></tbody>
+        </table>
       </div>
-    </div>
-    <div id="mon-topo" class="mon-topo"></div>
-  </div>
-  <div class="card mon-tbl-card">
-    <div class="mon-card-head">
-      <div class="mon-head-l">
-        <h2>Monitor Table</h2>
-        <div class="mon-sum" id="mon-sum">…</div>
-      </div>
-      <div class="mon-head-r">
-        <div class="seg" id="mon-filter"><button type="button" data-f="all" class="on">All</button><button type="button" data-f="bad">Down/warning</button><button type="button" data-f="up">Up</button></div>
-        <input id="mon-q" type="search" placeholder="Search monitors …" autocomplete="off">
-        <button type="button" class="btn small ghost" id="mon-topo-btn" title="Show or hide dependency topology"><?= icon('topo') ?> Topology</button>
-        <button type="button" class="btn small ghost" id="mon-fold" title="Collapse or expand all groups">Collapse all</button>
-        <a class="btn small" href="admin.php?p=mon" title="Add services from the network scan, custom checks and notifications"><?= icon('admin') ?> Manage</a>
-      </div>
-    </div>
-    <div class="mon-tbl-wrap">
-      <table class="list mon-tbl" id="mon">
-        <thead><tr><th><?= h(t('mon.status')) ?></th><th><?= h(t('mon.name')) ?></th><th><?= h(t('mon.target')) ?></th><th><?= h(t('mon.latency')) ?></th><th class="mon-up-h"><?= h(t('mon.uptime')) ?> <span class="seg mini" id="mon-bars-range"><button type="button" data-r="24h" class="on">24 h</button><button type="button" data-r="14d">14 d</button></span></th><th><?= h(t('mon.since')) ?></th></tr></thead>
-        <tbody><tr><td colspan="6" class="empty">…</td></tr></tbody>
-      </table>
     </div>
   </div>
+  <div data-pane="monitor-map" hidden>
+    <div class="card mon-topo-card" id="mon-topo-card">
+      <div class="topo-head">
+        <div class="topo-title-grp">
+          <span class="w-title"><?= icon('topo') ?> Live Dependency Topology</span>
+          <span id="mon-topo-meta" class="muted small"></span>
+        </div>
+        <div class="topo-head-r">
+          <select id="topo-grp" class="topo-select" aria-label="Filter topology by group"><option value="">All groups</option></select>
+          <div class="seg mini" id="topo-mode"><button type="button" data-tm="all" class="on">All</button><button type="button" data-tm="issues">Only issues</button></div>
+          <div class="seg mini topo-zoom" aria-label="Zoom">
+            <button type="button" id="topo-z-out" title="Zoom out">−</button>
+            <button type="button" id="topo-z-fit" title="Fit to view">Fit</button>
+            <button type="button" id="topo-z-in" title="Zoom in">+</button>
+          </div>
+          <span id="topo-z-lbl" class="mono small muted">100%</span>
+        </div>
+      </div>
+      <div class="mon-topo-stage" id="mon-topo-stage">
+        <div id="mon-topo" class="mon-topo"></div>
+      </div>
+      <div class="topo-foot small muted">
+        <span class="topo-leg"><i class="dot up"></i>Up</span>
+        <span class="topo-leg"><i class="dot warn"></i>Warning</span>
+        <span class="topo-leg"><i class="dot down"></i>Down</span>
+        <span class="topo-leg"><i class="dot"></i>Unreachable (suppressed)</span>
+        <span class="topo-hint">Click a node for details · Drag to pan · Scroll to zoom</span>
+      </div>
+    </div>
   </div>
   <div data-pane="monitor-incidents" hidden>
     <div class="sl-top-bar">

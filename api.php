@@ -142,7 +142,7 @@ if ($api === 'mon' || $api === 'mon_hist') {
         $st = mon_state();
         $last = max([0, ...array_map(fn($s) => (int)($s['last'] ?? 0), $st)]);
         $br = ($_GET['bars'] ?? '24h') === '14d' ? '14d' : '24h';
-        out(['checks' => mon_public(), 'last_run' => $last, 'now' => time(), 'running' => $last > time() - 600, 'bars' => mon_bars($br) + ['range' => $br]]);
+        out(['checks' => mon_public(), 'maint' => mon_active_maint(), 'last_run' => $last, 'now' => time(), 'running' => $last > time() - 600, 'bars' => mon_bars($br) + ['range' => $br]]);
     }
     $id = (string)($_GET['id'] ?? '');
     $mons = mon_all();
@@ -160,6 +160,15 @@ if ($api === 'mon_mute') {
     if (!hash_equals($_SESSION['csrf'] ?? '', (string)($in['csrf'] ?? ''))) fail(403, 'Invalid CSRF token');
     require_once __DIR__ . '/vuln.php';
     require_once __DIR__ . '/monitor.php';
+    $mid = (string)($in['maint_id'] ?? '');
+    if ($mid !== '' && !empty($in['unmute'])) {
+        $conf = mon_conf();
+        $w = array_values(array_filter((array)($conf['maint'] ?? []), fn($x) => (string)($x['id'] ?? '') === $mid))[0] ?? null;
+        if (!$w) fail(404, 'Unknown maintenance window');
+        mon_maint_delete($mid);
+        lplog('monitor', 'info', 'Maintenance ended early: ' . ($w['name'] ?? $mid));
+        out(['status' => 'ok', 'muted' => false]);
+    }
     $id = (string)($in['id'] ?? '');
     $mons = mon_all();
     if (!isset($mons[$id])) fail(404, 'Unknown check');
@@ -172,7 +181,7 @@ if ($api === 'mon_mute') {
         out(['status' => 'ok', 'muted' => false]);
     }
     $mins = max(15, min(1440, (int)($in['minutes'] ?? 60)));
-    $scope = in_array($m['src'] ?? '', ['unifi', 'meraki', 'fortinet', 'snmp'], true) && $m['name'] !== '' ? $m['name'] : ($m['host'] !== '' ? $m['host'] : $m['name']);
+    $scope = in_array($m['src'] ?? '', ['unifi', 'meraki', 'fortinet', 'snmp', 'agent'], true) && $m['name'] !== '' ? $m['name'] : ($m['host'] !== '' ? $m['host'] : $m['name']);
     $label = $m['name'] !== '' ? $m['name'] : mon_target($m);
     $from = date('Y-m-d H:i', time() - 30);
     $to = date('Y-m-d H:i', time() + $mins * 60);
