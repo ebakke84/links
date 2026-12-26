@@ -46,6 +46,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `agent_health.php`, `agent_docker.php`, `agent_changes.php`, `agent_actions.php`, `views/agent-ops.php` | Helse og varsler, containere, endringslogg og handlinger for maskinene med agent |
 | `webtraffic.php`, `views/sec-traffic.php` | Security → Web traffic: trafikk, status, angrepstegn og drill-ned for nettsidene på maskinene med agent (egen database `web.db`) |
 | `geoip.php`, `vendor/world.json` | Land og nettverk for IP-adresser fra DB-IP Lite, slått opp lokalt, og verdenskartet (Natural Earth, public domain) |
+| `agent_live.php`, `bin/agent-wait.php` | Den åpne linjen til agentene, så de svarer med en gang (systemd: `linkportal-wait.service`) |
 | `agent_diag.php` | Ping og traceroute fra en maskin med agent (NetOps & Tools) |
 | `agent_auto.php` | Tolker innstillingene for automatiske oppdateringer fra agentene |
 | `agent_pull.php`, `bin/agent-pull.php` | Agenter portalen kobler til selv, hvert minutt (systemd: `linkportal-agent-pull.timer`, og `.path` ved «Check now» og «Test connection») |
@@ -265,10 +266,11 @@ Skriptet har de samme kontrollene som UniFi Spec og stopper med en forklaring **
 | Kode | `/var/www/linkportal`, bare appfilene, eid av root og skrivebeskyttet (644/755) |
 | Data | `/var/lib/linkportal` (750, `linkportal`): `links.json`, `settings.json`, `backups/`, `sessions/`, `oui.csv`, og etter hvert agenter, overvåking, Sikkerhet, FortiGate-historikk og systemlogg (`log/`) |
 | PHP-FPM | Egen pool med `open_basedir`. `exec` er på, fordi ping og nslookup trenger den. `shell_exec`, `system`, `proc_open`, `popen` o.l. er av. Det samme er `display_errors`, `allow_url_fopen` og filopplasting. |
-| nginx | Egen fil `sites-available/linkportal`. **Bare** `index.php`, `api.php`, `admin.php`, `security.php`, `agent.php` (og agentskriptene og CA-en ved selvsignert), `style.css`, `app.js`, `theme.js`, `vendor/diff.min.js`, `manifest.webmanifest` og app-ikonene kan nås, og alt annet gir 404. App-ikonene (bare bilder) hentes uten basic auth, fordi telefonen ikke logger inn når den lager ikonet. Sikkerhetsheadere og HSTS (ved SSL), rate limiting på API og admin, og access-logg uten query-string. |
+| nginx | Egen fil `sites-available/linkportal`. **Bare** `index.php`, `api.php`, `admin.php`, `security.php`, `agent.php`, `/agent-wait` (og agentskriptene og CA-en ved selvsignert), `style.css`, `app.js`, `theme.js`, `vendor/diff.min.js`, `manifest.webmanifest` og app-ikonene kan nås, og alt annet gir 404. App-ikonene (bare bilder) hentes uten basic auth, fordi telefonen ikke logger inn når den lager ikonet. Sikkerhetsheadere og HSTS (ved SSL), rate limiting på API og admin, og access-logg uten query-string. |
 | Basic auth | `/etc/nginx/linkportal.htpasswd` (SHA-512, root:www-data 640) |
 | Logrotate | `/etc/logrotate.d/linkportal` for PHP-feilloggen |
 | systemd-timere | `linkportal-mon.timer` (overvåking, hvert minutt), `linkportal-status.timer` (status til Admin → Status, hvert minutt), `linkportal-fgt.timer` (FortiGate, hvert minutt), `linkportal-unifi.timer` (UniFi, hvert minutt – henter etter intervallet i Admin → UniFi), `linkportal-backup.timer` (full backup, hver natt), `linkportal-offsite.timer` (kopi til en annen maskin, hver natt – gjør ingenting før det er slått på i Admin → Data), `linkportal-sec.timer` (Sikkerhet, hver time, og nettjenestene én gang i døgnet), `linkportal-tls-renew.timer` (bare med `--tls selfsigned`, hver uke) og skannerens timere (bare med `--scanner`). Se alle med `systemctl list-timers 'linkportal-*'`. |
+| systemd-tjeneste | `linkportal-wait.service` holder linjen til agentene åpen. Den kjører som portalens bruker, uten nettverk, og nås bare av nginx over `/run/linkportal-wait/wait.sock` (mappa lages av `/etc/tmpfiles.d/linkportal-wait.conf`). |
 | Kontroll | Til slutt sjekker skriptet at interne filer og datafiler **ikke** kan nås, og at siden krever innlogging. |
 
 ---
@@ -505,8 +507,8 @@ iwr https://portal/agent/linkportal-agent.ps1 -UseBasicParsing -OutFile $env:TEM
 powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url https://portal -Key NØKKEL
 ```
 
-- Linux: `/usr/local/sbin/linkportal-agent`, `/etc/linkportal-agent.conf` (600), `linkportal-agent.timer` (hvert minutt; cron hvis systemd mangler) og en apt-hook i `/etc/apt/apt.conf.d/99linkportal-agent`.
-- Windows: `C:\ProgramData\LinkPortalAgent` (bare SYSTEM og administratorer har tilgang) og den planlagte oppgaven «Link Portal Agent» som SYSTEM hvert 2. minutt.
+- Linux: `/usr/local/sbin/linkportal-agent`, `/etc/linkportal-agent.conf` (600), `linkportal-agent.timer` (hvert minutt; cron hvis systemd mangler), `linkportal-agent-wait.service` (den åpne linjen) og en apt-hook i `/etc/apt/apt.conf.d/99linkportal-agent`.
+- Windows: `C:\ProgramData\LinkPortalAgent` (bare SYSTEM og administratorer har tilgang) og de planlagte oppgavene «Link Portal Agent» (hvert 2. minutt), «Link Portal Agent live line» (går hele tiden) og «Link Portal Agent report» (startes av den første), alle som SYSTEM.
 
 ### Automatiske oppdateringer på maskinene
 
@@ -567,11 +569,25 @@ powershell -ExecutionPolicy Bypass -File "C:\ProgramData\LinkPortalAgent\linkpor
 - På Debian/Ubuntu beholdes egne konfigurasjonsfiler, og ingen pakker fjernes. Loggen ligger i `/var/lib/linkportal-agent/action.log`. Maskinen startes ikke på nytt etter installasjonen.
 - **Alle som kan logge inn i Security, kan da bruke knappene.** Slå på signerte agentoppdateringer også: uten signering kan en portal på avveie uansett sende ny agentkode til maskinene.
 
+### Åpen linje til agentene
+
+Agenten (v19 og nyere) holder en forbindelse til portalen åpen. Trykker du på noe i portalen, får maskinen beskjed på den linjen og tar kontakt med en gang. Maskinen er da merket **Live**.
+
+- **Ingen porter åpnes på maskinene.** Det er fortsatt agenten som kobler ut til portalen, på samme adresse og port som før.
+- **Bare «ta kontakt nå» går over linjen.** Selve bestillingen hentes som ellers via `agent.php`, med de samme kontrollene.
+- Forespørselen holdes i 45 sekunder og fornyes. Får agenten ikke holdt linjen, for eksempel bak en streng proxy, spør den hvert minutt som før (Windows: hvert 2. minutt). `sudo linkportal-agent --status` viser det under *Live line*.
+- Inntil 900 agenter kan være på linjen samtidig. Resten spør hvert minutt.
+- Er portalen bak en annen proxy, må den tillate at `/agent-wait` venter i 60 sekunder på svar.
+
+**Varsel når en server blir borte:** når en maskin har vært av linjen i 3 minutter, varsles du gjennom kanalene under *Settings → Notifications*, og med en gang den er tilbake. Den vises også i *Needs a look*. Tiden (1–60 minutter eller av) velges i **Security → Settings → Server offline**. En omstart bestilt i portalen varsles ikke før det har gått 15 minutter, og vanlige Windows-PC-er varsles ikke. **Ignore** under *Health* slår det av for én maskin. Går hele portalen ned, varsles ingenting.
+
+Agenter portalen kobler til, har ikke linjen, men ser etter bestillinger hele tiden og svarer også i løpet av noen sekunder. De varsles som før (*Agent missing for*, i timer).
+
 ### Ping og traceroute fra en agent
 
 **NetOps & Tools → Ping & traceroute via agent** kjører testen fra maskinen du velger, for eksempel for å se om en server på et kundenett når en adresse. Krever innlogging og agent v18. Lenken *Ping & traceroute* på siden til en agent åpner verktøyet med maskinen valgt.
 
-- **Ventetid:** den første testen venter til agenten spør portalen, altså inntil ett minutt på Linux og to på Windows. Deretter er maskinen tilkoblet i fem minutter etter siste test, og nye tester starter etter få sekunder. For agenter portalen kobler til, tar den første inntil halvannet minutt.
+- **Ventetid:** testen starter etter et sekund eller to når maskinen er merket **Live** (se [Åpen linje](#åpen-linje-til-agentene)), litt mer på Windows og for agenter portalen kobler til. Uten åpen linje venter den første til agenten spør, altså inntil ett minutt på Linux og to på Windows, og så er maskinen tilkoblet i fem minutter.
 - **Traceroute** bruker ICMP. På Linux brukes `traceroute` hvis det er installert, ellers `tracepath`, ellers ping med økende TTL (da vises veien, men ikke svartiden til hvert ledd). Windows trenger ingenting ekstra.
 - Et ledd uten svar er vanlig og betyr sjelden feil. Eieren av nettet vises når landdatabasen er lastet ned (se [Webtrafikk](#webtrafikk-web-traffic)).
 - De 15 siste testene per maskin beholdes. Hvem som kjørte hva, står i systemloggen.
@@ -629,7 +645,7 @@ CustomLog /var/log/apache2/access.log portal
 
 ### Når serveren ikke når portalen: portalen kobler til agenten
 
-Vanligvis kontakter agenten portalen. For enkelte servere kan du snu det: agenten lytter på én TCP-port, brannmuren der serveren står sender porten inn til den (NAT), og portalen kobler til hvert minutt. Andre agenter berøres ikke.
+Vanligvis kontakter agenten portalen. For enkelte servere kan du snu det: agenten lytter på én TCP-port, brannmuren der serveren står sender porten inn til den (NAT), og portalen kobler til hvert minutt, og med en gang når du trykker på noe. Andre agenter berøres ikke.
 
 1. **Security → Agents → Add agent → The portal connects to the agent.** Fyll inn navn, system, adressen portalen skal koble til (offentlig IP eller vertsnavn) og porten (forslag: 28443). «The agent answers only» er adressen *serveren* ser at portalen kommer fra, normalt den offentlige IP-en til nettet portalen står i.
 2. **Last ned installasjonsfilen** og kopier den til serveren. Den inneholder agenten og nøkkelen til denne ene serveren, så ikke del den. Den kan bare lastes ned til agenten har svart første gang.
@@ -695,7 +711,7 @@ Flere servere bak samme adresse trenger hver sin port utvendig. Porten på serve
 
 ### Feilsøking
 
-En agent regnes som **på nett** når portalen har hørt fra den de siste 10 minuttene. Agenten spør hvert minutt (Windows: annethvert) og sender samtidig versjon, når maskinen startet, siste rapport og siste feil. Full rapport sendes hver time. Omstarter, feil agenten melder og når kontakten kommer tilbake, havner i systemloggen (**Admin → System log**, kilde «Agenter»). Detaljsiden for agenten viser «sist kontakt», «sist rapport», når maskinen startet og siste feil.
+En agent med åpen linje regnes som borte etter halvannet minutt. Uten linje regnes den som **på nett** når portalen har hørt fra den de siste 10 minuttene. Agenten spør hvert minutt (Windows: annethvert) og sender samtidig versjon, når maskinen startet, siste rapport og siste feil. Full rapport sendes hver time. Omstarter, feil agenten melder og når kontakten kommer tilbake, havner i systemloggen (**Admin → System log**, kilde «Agenter»). Detaljsiden for agenten viser «sist kontakt», «sist rapport», når maskinen startet og siste feil.
 
 **Start alltid med `--status` på maskinen.** Den viser det meste i én oversikt:
 
@@ -795,8 +811,8 @@ Agentene kjører som root/SYSTEM og oppdaterer seg selv fra portalen. Med signer
 
 ### Sjekk nå og automatisk oppdatering
 
-- **Full rapport hver time.** Timeren starter agenten hvert minutt (Windows: hvert 2. minutt). Det meste av tiden gjør den bare en liten spørring: «skal jeg sende nå?». Samtidig sender den et livstegn, som portalen lagrer i en liten fil per agent (`agents/<id>.contact.json`).
-- **Sjekk nå:** knappen på en maskin (eller «Sjekk alle» i oversikten) ber agenten sende ny rapport. Den kommer innen 1–2 minutter (Windows litt lenger, fordi Windows Update-søket tar tid). Siden viser at den venter, og laster på nytt av seg selv når rapporten er behandlet.
+- **Full rapport hver time**, i en egen jobb i bakgrunnen. Timeren starter agenten hvert minutt (Windows: hvert 2. minutt), i tillegg til den [åpne linjen](#åpen-linje-til-agentene). Det meste av tiden gjør den bare en liten spørring: «skal jeg sende nå?». Samtidig sender den et livstegn, som portalen lagrer i en liten fil per agent (`agents/<id>.contact.json`).
+- **Sjekk nå:** knappen på en maskin (eller «Sjekk alle» i oversikten) ber agenten sende ny rapport. Med åpen linje begynner den med en gang, og rapporten kommer når den er ferdig laget (Windows bruker lengst tid, fordi Windows Update-søket tar tid). Ellers kommer den innen 1–2 minutter. Siden viser at den venter, og laster på nytt av seg selv når rapporten er behandlet.
 - **Etter apt upgrade/install** (Debian/Ubuntu): apt-hooken sender ny rapport ca. 30 sekunder etter at pakkene er ferdig installert, så du ser resultatet uten å trykke noe.
 - **Selvoppdatering:** portalen forteller agenten hvilken versjon som er nyest. Er agenten eldre, laster den ned ny versjon fra portalen, sjekker den, bytter seg selv ut og oppdaterer timer/oppgave. Agenter fra før denne funksjonen (v1) må installeres på nytt én gang med installasjonskommandoen. Samme vertsnavn gir samme maskin i portalen.
 - Avinstaller med `linkportal-agent --uninstall` eller `-Uninstall`, og slett maskinen i **Security → Agents**.

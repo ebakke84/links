@@ -13,7 +13,15 @@ require __DIR__ . '/../agent_pull.php';
 
 if (($argv[1] ?? '') === '--one') {
     // Feil hos én agent står på siden dens og i systemloggen; jobben selv har ikke feilet
-    try { $e = pull_collect((string)($argv[2] ?? '')); if ($e !== '') fwrite(STDOUT, $e . "\n"); } catch (Throwable $x) { fwrite(STDERR, $x->getMessage() . "\n"); exit(1); }
+    try {
+        $id = (string)($argv[2] ?? ''); $e = pull_collect($id); if ($e !== '') fwrite(STDOUT, $e . "\n");
+        // Noe er nettopp levert: agenten (v19+) tar det med en gang, så hent svaret nå og ikke om et minutt
+        foreach ((int)(agent_contact($id)['version'] ?? 0) >= LIVE_AGENT ? [3, 4, 8] : [] as $s) {
+            $x = act_get($id); $a = agents_conf()['agents'][$id] ?? null;
+            if ($e !== '' || !$a || !(($x && $x['state'] === 'sent') || (agent_check_pending($a) && (int)$a['check_req'] > time() - 90))) break;
+            sleep($s); $e = pull_collect($id);
+        }
+    } catch (Throwable $x) { fwrite(STDERR, $x->getMessage() . "\n"); exit(1); }
     exit(0);
 }
 if (($argv[1] ?? '') === '--process') { agent_process((string)($argv[2] ?? '')); exit(0); }

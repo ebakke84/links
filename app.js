@@ -390,7 +390,7 @@ document.querySelectorAll('[data-web-pick]').forEach((b) => b.addEventListener('
       if (s.received > since) msg.textContent = 'Report received – computing findings …';
       else {
         const w = Math.max(0, s.now - s.check_req);
-        msg.textContent = `Waiting for the agent … ${Math.floor(w / 60) ? Math.floor(w / 60) + ' min ' : ''}${w % 60} s (asks every 1–2 min)`;
+        msg.textContent = `Waiting for the agent … ${Math.floor(w / 60) ? Math.floor(w / 60) + ' min ' : ''}${w % 60} s${s.live ? '' : ' (asks every 1–2 min)'}`;
       }
     };
     if (agent.dataset.pending === '1') { tick(); timer = setInterval(tick, 3000); }

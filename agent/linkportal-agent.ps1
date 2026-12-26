@@ -4,8 +4,8 @@
   Collects: OS and build, installed software, missing Windows updates (with CVEs),
   hardening (firewall, SMBv1, RDP/NLA, BitLocker, Defender, UAC, guest account), local
   administrators and listening ports - and sends them to the portal every hour.
-  Asks the portal every 2 minutes whether "Check now" was pressed, and updates itself when the portal
-  has a newer version.
+  Keeps a connection to the portal open, so it answers at once when something is pressed there, asks every 2 minutes
+  in any case, and updates itself when the portal has a newer version.
   No passwords or file contents are sent.
   Web traffic (off by default, turned on per server in the portal): summaries of the IIS logs, never whole lines.
 
@@ -48,11 +48,13 @@ param(
     [string]$Web = '',
     [string]$Tests = '',
     [switch]$DoTests,
+    [switch]$Wait,
+    [string]$DoRun = '',
     [string]$Do = ''
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = 18
+$AgentVersion = 19
 $Dir      = Join-Path $env:ProgramData 'LinkPortalAgent'
 $ConfFile = Join-Path $Dir 'agent.conf'
 $Script   = Join-Path $Dir 'linkportal-agent.ps1'
@@ -658,7 +660,8 @@ function Invoke-Action([string]$spec) {
         }
     } catch { Set-ActState $id 'failed' $_.Exception.Message }
     Write-Log ("action ${kind}: " + (((Get-Content -Path $ActFile -Raw -Encoding UTF8).Trim() -split ' ', 4)[3]))
-    if ($kind -eq 'security') { Invoke-Run }
+    Invoke-Poke   # si fra med en gang hvordan det gikk
+    if ($kind -eq 'security') { Start-Report }
 }
 
 # ---------------------------------------------------------------------------
@@ -991,8 +994,10 @@ function Invoke-DiagTest([string]$kind, [int]$n, [string]$target, [scriptblock]$
 function Invoke-DiagSession {
     $c = Read-Conf; $script:InsecureMode = $c['INSECURE'] -eq '1'; if ($script:InsecureMode) { Set-Insecure }
     New-Item -ItemType Directory -Path $DiagDir -Force | Out-Null
-    $end = [DateTime]::UtcNow.AddSeconds($DiagSecs); $bad = 0; $spool = Join-Path $PullDir 'spool\update'
-    while ([DateTime]::UtcNow -lt $end) {
+    # Med åpen linje kommer neste test derfra, så økten trenger bare å vare litt
+    $keep = $DiagSecs; if (Test-WaitUp) { $keep = 20 }
+    $end = [DateTime]::UtcNow.AddSeconds($keep); $bad = 0; $spool = Join-Path $PullDir 'spool\update'
+    while ([DateTime]::UtcNow -lt $end -or (Test-Path $DiagOrder)) {
         if (-not (Test-Path $DiagOrder)) {
             if ($c['PULL'] -eq '1') {
                 try { if ((Test-Path $spool -PathType Leaf) -and (Get-Item $spool).Length -lt 500 -and [IO.File]::ReadAllText($spool) -cmatch '^LPC1 [a-f0-9]{16} (ping|trace) ') { [void](Update-FromPortal $c) } } catch { }
@@ -1012,7 +1017,7 @@ function Invoke-DiagSession {
             $text = Invoke-DiagTest $kind $n $target { param($t) [void](Send-Diag $c $id 'running' $t) }
         } catch { $state = 'failed'; $text = $_.Exception.Message }
         for ($i = 0; $i -lt 3; $i++) { if (Send-Diag $c $id $state $text) { break }; Start-Sleep -Seconds 3 }   # resultatet må fram
-        $end = [DateTime]::UtcNow.AddSeconds($DiagSecs)
+        $end = [DateTime]::UtcNow.AddSeconds($keep)
     }
 }
 function Set-Tests([string]$v) {
@@ -1022,6 +1027,52 @@ function Set-Tests([string]$v) {
     if ($v -eq 'block') { Remove-Item -Path $DiagDir -Recurse -Force -ErrorAction SilentlyContinue; Write-Log 'blocked: the portal cannot run ping and traceroute from this machine' } else { Write-Log 'allowed: the portal can run ping and traceroute from this machine' }
 }
 
+# ---------------------------------------------------------------------------
+#  Åpen linje til portalen (oppgaven «Link Portal Agent live line», går hele tiden)
+# ---------------------------------------------------------------------------
+# Agenten kobler til portalen, som venter med å svare til den har noe til oss. Svaret er bare «wake»: da spør vi som ellers
+# (Invoke-Poll), så ingen bestillinger går over linjen. Når portalen kobler til i stedet, ser vi etter det den har levert.
+# Virker ikke linjen, tar den vanlige oppgaven over hvert 2. minutt som før.
+$WaitTask   = 'Link Portal Agent live line'
+$ReportTask = 'Link Portal Agent report'
+$WaitOk     = Join-Path $Dir 'wait-ok'
+
+function Test-WaitUp { return (Test-Path $WaitOk) -and (Get-Item $WaitOk).LastWriteTimeUtc -gt [DateTime]::UtcNow.AddMinutes(-2) }
+function Invoke-Poke { try { Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop } catch { } }
+function Start-Wait { try { if ([string](Get-ScheduledTask -TaskName $WaitTask -ErrorAction Stop).State -ne 'Running') { Start-ScheduledTask -TaskName $WaitTask } } catch { } }
+# Full rapport i egen oppgave, så kontakten med portalen ikke venter på den (søket i Windows Update kan ta minutter)
+function Start-Report { try { Start-ScheduledTask -TaskName $ReportTask -ErrorAction Stop } catch { Invoke-Report } }
+function Invoke-Report {
+    Invoke-Run
+    $c = Read-Conf; if ($c['PULL'] -eq '1') { Write-Seal $c 'status' ((Get-Heartbeat $c (Get-LastRun)) + (Get-DiagPub) + (Get-WebQueue $c)) }
+}
+function Invoke-Wait([int]$rounds = 0) {
+    $c = Read-Conf; $script:InsecureMode = $c['INSECURE'] -eq '1'; if ($script:InsecureMode) { Set-Insecure }
+    $ProgressPreference = 'SilentlyContinue'
+    $me = [IO.File]::GetLastWriteTimeUtc($Script); $back = 2; $told = $false; $n = 0; $last = [DateTime]::MinValue
+    $up = Join-Path $PullDir 'spool\update'; $flag = Join-Path $PullDir 'spool\run'
+    while ([IO.File]::GetLastWriteTimeUtc($Script) -eq $me) {   # ny versjon: den vanlige oppgaven starter den
+        if ($rounds -and $n -ge $rounds) { return }
+        if ($c['PULL'] -eq '1') {
+            if ($n++ % 60 -eq 0) { [IO.File]::WriteAllText($WaitOk, '1') }
+            $age = ([DateTime]::UtcNow - $last).TotalSeconds
+            if (([IO.File]::Exists($up) -and $age -ge 4) -or ([IO.File]::Exists($flag) -and $age -ge 20)) { $last = [DateTime]::UtcNow; Invoke-Poke }
+            Start-Sleep -Seconds 1; continue
+        }
+        $n++; $t = [Diagnostics.Stopwatch]::StartNew()
+        $r = Invoke-Post ($c['URL'] + '/agent-wait') '' @{ Authorization = 'Bearer ' + $c['TOKEN'] }
+        $b = "$($r.Body)".Trim()
+        if ($r.Code -eq 200 -and ($b -ceq 'wake' -or $b -ceq 'idle')) {
+            if ($told) { Write-Log 'the live line to the portal is up again'; $told = $false }
+            [IO.File]::WriteAllText($WaitOk, '1'); $back = 2
+            if ($b -ceq 'wake') { Invoke-Poke; Start-Sleep -Seconds 1 } elseif ($t.Elapsed.TotalSeconds -lt 3) { Start-Sleep -Seconds 3 }
+        } else {
+            if ($back -eq 60 -and -not $told) { $told = $true; Write-Log "no live line to the portal (HTTP $($r.Code)) - it is asked every 2 minutes instead" }
+            Start-Sleep -Seconds ($back + (Get-Random -Maximum 3)); $back = [Math]::Min(60, $back * 2)
+        }
+    }
+}
+
 # Hvert 2. minutt: full rapport hvis det er gått en time, eller hvis noen har trykket «Sjekk nå»
 function Invoke-Poll {
     $c = Read-Conf
@@ -1029,11 +1080,13 @@ function Invoke-Poll {
     $script:InsecureMode = $c['INSECURE'] -eq '1'
     if ($script:InsecureMode) { Set-Insecure }
     $last = Get-LastRun
-    if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $last -ge $Interval) { Invoke-Run; return }
+    $due = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $last -ge $Interval
+    Start-Wait
     $web = ''; try { $web = [string](Get-WebBatch $c) } catch { Write-Log "web traffic: $($_.Exception.Message)" }
     $r = Invoke-Post ($c['URL'] + '/agent.php?a=poll') ((Get-Heartbeat $c $last) + $web) @{ Authorization = 'Bearer ' + $c['TOKEN'] }
     if ($r.Code -ne 200) {
         Set-Content -Path $ErrFile -Encoding UTF8 -Value ('{0} contact with the portal failed (HTTP {1}): {2}' -f [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(), $r.Code, "$($r.Body)".Substring(0, [Math]::Min(200, "$($r.Body)".Length)))
+        if ($due) { Start-Report }
         return
     }
     # Først når portalen har lagret sammendraget, går vi videre i loggene
@@ -1041,8 +1094,10 @@ function Invoke-Poll {
     if ($r.Body -cmatch '(?m)^web=([01])\s*$') { Set-WebState $c $(if ($Matches[1] -eq '1') { 'on' } else { 'off' }) }
     if ($r.Body -cmatch '(?m)^action=([a-f0-9]{16}) ([a-z]+) ([a-z0-9:-]+) ([0-9]{10})\s*$') { Start-Action $c $Matches[1] $Matches[2] $Matches[3] ([long]$Matches[4]) }
     if ($r.Body -cmatch '(?m)^diag=([a-f0-9]{16} [A-Za-z0-9._: -]+?)\s*$') { if (Add-DiagOrder $c $Matches[1]) { Start-DiagSession } }
-    if ($r.Body -match '(?m)^run=1\s*$') { Write-Log 'the portal asked for a new check'; Invoke-Run; return }
+    if ($r.Body -match '(?m)^run=1\s*$') { Write-Log 'the portal asked for a new check'; Start-Report; return }
+    # Oppdater først, så rapporten kommer fra den nye versjonen (den sender en ny selv)
     Update-Self $c $r.Body
+    if ($due -and (Select-String -Path $Script -Pattern ('^\$AgentVersion = {0}\s*$' -f $AgentVersion) -Quiet)) { Start-Report }
 }
 
 # Portalen sier hvilken versjon som er nyest; last ned og bytt ut oss selv
@@ -1120,6 +1175,7 @@ function Invoke-PullPoll($c) {
     try {
         if ((Get-ScheduledTask -TaskName $PullTask -ErrorAction Stop).State -ne 'Running') { Start-ScheduledTask -TaskName $PullTask; Write-Log 'started the listener again' }
     } catch { Set-Content -Path $ErrFile -Encoding UTF8 -Value ('{0} the listener could not be started: {1}' -f [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(), $_.Exception.Message) }
+    Start-Wait
     $last = Get-LastRun
     try { Add-WebQueue $c } catch { Write-Log "web traffic: $($_.Exception.Message)" }
     Write-Seal $c 'status' ((Get-Heartbeat $c $last) + (Get-DiagPub) + (Get-WebQueue $c))
@@ -1131,7 +1187,7 @@ function Invoke-PullPoll($c) {
         Remove-Item -Path $flag -Force -ErrorAction SilentlyContinue
         Write-Log 'the portal asked for a new check'; $go = $true
     }
-    if ($go) { Invoke-Run; Write-Seal $c 'status' ((Get-Heartbeat $c (Get-LastRun)) + (Get-DiagPub) + (Get-WebQueue $c)) }
+    if ($go) { Start-Report }
 }
 
 # Oppdatering portalen har levert til lytteren. Alt sjekkes på nytt her, med en nøkkel lytteren ikke har. $true = installert
@@ -1373,7 +1429,15 @@ function Register-AgentTask {
     $boot.Delay = 'PT5M'
     $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
     $settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($every, $boot) -Principal $principal -Settings $settings -Description 'Sends security status to Link Portal (full report every hour, "Check now" within 2 min)' -Force | Out-Null
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($every, $boot) -Principal $principal -Settings $settings -Description 'Sends security status to Link Portal (full report every hour)' -Force | Out-Null
+
+    # Rapporten i egen oppgave uten utløser (startes av den over), og linjen som går hele tiden
+    $ps = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" {1}'
+    Register-ScheduledTask -TaskName $ReportTask -Action (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ($ps -f $Script, '-DoRun now')) -Principal $principal -Settings $settings -Description 'Makes the full report for Link Portal' -Force | Out-Null
+    $live = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Stop-ScheduledTask -TaskName $WaitTask -ErrorAction SilentlyContinue
+    Register-ScheduledTask -TaskName $WaitTask -Action (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ($ps -f $Script, '-Wait')) -Trigger (New-ScheduledTaskTrigger -AtStartup) -Principal $principal -Settings $live -Description 'Keeps a connection to Link Portal open, so this machine answers at once' -Force | Out-Null
+    Start-ScheduledTask -TaskName $WaitTask
 }
 
 function Get-OldTests { if ((Test-Path $ConfFile) -and (Select-String -Path $ConfFile -Pattern '^DIAG=block' -Quiet)) { return 'block' }; return '' }
@@ -1418,6 +1482,8 @@ function Invoke-Install {
 }
 
 function Invoke-Uninstall {
+    Stop-ScheduledTask -TaskName $WaitTask -ErrorAction SilentlyContinue
+    foreach ($n in $WaitTask, $ReportTask) { try { Unregister-ScheduledTask -TaskName $n -Confirm:$false -ErrorAction Stop } catch { } }
     try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop } catch { }
     try { Unregister-ScheduledTask -TaskName $ActTask -Confirm:$false -ErrorAction Stop } catch { }
     try { Unregister-ScheduledTask -TaskName $DiagTask -Confirm:$false -ErrorAction Stop } catch { }
@@ -1435,6 +1501,8 @@ try {
     elseif ($Web)       { Set-Web $Web }
     elseif ($Tests)     { Set-Tests $Tests }
     elseif ($DoTests)   { Invoke-DiagSession }
+    elseif ($Wait)      { Invoke-Wait }
+    elseif ($DoRun)     { Invoke-Report }
     elseif ($Do)        { Invoke-Action $Do }
     elseif ($Setup)     { $c = Read-Conf; if ($c['PULL'] -eq '1') { Set-Listener $c }; Register-AgentTask; Write-Log 'scheduled task updated' }
     else                { Invoke-Run }

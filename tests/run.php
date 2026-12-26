@@ -655,6 +655,37 @@ test('network tests: the Linux agent only takes ping and traceroute to one addre
     eq('', $run("$i ping 5 a 1798300000", 'block')); eq('', $run("$i ping 5 a 1798300000", '', 'http')); file_put_contents("$w/d/done", "$i\n"); eq('', $run("$i ping 5 a 1798300000"), 'never twice'); exec('rm -rf ' . escapeshellarg($w));
 });
 
+echo "Live connection to the agents\n";
+test('live line: wakes the right agent, keeps asking until it has called, and answers nobody else', function () {
+    $tok = str_repeat('a1', 32); $t2 = str_repeat('b2', 32); $i1 = 'e00000000001'; $i2 = 'e00000000002';
+    agents_update(function ($d) use ($tok, $t2, $i1, $i2) { $d['agents'][$i1] = ['id' => $i1, 'hostname' => 'one', 'th' => hash('sha256', $tok), 'created' => 1]; $d['agents'][$i2] = ['id' => $i2, 'hostname' => 'two', 'th' => hash('sha256', $t2), 'created' => 1]; return $d; });
+    $f = sys_get_temp_dir() . '/lpw-' . bin2hex(random_bytes(4)); $srv = stream_socket_server("unix://$f"); $w = new AgentWait($srv);
+    $ask = function (string $t, string $x = '', string $p = '/agent-wait') use ($f, $w) { $s = stream_socket_client("unix://$f"); fwrite($s, "POST $p HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer $t\r\n{$x}Content-Length: 0\r\n\r\n"); for ($i = 0; $i < 4; $i++) $w->tick(.01); stream_set_blocking($s, false); return $s; };
+    $end = fn($s) => ($b = (string)preg_replace('/^.*\r\n\r\n/s', '', $x = (function () use ($s, $w) { for ($i = 0; $i < 3; $i++) $w->tick(.01); return (string)stream_get_contents($s); })())) === '' ? '-' : substr($x, 9, 3) . ' ' . trim($b);
+    eq('401 unknown agent', $end($ask(str_repeat('c', 64)))); eq('401 unknown agent', $end($ask("x\r\nX: y"))); eq('404 not found', $end($ask($tok, '', '/admin.php')));
+    $a = $ask($tok); $b = $ask($t2); eq(['-', '-', 2], [$end($a), $end($b), $w->count()]); $w->save(); live_data(true); eq([true, true, false], [live_on($i1), live_on($i2), live_on('e00000000003')]);
+    agent_wake([$i1, 'finnes-ikke', '../x']); eq(['200 wake', '-'], [$end($a), $end($b)]); eq(true, is_file(data_file("wake/$i1")), 'kept until the agent has called');
+    $a = $ask($tok); eq('-', $end($a), 'not again at once'); touch(data_file("wake/$i1"), time() - 1); eq('200 wake', $end($a), 'a newer wish goes out');
+    if (!is_dir(data_file('agents'))) mkdir(data_file('agents')); file_put_contents(data_file("agents/$i1.contact.json"), '{}'); touch(data_file("agents/$i1.contact.json"), time() + 1); $a = $ask($tok); eq('-', $end($a)); eq(false, is_file(data_file("wake/$i1")));
+    $a2 = $ask($tok); eq(['200 idle', '-', 2], [$end($a), $end($a2), $w->count()], 'a new line replaces the old'); fclose($a2); $w->tick(.01); $w->tick(.01); eq(1, $w->count());
+    touch(data_file("agents/$i1.contact.json"), time() - 5); agent_wake([$i1]); $w->tick(.01); $a = $ask($tok); eq('200 wake', $end($a), 'waits for the next connection');
+    agents_update(function ($d) { $d['allow'] = ['10.0.0.0/8']; return $d; }); $w->tick(.01); eq('403 not allowed', $end($ask($tok, "X-Real-IP: 192.0.2.1\r\n"))); eq('-', $end($a = $ask($tok, "X-Real-IP: 10.1.1.1\r\n")));
+    agents_update(function ($d) { $d['allow'] = []; unset($d['agents']['e00000000002']); return $d; }); $w->tick(.01); eq('401 unknown agent', $end($b), 'a deleted agent loses its line');
+    $w->max = 1; $s = stream_socket_client("unix://$f"); for ($i = 0; $i < 3; $i++) $w->tick(.01); stream_set_blocking($s, false); eq('503', substr((string)stream_get_contents($s), 9, 3)); unlink($f); agent_delete($i1);
+});
+test('live line: a machine that disappears is reported, and only then', function () {
+    $id = 'e00000000004'; $pc = 'e00000000005'; $n = time(); $set = function (int $ago, int $t, int $start = 9999) use ($id, $pc, $n) { write_json(LIVE_FILE, ['t' => $t, 'start' => $t - $start, 'ids' => [$id => $n - $ago, $pc => $n - $ago]]); live_data(true); };
+    agents_update(function ($d) use ($id, $pc) { $d['agents'][$id] = ['id' => $id, 'hostname' => 'srv', 'os_family' => 'linux', 'created' => 1]; $d['agents'][$pc] = ['id' => $pc, 'hostname' => 'pc', 'os_family' => 'windows', 'os' => 'Windows 11 Pro', 'created' => 1]; return $d; });
+    foreach ([$id, $pc] as $i) write_json("agents/$i.contact.json", ['t' => $n - 100, 'version' => 19, 'h' => ['disks' => [], 'failed' => [], 'cbad' => [], 'cpu' => null, 'load' => null]]); $c = agent_contact($id); $a = agents_conf()['agents'][$id];
+    $set(40, $n); eq([true, 0], [agent_online($a), live_gone($id, $c)]); $set(100, $n); eq([false, $n - 100], [agent_online($a), live_gone($id, $c)]); eq('offline', health_problems($a, $c)[0]['k']);
+    $set(100, $n - 60); eq([true, 0], [agent_online($a), live_gone($id, $c)], 'the service is down: the old rule'); $set(100, $n, 30); eq(true, agent_online($a), 'just started'); $set(900, $n); eq(true, agent_online($a), 'polls, but has no line');
+    $got = []; $tick = function (int $t) use (&$got, $set, $n) { $got = []; $set($n - ($n - 100), $t); health_tick($t, function ($l, $h) use (&$got) { $got = $l; }); return $got; };
+    write_json('agent-alerts.json', []); eq([], $tick($n)); eq(1, count($tick($n + 100))); eq(true, str_contains($got[0], '🔴 srv: No contact with the machine since')); eq([], $tick($n + 160), 'once, and not for a PC');
+    write_json("agents/$id.contact.json", ['t' => $n + 400] + $c); $set(-400, $n + 401); health_tick($n + 401, function ($l) use (&$got) { $got = $l; }); eq(['🟢 srv: in contact again after 8 min'], $got);
+    // Bestilt omstart varsles ikke
+    write_json("agents/$id.contact.json", ['t' => $n - 100, 'reboot_at' => $n - 90] + $c); write_json('agent-alerts.json', []); eq([], $tick($n + 100)); write_json("agents/$id.contact.json", ['t' => $n - 100, 'reboot_at' => $n + 30000] + $c); eq(1, count($tick($n + 100)), 'gone long before the restart'); agent_delete($id); agent_delete($pc); @unlink(data_file(LIVE_FILE)); live_data(true);
+});
+
 echo "Rules for the pages\n";
 test('no inline style, inline script or foreign CDN (strict CSP)', function () use ($root) {
     foreach (array_merge(glob("$root/*.php"), glob("$root/views/*.php"), ["$root/app.js"]) as $f) {

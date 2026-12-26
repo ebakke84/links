@@ -27,7 +27,7 @@
 set -uo pipefail
 umask 077
 
-readonly AGENT_VERSION=18
+readonly AGENT_VERSION=19
 readonly CONF=/etc/linkportal-agent.conf
 readonly CAFILE=/etc/linkportal-agent-ca.crt   # portalens egen CA (--tls selfsigned) – brukes bare av agenten
 readonly SIGNPEM=/etc/linkportal-agent-sign.pem # offentlig nøkkel som oppdateringer må være signert med (festet)
@@ -35,6 +35,7 @@ readonly BIN=/usr/local/sbin/linkportal-agent
 readonly UNIT=/etc/systemd/system/linkportal-agent.service
 readonly TIMER=/etc/systemd/system/linkportal-agent.timer
 readonly CRON=/etc/cron.d/linkportal-agent
+readonly WAITUNIT=/etc/systemd/system/linkportal-agent-wait.service
 readonly APT_HOOK=/etc/apt/apt.conf.d/99linkportal-agent
 readonly STATE=/var/lib/linkportal-agent
 readonly INTERVAL=3600
@@ -77,6 +78,8 @@ while (($#)); do
         --web)       MODE=web; DO=("${2-}"); shift ;;
         --web-log)   MODE=weblog; DO=("${2-}"); shift ;;
         --tests)     MODE=tests; DO=("${2-}"); shift ;;
+        --wait)      MODE=wait ;;              # tjenesten som holder linjen til portalen åpen
+        --do-run)    MODE=dorun; [[ ${2-} == fresh ]] && { FRESH=1; shift; } ;;   # rapporten, i egen enhet (start_run)
         --do-tests)  MODE=dotests ;;           # startes av agenten selv (diag_start)
         --do)        MODE=do; DO=("${2-}" "${3-}" "${4-}"); (($# > 3)) || die "--do is only used by the agent itself"; shift 3 ;;   # startes av agenten selv (take_action)
         --url)       URL=${2-}; shift ;;
@@ -466,8 +469,8 @@ collect_log() {
     echo "@log"
     have journalctl || return 0
     # Tjenesten startes hvert minutt; systemds start/stopp-linjer for vellykkede kjøringer tas bort, ellers fyller de alt
-    T 15 journalctl -u linkportal-agent.service -n 2000 -o short-iso --no-pager -q 2>/dev/null \
-      | grep -Ev 'systemd\[[0-9]+\]: (Start(ing|ed) |Finished |linkportal-agent\.service: (Deactivated successfully|Consumed ))' \
+    T 15 journalctl -u linkportal-agent.service -u linkportal-agent-report.service -u linkportal-agent-wait.service -u "linkportal-agent-tests-*" -u linkportal-agent-action.service -n 2000 -o short-iso --no-pager -q 2>/dev/null \
+      | grep -Ev 'systemd\[[0-9]+\]: (Start(ing|ed) |Finished |linkportal-agent[a-z0-9-]*\.service: (Deactivated successfully|Consumed ))' \
       | tail -n 80 | tr -d '\r' | tr '\t' ' ' \
       | sed -E 's/((token|key|secret|pass(word)?)[=:] ?|bearer )[^ &"]+/\1***/Ig' \
       | awk '{ ts = $1; $1 = ""; $2 = ""; sub(/^ +/, ""); print ts "\t" substr($0, 1, 300) }' || true
@@ -894,17 +897,20 @@ diag_run() { # ID TEST ANTALL MÅL UTLØPER
 }
 diag_session() {
     load_conf; mkdir -p "$DIAG"; exec 8> "$DIAG/lock"; flock -n 8 || return 0
-    local end=$(( $(date +%s) + DIAG_SECS )) o bad=0
-    while (( $(date +%s) < end )); do
+    # Med åpen linje (do_wait) kommer neste test derfra, så økten trenger bare å vare litt
+    local keep=$DIAG_SECS; wait_up && keep=20
+    local end=$(( $(date +%s) + keep )) o bad=0
+    while (( $(date +%s) < end )) || [[ -s $DIAG/order ]]; do
         [[ -s $DIAG/order ]] || {
             if ((PULL)); then [[ $(head -c 60 "$PULL_DIR/spool/update" 2>/dev/null | tr -d '\0') =~ ^LPC1\ [a-f0-9]{16}\ (ping|trace)\  ]] && pull_update
+            elif (( keep < DIAG_SECS )); then :   # linjen er åpen: bestillingen kommer i $DIAG/order
             elif diag_send -; then bad=0; elif (( ++bad > 5 )); then break; fi; }
         if [[ -s $DIAG/order ]]; then
             read -r o < "$DIAG/order"; rm -f "$DIAG/order"
             # shellcheck disable=SC2086
             grep -qsx "${o%% *}" "$DIAG/done" || diag_run $o 8>&-
-            end=$(( $(date +%s) + DIAG_SECS ))
-        else sleep $(( PULL ? 1 : 3 )); fi
+            end=$(( $(date +%s) + keep ))
+        elif (( keep < DIAG_SECS )); then sleep 0.4; else sleep $(( PULL ? 1 : 3 )); fi
     done
 }
 do_tests() {
@@ -914,13 +920,59 @@ do_tests() {
     if [[ $1 == block ]]; then rm -rf "$DIAG"; info "blocked: the portal cannot run ping and traceroute from this machine"; else info "allowed: the portal can run ping and traceroute from this machine"; fi
 }
 
+# ---------------------------------------------------------------------------
+#  Åpen linje til portalen (linkportal-agent-wait.service)
+# ---------------------------------------------------------------------------
+# Agenten kobler til portalen, som venter med å svare til den har noe til oss. Svaret er bare «wake»: da spør vi som ellers
+# (do_poll), så ingen bestillinger går over linjen. Når portalen kobler til i stedet, ser vi etter det den har levert.
+# Virker ikke linjen, tar timeren over hvert minutt som før.
+wait_up() { [[ -n $(find "$STATE/wait-ok" -mmin -2 2>/dev/null) ]]; }
+poke() { sysd && timeout 10 systemctl start --no-block linkportal-agent.service >/dev/null 2>&1; return 0; }
+start_run() { # full rapport i egen enhet, så kontakten med portalen ikke venter på den. $1 = fresh: hent pakkelistene på nytt
+    if sysd; then
+        systemctl is-active --quiet linkportal-agent-report.service 2>/dev/null && return 0
+        systemd-run --quiet --no-block --collect --unit=linkportal-agent-report -p Nice=10 -p IOSchedulingClass=idle -p RuntimeMaxSec=20min "$BIN" --do-run ${1:+"$1"} >/dev/null 2>&1 && return 0
+    fi
+    if [[ ${1-} == fresh ]]; then ( FRESH=1 do_run ); else ( do_run ); fi
+    if ((PULL)); then seal_status; fi
+    return 0
+}
+do_wait() {
+    load_conf; mkdir -p "$STATE"
+    local me back=2 t last=0 n=0 re=0
+    me=$(stat -c '%Y %i' "$BIN" 2>/dev/null)
+    exec 6<> <(:)   # «read -t» på denne er en pause uten å starte noe program
+    while :; do
+        if ((PULL)); then
+            printf -v t '%(%s)T' -1
+            if (( n++ % 60 == 0 )); then : > "$STATE/wait-ok"; [[ $(stat -c '%Y %i' "$BIN" 2>/dev/null) == "$me" ]] || exit 0; fi
+            if [[ -e $PULL_DIR/spool/update ]] && (( t - last >= 4 )); then last=$t; poke
+            elif [[ -e $PULL_DIR/spool/run ]] && (( t - last >= 20 )); then last=$t; poke; fi
+            read -rt 1 -u 6; continue
+        fi
+        [[ $(stat -c '%Y %i' "$BIN" 2>/dev/null) == "$me" ]] || exit 0   # ny versjon: systemd starter den
+        printf -v last '%(%s)T' -1
+        http_post "$URL/agent-wait" /dev/null "Authorization: Bearer $TOKEN" 2>/dev/null
+        printf -v t '%(%s)T' -1
+        case $HTTP_CODE:$HTTP_BODY in
+            200:wake|200:idle)
+                ((re)) && info "the live line to the portal is up again"
+                : > "$STATE/wait-ok"; back=2 re=0
+                if [[ $HTTP_BODY == wake ]]; then poke; read -rt 1 -u 6; elif (( t - last < 3 )); then read -rt 3 -u 6; fi ;;
+            *)  # portalen starter på nytt, eller noe på veien tåler ikke åpne linjer
+                if (( back == 60 && !re )); then re=1; info "no live line to the portal (HTTP $HTTP_CODE) – the timer asks every minute instead"; fi
+                read -rt $((back + RANDOM % 3)) -u 6; back=$(( back * 2 > 60 ? 60 : back * 2 )) ;;
+        esac
+    done
+}
+
 # Hvert minutt: send rapport hvis det er gått en time, eller hvis noen har trykket «Sjekk nå» i portalen
 do_poll() {
     load_conf
     if ((PULL)); then pull_poll; return; fi
     local last=0
     [[ -f $STATE/last-run ]] && last=$(stat -c %Y "$STATE/last-run")
-    if (( $(date +%s) - last >= INTERVAL )); then do_run; return; fi
+    local due=0; (( $(date +%s) - last >= INTERVAL )) && due=1
     mkdir -p "$STATE"
     # Livstegn til portalen: versjon, når maskinen startet, siste rapport og siste feil
     local f web=0; f=$(mktemp); heartbeat "$last" > "$f"
@@ -933,6 +985,7 @@ do_poll() {
     fi
     if [[ $HTTP_CODE != 200 ]]; then
         printf '%s %s\n' "$(date +%s)" "contact with the portal failed (HTTP $HTTP_CODE)${HTTP_BODY:+: ${HTTP_BODY:0:200}}" > "$STATE/last-error"
+        ((due)) && start_run
         return 0
     fi
     if ((web)); then   # først når portalen har lagret det, går vi videre i loggene
@@ -945,8 +998,10 @@ do_poll() {
     ln=$(sed -n 's/^diag=//p' <<<"$HTTP_BODY" | head -1)
     # shellcheck disable=SC2086
     if [[ $ln =~ ^[a-f0-9]{16}\ [A-Za-z0-9._:\ -]+$ ]] && diag_take $ln; then diag_start; fi
-    if grep -qx 'run=1' <<<"$HTTP_BODY"; then info "the portal asked for a new check"; FRESH=1 do_run; return; fi
+    if grep -qx 'run=1' <<<"$HTTP_BODY"; then info "the portal asked for a new check"; start_run fresh; return; fi
+    # Oppdater først, så rapporten kommer fra den nye versjonen (den sender en ny selv)
     self_update "$HTTP_BODY"
+    if ((due)) && grep -q "^readonly AGENT_VERSION=$AGENT_VERSION\$" "$BIN" 2>/dev/null; then start_run; fi
 }
 
 # ---------------------------------------------------------------------------
@@ -991,6 +1046,7 @@ take_action() {
 do_action() {
     load_conf
     local id=$1 kind=$2 arg=$3 log=$STATE/action.log rc=0 n=0
+    if [[ $kind == security ]]; then ( sleep 2; poke ) & fi   # vis med en gang at det er i gang
     case $kind in
         security)
             local pk=()
@@ -1018,7 +1074,8 @@ do_action() {
             shutdown -c >/dev/null 2>&1; act_state "$id" ok "the booked restart was cancelled" ;;
     esac
     info "action $kind: $(cut -d' ' -f2,4- "$STATE/action")"
-    [[ $kind == security ]] && FRESH=1 do_run
+    poke   # si fra med en gang hvordan det gikk
+    if [[ $kind == security ]]; then FRESH=1 do_run; ((PULL)) && seal_status; fi
     return 0
 }
 
@@ -1154,8 +1211,7 @@ pull_poll() {
         rm -f "$PULL_DIR/spool/run"; info "the portal asked for a new check"; run=2
     fi
     ((run)) || return 0
-    if ((run == 2)); then ( FRESH=1 do_run ); else ( do_run ); fi
-    seal_status
+    if ((run == 2)); then start_run fresh; else start_run; fi
 }
 
 # Oppdatering portalen har levert til lytteren. Alt sjekkes på nytt her. 0 = installert
@@ -1391,7 +1447,25 @@ AccuracySec=5s
 [Install]
 WantedBy=timers.target
 EOF
+        cat > "$WAITUNIT" <<EOF
+[Unit]
+Description=Link Portal agent: $( ((PULL)) && echo "acts at once on what the portal delivers" || echo "holds a connection to the portal open, so it answers at once")
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=$BIN --wait
+Restart=always
+RestartSec=5
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
         timeout 30 systemctl daemon-reload || true
+        timeout 30 systemctl enable linkportal-agent-wait.service >/dev/null 2>&1 || true
+        timeout 30 systemctl --no-block restart linkportal-agent-wait.service >/dev/null 2>&1 || true
         timeout 30 systemctl enable linkportal-agent.timer >/dev/null 2>&1 || true
         timeout 30 systemctl --no-block restart linkportal-agent.timer >/dev/null 2>&1 || true
         systemctl is-enabled --quiet linkportal-agent.timer 2>/dev/null \
@@ -1404,7 +1478,7 @@ DPkg::Post-Invoke { "if [ -x /usr/local/sbin/linkportal-agent ] && command -v sy
 EOF
             chmod 644 "$APT_HOOK"
         fi
-        echo "linkportal-agent.timer (every minute)$([[ -f $APT_HOOK ]] && echo " and apt hook")"
+        echo "linkportal-agent.timer (every minute), linkportal-agent-wait.service (live line)$([[ -f $APT_HOOK ]] && echo " and apt hook")"
     else
         echo "* * * * * root $BIN --poll >/dev/null 2>&1" > "$CRON"
         echo "$CRON (every minute)"
@@ -1454,9 +1528,9 @@ do_install() {
 
 do_uninstall() {
     if have systemctl; then
-        systemctl disable --now linkportal-agent.timer >/dev/null 2>&1 || true
+        systemctl disable --now linkportal-agent.timer linkportal-agent-wait.service >/dev/null 2>&1 || true
     fi
-    rm -f "$UNIT" "$TIMER" "$CRON" "$CONF" "$BIN" "$APT_HOOK" "$CAFILE" "$SIGNPEM"
+    rm -f "$UNIT" "$TIMER" "$WAITUNIT" "$CRON" "$CONF" "$BIN" "$APT_HOOK" "$CAFILE" "$SIGNPEM"
     rm -rf "$STATE"
     remove_listener
     have systemctl && systemctl daemon-reload 2>/dev/null
@@ -1474,6 +1548,7 @@ do_status() {
     echo "Tests        : $( [[ $(diag_state) == on ]] && echo "the portal can run ping and traceroute from here" || echo "off ($(diag_state))")"
     if have systemctl && [[ -d /run/systemd/system ]]; then
         echo "Timer        : $(systemctl is-enabled linkportal-agent.timer 2>&1) / $(systemctl is-active linkportal-agent.timer 2>&1)"
+        echo "Live line    : $(wait_up && echo "open – the portal reaches this machine at once" || echo "not open yet – the timer asks every minute until it is ($(systemctl is-active linkportal-agent-wait.service 2>&1))")"
         echo "Next         : $(systemctl show linkportal-agent.timer -p NextElapseUSecRealtime --value 2>/dev/null)"
         echo "Last run     : $(systemctl show linkportal-agent.service -p ExecMainExitTimestamp --value 2>/dev/null) (status $(systemctl show linkportal-agent.service -p ExecMainStatus --value 2>/dev/null))"
     else
@@ -1500,6 +1575,8 @@ case $MODE in
     do)        do_action "${DO[@]}" ;;
     tests)     do_tests "${DO[0]}" ;;
     dotests)   diag_session ;;
+    wait)      do_wait ;;
+    dorun)     do_run; if ((PULL)); then seal_status; fi ;;
     web)       do_web "${DO[0]}" ;;
     weblog)    do_web_log "${DO[0]}" ;;
     install)   do_install ;;

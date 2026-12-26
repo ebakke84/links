@@ -11,11 +11,12 @@ require_once __DIR__ . '/agent_health.php';
 require_once __DIR__ . '/agent_docker.php';
 require_once __DIR__ . '/webtraffic.php';
 require_once __DIR__ . '/agent_diag.php';
+require_once __DIR__ . '/agent_live.php';
 require_once __DIR__ . '/agent_changes.php';
 require_once __DIR__ . '/agent_actions.php';
 
 const AGENT_VERSION_MIN   = 1;
-const AGENT_LATEST        = 18;                // agentene oppdaterer seg selv når portalen har en nyere versjon
+const AGENT_LATEST        = 19;                // agentene oppdaterer seg selv når portalen har en nyere versjon
 const AGENT_ONLINE_SEC    = 3 * 3600;          // rapporterer hver time – borte etter 3 t uten rapport (agenter før v2)
 const AGENT_CONTACT_SEC   = 10 * 60;           // spør hvert minutt – borte etter 10 min uten kontakt
 const AGENT_MAX_REPORT    = 8 * 1024 * 1024;
@@ -153,11 +154,13 @@ function agent_contact(string $id): ?array {
 }
 /** Siste gang portalen hørte fra agenten – rapport eller livstegn */
 function agent_last_contact(array $a): int {
-    return max((int)($a['last_seen'] ?? 0), (int)(agent_contact((string)($a['id'] ?? ''))['t'] ?? 0));
+    $id = (string)($a['id'] ?? ''); $c = agent_contact($id);
+    return max((int)($a['last_seen'] ?? 0), (int)($c['t'] ?? 0), live_last($id, $c));
 }
-/** På nett: livstegn siste 10 min (v2+), eller rapport siste 3 t for eldre agenter som ikke spør */
+/** På nett: på linjen siste halvannet minutt (v19+), livstegn siste 10 min (v2+), eller rapport siste 3 t for eldre agenter som ikke spør */
 function agent_online(array $a): bool {
-    $c = agent_contact((string)($a['id'] ?? ''));
+    $id = (string)($a['id'] ?? ''); $c = agent_contact($id);
+    if ($c && ($l = live_last($id, $c))) return max($l, $c['t']) > time() - LIVE_GONE;
     if ($c) return $c['t'] > time() - AGENT_CONTACT_SEC;
     return ($a['last_seen'] ?? 0) > time() - AGENT_ONLINE_SEC;
 }

@@ -41,7 +41,7 @@ if (isset($_GET['json'])) {
         $ag = agents_conf()['agents'][$id] ?? null;
         if (!$ag) { http_response_code(404); echo '{"error":"unknown agent"}'; exit; }
         $d = agent_data($id) ?? [];
-        echo json_encode(['check_req' => (int)($ag['check_req'] ?? 0), 'last_seen' => (int)($ag['last_seen'] ?? 0),
+        echo json_encode(['live' => live_quick($id), 'check_req' => (int)($ag['check_req'] ?? 0), 'last_seen' => (int)($ag['last_seen'] ?? 0),
             'received' => (int)($d['received'] ?? 0), 'processing' => !empty($d['processing']), 'now' => time()]);
         exit;
     }
@@ -180,16 +180,16 @@ if ($a !== '') {
             case 'agent_check':
                 $ids = ($_POST['id'] ?? '') === 'all' ? array_keys(agents_conf()['agents']) : [(string)($_POST['id'] ?? '')];
                 agents_request_check($ids);
-                pull_trigger();
-                flash(count($ids) > 1 ? 'All agents check within a couple of minutes.' : 'The agent checks within a couple of minutes. The page updates by itself.');
+                agent_wake($ids);
+                flash(count($ids) > 1 ? 'All agents make a new report now. Those without a live connection do it within a couple of minutes.' : 'The agent starts on a new report ' . live_when($ids[0]) . '. The page updates by itself.');
                 if (count($ids) > 1) $back = 'security.php?t=agents';
                 break;
             case 'agent_action':
                 $ai = (string)($_POST['id'] ?? '');
                 $arg = (string)($_POST['when'] ?? '') === 'now' ? 'now' : (string)($_POST['time'] ?? '');
                 $ax = act_order($ai, (string)($_POST['kind'] ?? ''), $arg, sec_who());
-                pull_trigger();
-                flash(act_label($ax) . ' is ordered. The machine picks it up within a couple of minutes.');
+                agent_wake([$ai]);
+                flash(act_label($ax) . ' is ordered. The machine picks it up ' . live_when($ai) . '.');
                 $back .= '#actions';
                 break;
             case 'agent_mute':
@@ -201,7 +201,7 @@ if ($a !== '') {
             case 'wt_set':
                 $on = ($_POST['on'] ?? '') === '1'; $ids = ($_POST['id'] ?? '') === 'web' ? array_filter((array)($_POST['ids'] ?? []), 'is_string') : [(string)($_POST['id'] ?? '')];
                 foreach ($ids as $wi) wt_set((string)$wi, $on);
-                pull_trigger();
+                agent_wake($ids);
                 flash($on ? 'Turned on. The first numbers come within a few minutes.' : 'Turned off. The agent stops reading the logs within a couple of minutes.');
                 // Landdatabasen hentes ellers av jobben hver time
                 if ($on && !geo_ready()) { @set_time_limit(100); try { geo_refresh(true); wt_geo_fill(); } catch (Throwable $e) { flash('The country database could not be downloaded: ' . $e->getMessage() . ' The portal tries again every hour.', 'warn'); } }
@@ -277,7 +277,8 @@ if ($a !== '') {
                 sec_save_settings(['notify' => ['url' => $url, 'type' => in_array($_POST['type'] ?? '', ['teams', 'slack', 'json'], true) ? $_POST['type'] : 'teams',
                     'min_sev' => in_array($_POST['min_sev'] ?? '', VULN_SEVERITIES, true) ? $_POST['min_sev'] : 'high', 'kev' => isset($_POST['kev']),
                     'digest_hour' => ($_POST['digest_hour'] ?? '') === '' ? '' : max(0, min(23, (int)$_POST['digest_hour'])),
-                    'offline_hours' => max(0, min(720, (int)($_POST['offline_hours'] ?? 24)))]]);
+                    'offline_hours' => max(0, min(720, (int)($_POST['offline_hours'] ?? 24))),
+                    'offline_min' => in_array((int)($_POST['offline_min'] ?? 3), LIVE_ALERT, true) ? (int)$_POST['offline_min'] : 3]]);
                 flash('Notifications saved.');
                 break;
             case 'notify_test':
@@ -1178,6 +1179,7 @@ elseif ($t === 'innst'):
       <label>Type<select name="type"><?php foreach (['teams' => 'Microsoft Teams (Workflows)', 'slack' => 'Slack', 'json' => 'Generic JSON'] as $k => $v): ?><option value="<?= $k ?>" <?= $ss['notify']['type'] === $k ? 'selected' : '' ?>><?= $v ?></option><?php endforeach; ?></select></label>
       <label>Notify about new findings from<select name="min_sev"><?php foreach (VULN_SEVERITIES as $s): ?><option value="<?= $s ?>" <?= $ss['notify']['min_sev'] === $s ? 'selected' : '' ?>><?= VULN_SEV_EN[$s] ?> and above</option><?php endforeach; ?></select></label>
       <label>Daily summary at<select name="digest_hour"><option value="">Off</option><?php for ($hr = 0; $hr < 24; $hr++): ?><option value="<?= $hr ?>" <?= (string)$ss['notify']['digest_hour'] === (string)$hr ? 'selected' : '' ?>><?= sprintf('%02d:00', $hr) ?></option><?php endfor; ?></select></label>
+      <label>Server offline (live connection)<select name="offline_min"><?php foreach (LIVE_ALERT as $m): ?><option value="<?= $m ?>" <?= $m === (int)$ss['notify']['offline_min'] ? 'selected' : '' ?>><?= $m ? "after $m min" : 'off' ?></option><?php endforeach; ?></select></label>
       <label>Agent missing for (hours, 0 = off)<input type="number" name="offline_hours" min="0" max="720" value="<?= (int)$ss['notify']['offline_hours'] ?>"></label>
       <label class="check wide"><input type="checkbox" name="kev" <?= !empty($ss['notify']['kev']) ? 'checked' : '' ?>> Always notify about actively exploited vulnerabilities (KEV), regardless of severity</label>
       <div class="wide form-actions"><button class="btn primary">Save</button><?php if ($ss['notify']['url'] !== ''): ?> <button class="btn small" form="f-notify-test">Send test notification</button><?php endif; ?></div>

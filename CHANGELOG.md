@@ -2,6 +2,16 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.39.0 – 2026-12-26
+
+- **Agents answer at once.** Every agent now holds a connection open to the portal. Ping and traceroute, **Check now**, installing updates, restart and turning web traffic on or off start within seconds instead of at the next check-in. No ports are opened on the machines, and only “call me now” is sent over the connection.
+- **Server offline:** you are notified when a server has been gone for 3 minutes (before: hours), and at once when it is back. A restart ordered in the portal and ordinary Windows PCs do not count. Change it under `Security & EOL → Settings`, or press **Ignore** on a machine.
+- Machines with a live connection are marked **Live**, and are shown as offline after a minute and a half instead of ten.
+- Agents the portal connects to keep their port, and also act within seconds.
+- The full report runs by itself in the background, so a slow Windows Update search no longer delays other requests.
+- If the connection cannot be held, for example through a strict proxy, the agent asks every minute as before (Windows: every two).
+- New service on the portal: `linkportal-wait.service`, shown under `Admin → Status`. All agents get version 19.
+
 ## 1.38.0 – 2026-12-26
 
 - **Ping and traceroute via an agent** (`NetOps & Tools → Ping & traceroute via agent`): choose a machine, enter an IP address or hostname and run the test from there. Shows packet loss, response time and jitter, or every hop with response time and network owner. Requires login.

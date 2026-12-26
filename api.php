@@ -218,7 +218,7 @@ if ($api === 'diag') {
         if (!hash_equals($_SESSION['csrf'] ?? '', (string)($in['csrf'] ?? ''))) fail(403, 'Invalid CSRF token');
         $id = (string)($in['id'] ?? ''); $who = sec_who(); session_write_close();
         try { $tid = diag_order($id, (string)($in['kind'] ?? ''), (string)($in['target'] ?? ''), (int)($in['count'] ?? 10), $who); } catch (RuntimeException $e) { fail(400, $e->getMessage()); }
-        if (agent_is_pull(agents_conf()['agents'][$id])) pull_trigger();
+        agent_wake([$id]);
         out(['status' => 'ok', 'test' => $tid]);
     }
     session_write_close();   // siden spør hvert andre sekund; ikke hold igjen andre kall
@@ -230,7 +230,7 @@ if ($api === 'diag') {
         if ($lk && flock($lk, LOCK_EX | LOCK_NB)) { try { pull_collect($id); } catch (Throwable) { } }
     }
     $d = diag_get($id);
-    out(['live' => $d['live'] > time(), 'pull' => agent_is_pull($a), 'win' => ($a['os_family'] ?? '') === 'windows', 'tests' => array_map('diag_view', $d['l'])]);
+    out(['live' => $d['live'] > time() || live_quick($id), 'pull' => agent_is_pull($a), 'win' => ($a['os_family'] ?? '') === 'windows', 'tests' => array_map('diag_view', $d['l'])]);
 }
 
 if ($api === 'sl_calendar') {   // Starlink-kalender: utfall og hindringer per time, siste 30/90 dager
