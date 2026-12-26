@@ -532,7 +532,8 @@ function portal(CFG) {
 
   function syncRail() {
     document.querySelectorAll('#rail-nav [data-view]').forEach((b) => {
-      const match = b.dataset.view === view && (!b.dataset.vsub || b.dataset.vsub === subState[view] || (view === 'monitor' && b.dataset.vsub === 'checks' && subState.monitor === 'map'));
+      const match = b.dataset.view === view && (!b.dataset.vsub || b.dataset.vsub === subState[view]
+        || (view === 'monitor' && b.dataset.vsub === 'checks' && (subState.monitor === 'map' || subState.monitor === 'incidents')));
       b.classList.toggle('on', match);
     });
     const h = $('page-heading');
@@ -544,6 +545,21 @@ function portal(CFG) {
     const sb = $('site-bar');
     if (sb) sb.hidden = (view !== 'links' && !(view === 'monitor' && (subState.monitor === 'checks' || subState.monitor === 'map'))) || siteList.length < 2;
   }
+
+  function setPingMode(m) {
+    const mode = m === 'agent' ? 'agent' : 'portal';
+    $('ping-mode')?.querySelectorAll('[data-pm]').forEach((b) => b.classList.toggle('on', b.dataset.pm === mode));
+    if ($('ping-portal-wrap')) $('ping-portal-wrap').hidden = mode !== 'portal';
+    if ($('ping-agent-wrap')) $('ping-agent-wrap').hidden = mode !== 'agent';
+  }
+  function setSslMode(m) {
+    const mode = m === 'all' ? 'all' : 'single';
+    $('ssl-mode')?.querySelectorAll('[data-sm]').forEach((b) => b.classList.toggle('on', b.dataset.sm === mode));
+    if ($('ssl-single-wrap')) $('ssl-single-wrap').hidden = mode !== 'single';
+    if ($('ssl-all-wrap')) $('ssl-all-wrap').hidden = mode !== 'all';
+  }
+  $('ping-mode')?.addEventListener('click', (e) => { const b = e.target.closest('[data-pm]'); if (b) setPingMode(b.dataset.pm); });
+  $('ssl-mode')?.addEventListener('click', (e) => { const b = e.target.closest('[data-sm]'); if (b) setSslMode(b.dataset.sm); });
 
   function setView(v, sub) {
     // Kalkulatorer og Diff ligger nå under Verktøy – gamle lenker (#calc/vlsm, #diff) virker fortsatt
@@ -563,6 +579,8 @@ function portal(CFG) {
     render();
   }
   function setSub(group, sub, updateHash = true) {
+    if (group === 'tools' && sub === 'agent') { sub = 'ping'; setPingMode('agent'); }
+    if (group === 'tools' && sub === 'sslall') { sub = 'ssl'; setSslMode('all'); }
     const nav = document.querySelector(`[data-subnav="${group}"]`);
     if (!nav.querySelector(`[data-sub="${sub}"]`)) sub = nav.querySelector('[data-sub]').dataset.sub;
     subState[group] = sub;
@@ -2841,6 +2859,7 @@ function portal(CFG) {
     // Hent maskinene først når verktøyet åpnes
     let ready = false;
     new MutationObserver(() => open()).observe($('nt-form').closest('[data-pane]'), { attributes: true, attributeFilter: ['hidden'] });
+    if ($('ping-agent-wrap')) new MutationObserver(() => open()).observe($('ping-agent-wrap'), { attributes: true, attributeFilter: ['hidden'] });
     new MutationObserver(() => open()).observe($('v-tools'), { attributes: true, attributeFilter: ['hidden'] });
     function open() { if ($('nt-form').closest('[hidden]')) return; if (!ready) { ready = true; loadFrom(); } else load(); }
     open();

@@ -482,14 +482,18 @@ page_head($t === 'agents' ? 'Servers & Agents' : 'Security & EOL', '', $right, [
 ]);
 foreach (flash() as [$ft, $fm]): ?><div class="flash <?= h($ft) ?>"><?= h($fm) ?></div><?php endforeach; ?>
 
+<?php if ($t !== 'agents'): ?>
 <div class="adminbar sec-bar">
   <nav class="seg">
-    <?php foreach (SEC_TABS as $k => $lbl):
-      if ($k === 'net' && !isset(sec_sources(true)['net'])) continue; ?>
-    <a href="?t=<?= $k ?>" class="<?= $t === $k ? 'on' : '' ?>"><?= h($lbl) ?></a>
+    <?php foreach (['oversikt' => 'Overview', 'funn' => 'Findings', 'enheter' => 'Devices', 'net' => 'Network scan', 'web' => 'Web', 'rapport' => 'Report'] as $k => $lbl):
+      if ($k === 'net' && !isset(sec_sources(true)['net'])) continue;
+      $on = $t === $k || ($k === 'web' && $t === 'traffic'); ?>
+    <a href="?t=<?= $k ?>" class="<?= $on ? 'on' : '' ?>"><?= h($lbl) ?></a>
     <?php endforeach; ?>
   </nav>
+  <a href="?t=innst" class="btn small ghost sec-sett-btn<?= $t === 'innst' ? ' on' : '' ?>" title="Security scan &amp; policy settings"><?= icon('admin') ?> Settings</a>
 </div>
+<?php endif; ?>
 
 <?php
 // =====================================================================
@@ -1022,13 +1026,17 @@ elseif ($t === 'net'):
     include __DIR__ . '/views/sec-net.php';
 
 // =====================================================================
-elseif ($t === 'web'):
+elseif ($t === 'web' || $t === 'traffic'): ?>
+<div class="sec-sub"><nav class="seg" aria-label="Web">
+  <a href="?t=web" class="<?= $t === 'web' ? 'on' : '' ?>">Services &amp; TLS</a>
+  <a href="?t=traffic" class="<?= $t === 'traffic' ? 'on' : '' ?>">Traffic &amp; Map</a>
+</nav></div>
+<?php if ($t === 'web'):
     include __DIR__ . '/views/sec-web.php';
-
-// =====================================================================
-elseif ($t === 'traffic'):
+else:
     require_once __DIR__ . '/views/agent-ops.php';
     include __DIR__ . '/views/sec-traffic.php';
+endif;
 
 // =====================================================================
 elseif ($t === 'agents'):
