@@ -2,6 +2,18 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.41.0 – 2026-12-26
+
+- **Redesigned Monitor & dedicated Topology Map:**
+  - **Topology Map** now has its own full-width tab under Monitor (`Checks · Topology Map · Incidents · Starlink`) with a proper tree layout (no 24-node cutoff), group/site selector, *Only issues* filter, drag-to-pan, mouse-wheel zoom and **Fit** button. Standalone unparented checks are hidden when dependency chains exist.
+  - **Clickable KPI bar** at the top of Checks: *Availability (24h)*, *Down / Unreachable*, *Warnings*, *Maint / Known* and *Expiring certs (< 30 d)* – click any tile to filter immediately.
+  - **Active Maintenance & Known issues bar** with 1-click **End** / **Clear** buttons for admins.
+  - **Platform filter chips** (*Servers*, *FortiGate*, *UniFi*, *Meraki*, *Synology & Proxmox*, *Links & Services*) with live counts and issue indicators, **problems-first group sorting**, and a **Collapse healthy** button to hide healthy groups in one click.
+- **Richer monitoring coverage:**
+  - **Servers (Agents)** now appear in Monitor automatically (Linux & Windows Server): offline agents report *Down*, and unmuted health issues (full disk, failed services, unhealthy/exited containers, sustained high CPU/memory) report *Warning* with the exact reason.
+  - **FortiGate IPsec VPN tunnels & SD-WAN SLA members** are now monitored automatically under their parent FortiGate (with latency sparklines and packet-loss warnings for SD-WAN).
+  - **Meraki `alerting`** devices and **Synology / Proxmox hardware, RAID, ZFS, disk & API warnings** now surface as *Warning* checks in Monitor with their exact reason.
+
 ## 1.40.0 – 2026-12-26
 
 - **Centralized `Admin → Notifications`:** Webhook (Teams / Slack / JSON), Push to your phone (ntfy / Pushover with quiet hours) and E-mail (SMTP) now live together under **Admin → Notifications** with a live channel summary bar, since they serve Monitoring, Incidents, Servers, Watchdog, Off-site backups and Security alike. **Security → Settings** keeps a compact status summary with a direct link there.
