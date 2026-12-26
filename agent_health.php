@@ -81,6 +81,7 @@ function health_forecast(array $days, string $mount, int $size): ?float {
 function health_problems(array $a, ?array $contact, ?array $calc = null): array {
     $h = $contact['h'] ?? null; $out = [];
     if (!$h) return [];
+    if ($g = live_gone((string)$a['id'], $contact)) return [['k' => 'offline', 'l' => 'dn', 't' => health_offline($g), 'mute' => isset($a['mute']['offline'])]];   // resten er ukjent
     $calc ??= health_calc((string)$a['id']);
     $add = function (string $k, string $l, string $t) use (&$out, $a) { $out[] = ['k' => $k, 'l' => $l, 't' => $t, 'mute' => isset($a['mute'][$k])]; };
     foreach ($h['disks'] as $d) {
@@ -93,10 +94,14 @@ function health_problems(array $a, ?array $contact, ?array $calc = null): array 
     }
     foreach ($h['failed'] as $s) $add("svc:$s", 'wn', "Service $s has failed");
     foreach ($h['cbad'] as [$n, $why]) $add("ctr:$n", $why === 'unhealthy' ? 'wn' : 'dn', "Container $n is $why");
+    foreach (wt_problems((string)$a['id']) as [$k, $l, $t]) $add($k, $l, $t);
     if ($calc['mem'] && ($h['mem'][0] ?? 0) >= 95) $add('mem', 'wn', "Memory has been over 95% used for half an hour");
     if ($calc['cpu'] && ($h['cpu'] !== null ? $h['cpu'] >= 95 : ($h['load'][1] ?? 0) >= 2 * ($h['load'][2] ?? 1))) $add('cpu', 'wn', $h['cpu'] !== null ? 'The CPU has been fully used for half an hour' : 'The load has been over twice the number of cores for half an hour');
     return $out;
 }
+/** Maskiner som skal varsles når de blir borte: ikke vanlige PC-er med Windows, de slås av */
+function health_server(array $a): bool { return ($a['os_family'] ?? '') !== 'windows' || stripos((string)($a['os'] ?? ''), 'server') !== false; }
+function health_offline(int $since): string { return 'No contact with the machine since ' . date($since > time() - 72000 ? 'H:i' : 'd.m H:i', $since); }
 function health_mute(string $id, string $key, bool $on): void {
     agents_update(function ($d) use ($id, $key, $on) {
         if (!isset($d['agents'][$id])) return $d;
@@ -116,9 +121,21 @@ function health_active(?int $now = null): array {
 /** Sammenlign med forrige minutt og varsle om nytt og løst. $send brukes i testene. */
 function health_tick(?int $now = null, ?callable $send = null): int {
     $now ??= time(); $st = $old = (array)read_json('agent-alerts.json', []); $new = $fixed = []; $ags = agents_conf()['agents']; $high = false;
+    require_once __DIR__ . '/sec_core.php'; $min = (int)sec_settings()['notify']['offline_min'];
     foreach (array_diff_key($st, $ags) as $id => $_) unset($st[$id]);
     foreach ($ags as $id => $a) {
         $id = (string)$id; $a['id'] = $id; $c = agent_contact($id);
+        // Borte fra linjen (v19+): varsles etter noen minutter, uten det som er bestilt omstart. Kommer den tilbake, sies det med en gang.
+        $gone = $c ? live_gone($id, $c, $now) : 0; $x = $st[$id]['offline'] ?? null;
+        if ($gone && $min && !isset($a['mute']['offline']) && health_server($a) && !(($r = (int)($c['reboot_at'] ?? 0)) && $gone > $r - 120 && $now < $r + 900)) {
+            $x ??= ['t' => $gone, 'l' => 'dn', 'on' => false]; $x['txt'] = health_offline($gone);
+            if (empty($x['on']) && $gone <= $now - $min * 60) { $x['on'] = true; $new[] = '🔴 ' . agent_display($a) . ": {$x['txt']}"; $high = true; }
+            $st[$id]['offline'] = $x;
+        } elseif ($x && !$gone && ($c['t'] ?? 0) > $x['t']) {
+            unset($st[$id]['offline']); if (!empty($x['on']) && !isset($a['mute']['offline'])) $fixed[] = '🟢 ' . agent_display($a) . ': in contact again after ' . max(1, (int)round(($now - $x['t']) / 60)) . ' min';
+        } elseif ($x && ($gone && (!$min || isset($a['mute']['offline'])))) unset($st[$id]['offline']);
+        if (empty($st[$id])) unset($st[$id]);
+        if ($gone || isset($st[$id]['offline'])) continue;
         if (!$c || !isset($c['h']) || $c['t'] < $now - AGENT_CONTACT_SEC) continue;   // uten kontakt vet vi ikke; behold det vi hadde
         $cur = [];
         foreach (health_problems($a, $c) as $p) if (!$p['mute']) $cur[$p['k']] = $p;

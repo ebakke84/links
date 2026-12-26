@@ -60,7 +60,8 @@ function attention_list(): array {
     // 3b) Drift på maskinene med agent (disk, tjenester, containere) – det som har vart i minst fem minutter
     require_once __DIR__ . '/agents.php';
     $ags = agents_conf()['agents'];
-    foreach (health_active() as [$id, $p, $since]) if (isset($ags[$id]) && !isset($ags[$id]['mute'][$p['k']])) $add($p['l'], agent_display($ags[$id]), $p['txt'], [], $since, "ag|$id|{$p['k']}", ['href' => "security.php?t=agents&id=$id#health"]);
+    $webSeen = [];   // flere tegn på det samme på én nettside blir én linje
+    foreach (health_active() as [$id, $p, $since]) if (isset($ags[$id]) && !isset($ags[$id]['mute'][$p['k']]) && (($wp = wt_public($p['k'], $p['txt'])) === null || !isset($webSeen[$wp]) && ($webSeen[$wp] = true))) $add($p['l'], agent_display($ags[$id]), $wp ?? $p['txt'], [], $since, "ag|$id|{$p['k']}", ['href' => str_starts_with($p['k'], 'web:') ? 'security.php?t=traffic&site=' . explode(':', $p['k'])[1] : "security.php?t=agents&id=$id#health"]);
 
     // 4) Portalen selv: endret sertifikat, stoppede jobber og kopien av backupen
     foreach ($changed as $key => $p) {

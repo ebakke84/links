@@ -50,7 +50,7 @@ function sec_settings(): array {
     $s = (array)setting('sec', []);
     return [
         'sla'    => array_merge(SEC_SLA_DEFAULT, array_map('intval', (array)($s['sla'] ?? []))),
-        'notify' => array_merge(['url' => '', 'type' => 'teams', 'min_sev' => 'high', 'kev' => true, 'digest_hour' => 8, 'offline_hours' => 24, 'new_asset' => false],
+        'notify' => array_merge(['url' => '', 'type' => 'teams', 'min_sev' => 'high', 'kev' => true, 'digest_hour' => 8, 'offline_hours' => 24, 'offline_min' => 3, 'new_asset' => false],
                                 (array)($s['notify'] ?? [])),
         'feeds'  => array_merge(['kev' => true, 'epss' => true, 'fortios' => true, 'unifi' => true, 'meraki' => true, 'snmp' => true, 'eol' => true], (array)($s['feeds'] ?? [])),
     ];

@@ -21,7 +21,7 @@ function ops_health_card(array $ag, ?array $contact): void {
     $act = array_filter($pr, fn($p) => !$p['mute']); $worst = array_filter($act, fn($p) => $p['l'] === 'dn') ? 'gone' : ($act ? 'warn' : 'ok-t'); $on = agent_online($ag); ?>
 <div class="card" id="health">
   <h2>Health <?php if ($hh): ?><span class="tag <?= $on ? $worst : '' ?>"><?= !$on ? 'Last known' : ($act ? count($act) . ' problem' . (count($act) > 1 ? 's' : '') : 'OK') ?></span><?php endif; ?>
-    <?= help("Measured with every contact, once a minute (Windows: every 2 minutes).\nYou are notified when a problem has lasted 5 minutes, and when it is solved, through the channels under Settings → Notifications. It also shows on the Overview under “Needs a look”.\nA disk warns at 90% when there is less than 50 GB left, and when it will be full within " . HEALTH_FULL_DAYS . ' days at the current pace.') ?></h2>
+    <?= help("Measured with every contact, once a minute (Windows: every 2 minutes).\nA server that loses its live connection is reported after 3 minutes. Change it under Security → Settings.\nYou are notified when a problem has lasted 5 minutes, and when it is solved, through the channels under Settings → Notifications. It also shows on the Overview under “Needs a look”.\nA disk warns at 90% when there is less than 50 GB left, and when it will be full within " . HEALTH_FULL_DAYS . ' days at the current pace.') ?></h2>
   <?php if (!$hh): ?><p class="muted small">Needs agent v16. The agent updates itself, and the numbers come within a few minutes after that.</p></div><?php return; endif; ?>
   <?php foreach ($pr as $p): ?>
   <div class="ops-p <?= $p['mute'] ? 'mute' : $p['l'] ?>"><span class="dot <?= $p['mute'] ? '' : ($p['l'] === 'dn' ? 'down' : 'warn') ?>"></span><span><?= h($p['t']) ?><?= $p['mute'] ? ' <span class="muted small">– ignored</span>' : '' ?></span>
@@ -69,7 +69,7 @@ function ops_actions_card(array $ag, ?array $contact, array $data): void {
   <?php endif; ?>
   <?php if ($v < 16): ?><p class="muted small">Needs agent v16. The agent updates itself within a few minutes.</p>
   <?php elseif (!$on): ?>
-  <p class="small">The portal can only read from this machine. To let it install security updates and restart it, run this on the machine:</p>
+  <p class="small">The portal can only read from this machine and run ping and traceroute from it. To let it install security updates and restart it, run this on the machine:</p>
   <pre class="mono small code"><?= $win ? 'powershell -ExecutionPolicy Bypass -File "C:\ProgramData\LinkPortalAgent\linkportal-agent.ps1" -Actions on' : 'sudo linkportal-agent --actions on' ?></pre>
   <?php if ($http): ?><p class="flash warn small">This agent uses <?= $ag['transport'] === 'http' ? 'plain HTTP' : 'HTTPS without checking the certificate' ?>, so it refuses actions. Reinstall it with the command under Add agent first.</p><?php endif; ?>
   <?php else: ?>

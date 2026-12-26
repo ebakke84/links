@@ -286,6 +286,7 @@ function label_groups(): array {
             'tools.diff'       => 'Config-diff',
             'tools.d.scan'     => 'Open TCP ports on a host or network',
             'tools.d.ping'     => 'Response time, packet loss and jitter',
+            'tools.d.agent'    => 'Test the network from a machine with an agent',
             'tools.d.dns'      => 'Look up A, MX, TXT, PTR …',
             'tools.d.vlsm'     => 'Subnets, splitting and addresses',
             'tools.d.agg'      => 'Which network an IP is in, and summarisation',
@@ -307,6 +308,7 @@ function label_groups(): array {
         'Tools' => [
             'tools.scan'       => 'Port scanner',
             'tools.ping'       => 'Ping',
+            'tools.agent'      => 'Ping & traceroute via agent',
             'tools.dns'        => 'DNS lookup',
             'tools.mail'       => 'E-mail check',
             'tools.ssl'        => 'SSL check',
@@ -518,6 +520,7 @@ const LOG_ACTIONS = [
     'meraki_save' => 'Meraki account saved', 'meraki_delete' => 'Meraki account removed', 'meraki_test' => 'Meraki account tested', 'meraki_settings' => 'Meraki settings saved',
     'vendor_save' => 'Vendor vulnerability settings saved', 'vendor_now' => 'Vendor vulnerabilities checked manually', 'mail_save' => 'E-mail settings saved', 'mail_test' => 'Test e-mail sent',
     'web_save' => 'Web services to check saved', 'web_now' => 'Web services checked manually', 'web_srv' => 'Server type saved',
+    'wt_set' => 'Web traffic turned on/off', 'wt_forget' => 'Web traffic numbers deleted', 'wt_save' => 'Web traffic settings saved', 'wt_geo' => 'Country database updated',
     'mon_maint_add' => 'Maintenance window added', 'mon_maint_delete' => 'Maintenance window removed',
     'mon_pick' => 'Services from the network scan added to monitoring', 'mon_settings' => 'Monitoring settings saved', 'mon_run' => 'Monitoring run manually',
 ];

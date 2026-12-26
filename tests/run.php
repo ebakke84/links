@@ -533,6 +533,159 @@ test('agent pull: the portal and the real Linux listener understand each other',
     } finally { proc_terminate($p, 9); proc_close($p); exec('rm -rf ' . escapeshellarg($dir)); agent_delete($id); }
 });
 
+echo "Web traffic and countries\n";
+/** Lag en liten MaxMind DB: ['8.8.8.0/24' => ['country' => ['iso_code' => 'US']], …] (IPv6-tre med IPv4 under ::/96) */
+function mmdb_make(array $nets): string {
+    $enc = function ($v) use (&$enc): string {
+        if (is_array($v)) { $o = chr(7 << 5 | count($v)); foreach ($v as $k => $x) $o .= $enc((string)$k) . $enc($x); return $o; }
+        if (is_int($v)) { $b = ltrim(pack('N', $v), "\0"); return chr(6 << 5 | strlen($b)) . $b; }
+        $n = strlen($v); return ($n < 29 ? chr(2 << 5 | $n) : chr(2 << 5 | 29) . chr($n - 29)) . $v;
+    };
+    $tree = [[null, null]]; $data = '';
+    foreach ($nets as $net => $v) {
+        [$ip, $len] = explode('/', $net); $b = inet_pton($ip); if (strlen($b) === 4) { $b = str_repeat("\0", 12) . $b; $len += 96; }
+        $at = 0;
+        for ($i = 0; $i < $len; $i++) { $bit = (ord($b[$i >> 3]) >> (7 - ($i & 7))) & 1; if ($i === $len - 1) { $tree[$at][$bit] = ['d' => strlen($data)]; break; } if (!is_int($tree[$at][$bit])) { $tree[] = [null, null]; $tree[$at][$bit] = count($tree) - 1; } $at = $tree[$at][$bit]; }
+        $data .= $enc($v);
+    }
+    $n = count($tree); $out = ''; foreach ($tree as $nd) foreach ($nd as $x) $out .= substr(pack('N', is_array($x) ? $n + 16 + $x['d'] : ($x ?? $n)), 1);
+    return $out . str_repeat("\0", 16) . $data . "\xAB\xCD\xEFMaxMind.com" . $enc(['node_count' => $n, 'record_size' => 24, 'ip_version' => 6, 'database_type' => 'test']);
+}
+test('geo: reads the database format, downloads, keeps the old one when it fails', function () {
+    $c = mmdb_make(['8.8.8.0/24' => ['country' => ['iso_code' => 'US']], '193.213.0.0/16' => ['country' => ['iso_code' => 'NO']], '2001:4600::/32' => ['country' => ['iso_code' => 'NO']], '81.0.0.0/8' => ['country' => ['iso_code' => 'NL', 'names' => ['en' => str_repeat('N', 40)]]]]);
+    $a = mmdb_make(['8.8.8.0/24' => ['autonomous_system_number' => 15169, 'autonomous_system_organization' => 'Google LLC'], '193.213.0.0/16' => ['autonomous_system_number' => 2119, 'autonomous_system_organization' => 'Telenor Norge AS']]);
+    $seen = []; $get = function ($u, $f) use ($c, $a, &$seen) { $seen[] = $u; if (count($seen) === 1) throw new RuntimeException('HTTP 404'); file_put_contents($f, gzencode(str_contains($u, '-asn-') ? $a : $c)); };
+    eq(['cc' => '', 'asn' => 0, 'org' => ''], geo_ip('8.8.8.8'));
+    $m = gmdate('Y-m', strtotime(gmdate('Y-m-01')) - 86400); eq("updated to $m", geo_refresh(false, $get), 'last month when this month is not out');
+    eq(sprintf(GEO_URL, 'country', gmdate('Y-m')), $seen[0]);
+    eq(['cc' => 'US', 'asn' => 15169, 'org' => 'Google LLC'], geo_ip('8.8.8.8')); eq('NO', geo_ip('2001:4600::1')['cc']); eq('', geo_ip('9.9.9.9')['cc']); eq('NL', geo_ip('81.2.3.4')['cc']);
+    eq(['LAN', 'LAN', 'LAN', 'LAN'], array_map(fn($i) => geo_ip($i)['cc'], ['10.1.2.3', '::1', '100.64.0.9', 'fd00::1'])); eq('', geo_ip('not an address')['cc']);
+    try { geo_refresh(true, fn($u, $f) => file_put_contents($f, gzencode('<html>'))); throw new LogicException('accepted rubbish'); } catch (RuntimeException) { }
+    eq('US', geo_ip('8.8.8.8')['cc'], 'the old one is still in use'); eq([], glob(data_file('geo') . '/*.new')); eq('Norway', geo_name('NO')); eq('🇳🇴', geo_flag('NO')); eq(true, isset(geo_world()['map']['NO']));
+    eq(1, preg_match(FULLBK_SKIP, 'geo/country.mmdb')); eq(1, preg_match(FULLBK_SKIP, 'web.db')); eq(0, preg_match(FULLBK_SKIP, 'linkportal.db'));
+});
+test('web traffic: summaries are stored once, cleaned and given a country', function () {
+    $id = 'b00000000001'; agents_update(function ($d) use ($id) { $d['agents'][$id] = ['hostname' => 'web', 'token' => 'x', 'created' => 1]; return $d; });
+    $t = intdiv(time(), 60) * 60 - 120; $h = $t - $t % 3600; $d10 = $t - $t % 600; $hb = "version=17\nboot=5\nload=0.1,0.1,2\nweb=on\n";
+    $b = fn(string $bid, string $x) => "{$hb}@web $bid\nS\t1\tnginx\t/var/log/a.log\ta.no,www.a.no\nS\t2\tnginx\t/var/log/b.log\tb.no\n$x@end\n";
+    $x = "M\t1\t\t$t\t10\t2\t1\t1\t0\t5000\t100\t10\t1\t0\nK\t1\t\t$h\t200\t9\nK\t1\t\t$h\t404\t1\nA\t1\t\t$h\tprobe\t1\nI\t1\t\t$h\t8.8.8.8\t6\t1\t0\t3000\t1\t6\nI\t1\t\t$h\t193.213.1.1\t4\t0\t0\t2000\t0\t4\n"
+       . "I\t1\t\t$h\t<script>\t4\t0\t0\t0\t0\t0\nP\t1\t\t$h\t/\t10\t1\t0\t5000\t100\t10\nD\t1\t\t$d10\t8.8.8.8\t404\tGET\t/.env\tprobe\t1\t100\nD\t1\t\t$d10\t8.8.8.8\t404\tGET\t/x\tnonsense\t1\t1\nM\t9\t\t$t\t10\t2\t1\t1\t0\t1\t1\t1\t1\t0\nM\t1\t\t" . ($t - 9 * 86400) . "\t10\t2\t1\t1\t0\t1\t1\t1\t1\t0\n";
+    $a = agents_conf()['agents'][$id] + ['id' => $id];
+    eq([], agent_contact_save($a, $b('1-1', $x), '10.0.0.1'), 'not stored before it is turned on'); eq(false, is_file(data_file(WT_DB)));
+    wt_set($id, true); $a = agents_conf()['agents'][$id] + ['id' => $id];
+    eq(['1-1'], agent_contact_save($a, $b('1-1', $x), '10.0.0.1')); eq(['1-1'], agent_contact_save($a, $b('1-1', $x), '10.0.0.1'), 'sent again: acknowledged, but not counted twice');
+    eq('on', agent_contact($id)['web']); eq('0600', substr(sprintf('%o', fileperms(data_file(WT_DB))), -4));
+    $s = wt_all('SELECT * FROM site ORDER BY label'); eq(['a.no +0', 'b.no'], [$s[0]['label'] . ' +0', $s[1]['label']]); $sid = $s[0]['id'];
+    eq([10, 2], array_values(array_map('intval', wt_one('SELECT sum(h) h, max(u) u FROM hr WHERE site = ?', [$sid])))); eq(['8.8.8.8' => 'US', '193.213.1.1' => 'NO'], array_column(wt_all('SELECT ip, cc FROM ip ORDER BY h DESC'), 'cc', 'ip'));
+    eq(1, count(wt_all('SELECT * FROM det'))); eq(1, count(wt_all('SELECT * FROM mi'))); eq('Google LLC', wt_one('SELECT n FROM org WHERE asn = 15169')['n']);
+    [$x1, $l] = wt_split($b('2-2', $x) . "@web 3-3\nM\t1\n@end\n@web bad id\nM\n@end\n@web 4-4\nno end"); eq([$hb, ['2-2', '3-3']], [$x1 . '', array_column($l, 0)]);
+    $big = $b('5-5', str_repeat("P\t1\t\t$h\t/x\t1\t0\t0\t0\t0\t0\n", 60000)); eq(['5-5'], array_column(wt_split($big)[1], 0), 'large summaries');
+    eq('', wt_pull_body($a + ['pull' => ['secret' => 's']], ['version' => 17, 'web' => 'on'])); eq('', wt_pull_body($a + ['pull' => ['secret' => 's']], ['version' => 16, 'web' => '']));
+    $pb = wt_pull_body($a + ['pull' => ['secret' => 's']], ['version' => 17, 'web' => 'off']); eq(1, preg_match('/^(LPC1 [a-f0-9]{16} web on \d{10}) ([a-f0-9]{64})\n$/', $pb, $m)); eq(hash_hmac('sha256', $m[1], pull_key('s', 'act')), $m[2]);
+    wt_prune(time() + 20 * 86400); eq([0, 0, 1], [count(wt_all('SELECT * FROM ip')), count(wt_all('SELECT * FROM mi')), count(wt_all('SELECT * FROM hr'))], 'addresses go first, sums stay');
+    agent_delete($id); eq([], wt_all('SELECT * FROM site')); eq([], wt_all('SELECT * FROM hr'));
+});
+test('web traffic: errors, attacks, leaks, floods, silence and countries', function () {
+    $db = wt_db(); $now = intdiv(time(), 3600) * 3600 + 1800; $new = function (int $last) use ($db, $now): array { static $n = 0; $id = sprintf('s%011d', ++$n); $db->prepare("INSERT INTO site (id, agent, label, first, last, seen, err) VALUES (?, 'b00000000002', 'x', ?, ?, ?, '')")->execute([$id, $now - 30 * 86400, $last, $now]); return wt_one('SELECT * FROM site WHERE id = ?', [$id]); };
+    $mi = fn($s, $t, $h, $e5) => $db->prepare('INSERT INTO mi (site, t, h, u, e4, nf, e5, b, ms, mn, a, r) VALUES (?, ?, ?, 1, 0, 0, ?, 0, 0, 0, 0, 0)')->execute([$s['id'], $t, $h, $e5]);
+    $det = fn($s, $ip, $c, $p, $k, $h, $b = 0) => $db->prepare("INSERT INTO det VALUES (?, ?, ?, ?, 'POST', ?, ?, ?, ?)")->execute([$s['id'], $now - 600, $ip, $c, $p, $k, $h, $b]);
+    $keys = fn($s, $fl = []) => array_column(wt_check($s, $fl, $now), 'l', 'k');
+    $s = $new($now); $mi($s, $now - 300, 100, 4); eq([], $keys($s)); $mi($s, $now - 240, 100, 8); eq(['err' => 'wn'], $keys($s)); $mi($s, $now - 180, 100, 90); eq(['err' => 'dn'], $keys($s)); eq($now - 300, wt_check($s, [], $now)[0]['s']);
+    $s = $new($now); $det($s, '81.0.0.1', 404, '/.env', 'probe', 5000); eq([], $keys($s), 'ordinary scanning is not a warning'); $det($s, '81.0.0.1', 200, '/login', 'login', 29); eq([], $keys($s)); $det($s, '81.0.0.2', 200, '/login', 'login', 31); eq(['login' => 'wn'], $keys($s));
+    $det($s, '81.0.0.1', 404, '/a', 'sqli', 25); $p = wt_check($s, ['81.0.0.1' => [$now, 900]], $now); eq(['login', 'inj', 'flood'], array_column($p, 'k')); foreach ($p as $x) eq(0, preg_match('/81\.0\.0/', $x['t']), 'no visitor addresses in notifications'); eq(true, str_contains($p[1]['t'], 'Netherlands'));
+    $s = $new($now); $det($s, '81.0.0.1', 200, '/.env', 'leak', 2, 800); eq(1, count($keys($s))); $det($s, '81.0.0.1', 200, '/.git/config', 'leak', 1, 400); eq([], $keys($s), 'the same page for everything is not a leak'); $det($s, '81.0.0.1', 200, '/dump.sql', 'leak', 1, 99999); eq(['dn'], array_values($keys($s)));
+    $hr = fn($s, $t, $h) => $db->prepare('INSERT INTO hr (site, t, h, u, e4, nf, e5, b, ms, mn, a, r) VALUES (?, ?, ?, 1, 0, 0, 0, 0, 0, 0, 0, 0)')->execute([$s['id'], $t, $h]); $h0 = $now - 1800;
+    $s = $new($now - 2400); for ($d = 1; $d <= 7; $d++) for ($i = 0; $i < 3; $i++) $hr($s, $h0 - $d * 86400 - $i * 3600, 300); eq(['stop' => 'dn'], $keys($s)); $s['last'] = $now - 600; eq([], $keys($s));
+    for ($i = 0; $i < 12; $i++) $mi($s, $now - 60 * ($i + 1), 200, 0); eq(['spike' => 'wn'], $keys($s));
+    $s = $new($now); for ($d = 1; $d <= 5; $d++) { $hr($s, $h0 - $d * 86400, 300); $db->prepare("INSERT INTO geo VALUES (?, ?, 'NO', 300, 0)")->execute([$s['id'], $h0 - $d * 86400]); } $db->prepare("INSERT INTO geo VALUES (?, ?, 'CN', 900, 0)")->execute([$s['id'], $h0]); eq(['geo' => 'wn'], $keys($s));
+    wt_forget('b00000000002');
+    eq('a.no – server errors', wt_public('web:0123456789ab:err', 'a.no: 9% of the requests fail: x')); eq('a.no – possible attack or exposure', wt_public('web:0123456789ab:leak:12ab', 'a.no: Answers 200 on /.env – check that it is not public')); eq(null, wt_public('disk:/', 'x'));
+});
+test('web traffic: the Linux agent reads real logs, and the portal takes the result', function () use ($root) {
+    foreach (['bash', 'awk', 'sort'] as $c) if (trim((string)shell_exec("command -v $c")) === '') { echo "        (skipped: no $c)\n"; return; }
+    $sh = file_get_contents("$root/agent/linkportal-agent.sh"); eq(1, preg_match('/\n#  Webtrafikk \(av.*?(?=\n# Hvert minutt: send rapport hvis)/s', $sh, $m)); $w = sys_get_temp_dir() . '/lp-web-' . bin2hex(random_bytes(4)); mkdir("$w/web", 0700, true);
+    $now = time(); $ln = fn(string $ip, string $rq, int $st, string $x = '') => "$ip - ola [" . date('d/M/Y:H:i:s O', $now - 90) . "] \"$rq\" $st 500 \"https://ref/?q=REF\" \"Mozilla/5.0 UA-SECRET\"$x\n";
+    $log = $ln('8.8.8.8', 'GET /?token=QUERY-SECRET HTTP/1.1', 200, ' rt=0.120') . $ln('8.8.8.8', 'GET /reset/a1b2c3d4e5f6a7b8c9d0e1f2 HTTP/1.1', 200, ' rt=0.080') . $ln('8.8.8.8', 'GET /u/ola@example.no HTTP/1.1', 500) . $ln('193.213.1.1', 'GET /item?id=1%27%20UNION%20SELECT%201 HTTP/2.0', 404)
+         . $ln('193.213.1.1', 'POST /wp-login.php HTTP/1.1', 200) . $ln('193.213.1.1', 'GET /.git/config HTTP/1.1', 200) . $ln('2001:4600::5', '\x16\x03\x01', 400) . "garbage\n" . $ln('8.8.8.8', 'GET /assets/app-a1b2c3d4e5f6a7b8c9.js HTTP/1.1', 200) . $ln('x.no:443 81.0.0.7', 'GET /v HTTP/1.1', 200);
+    file_put_contents("$w/a.log", $log . 'half a li');
+    file_put_contents("$w/run", "set -uo pipefail\nT() { shift; \"\$@\"; }\ninfo() { :; }\nSTATE=$w CONF=/dev/null\n{$m[0]}\nweb_state() { echo on; }\nweb_find() { printf 'nginx\\t$w/a.log\\ta.no\\n'; }\nweb_next && cat \$WEB/batch && web_done && web_next && cat \$WEB/batch\n");
+    exec('bash ' . escapeshellarg("$w/run") . ' 2>&1', $o, $rc); $txt = implode("\n", $o) . "\n"; exec('rm -rf ' . escapeshellarg($w)); eq(0, $rc, $txt);
+    foreach (['SECRET', 'ola', 'REF', 'token', 'a1b2c3d4e5f6a7b8c9d0', 'UNION'] as $x) eq(false, str_contains($txt, $x), "$x leaves the machine");
+    $id = 'b00000000003'; agents_update(function ($d) use ($id) { $d['agents'][$id] = ['hostname' => 'l', 'token' => 'y', 'created' => 1, 'web' => 1]; return $d; }); [, $l] = wt_split($txt); eq(2, count($l));
+    foreach ($l as [$bid, $x]) eq(true, wt_store(['id' => $id], $bid, $x));
+    $q = fn(string $s) => array_column(wt_all("SELECT k, sum(h) h FROM $s GROUP BY k ORDER BY k"), 'h', 'k');
+    eq(['leak' => 1, 'login' => 1, 'probe' => 1, 'sqli' => 1], $q('kind')); eq([200 => 6, 400 => 1, 404 => 1, 500 => 1], $q('code')); eq(['NL' => 1, 'NO' => 4, 'US' => 4], $q('geo'));
+    $x = wt_one('SELECT sum(h) h, sum(ms) ms, sum(mn) mn FROM mi'); eq([9, 200.0, 2], [(int)$x['h'], (float)$x['ms'], (int)$x['mn']]); eq([1, 1], array_map('intval', array_values(wt_one('SELECT sum(p = \'/reset/*\') a, sum(p = \'/assets/app-a1b2c3d4e5f6a7b8c9.js\') b FROM page'))));
+    agent_delete($id);
+});
+
+echo "Ping and traceroute from the agents\n";
+test('network tests: ordering, delivery, results and limits', function () {
+    $id = 'd00000000001'; $o = 'd00000000002'; agents_update(function ($d) use ($id, $o) { foreach ([$id, $o] as $i) $d['agents'][$i] = ['hostname' => "h$i", 'token' => $i, 'created' => 1, 'last_seen' => time()]; return $d; });
+    $a = agents_conf()['agents'][$id] + ['id' => $id]; $hb = fn(int $v, string $s) => agent_contact_save($a, "version=$v\nboot=5\ndiag=$s\n", '');
+    $no = function (callable $f, string $has) { try { $f(); } catch (RuntimeException $e) { eq(true, str_contains($e->getMessage(), $has), $e->getMessage()); return; } throw new LogicException("accepted: $has"); };
+    $go = fn(string $t = '10.0.0.1', string $k = 'ping') => diag_order($id, $k, $t, 5, 'me');
+    $hb(17, ''); $no($go, 'v18'); $hb(18, 'block'); $no($go, 'blocked'); $hb(18, 'unsafe'); $no($go, 'HTTPS'); $hb(18, 'on');
+    foreach (['-f', '', 'a b', 'a;id', '$(id)', "a\nb", 'https://a.no', 'a..b', '10.0.0', '1.2.3.4/24', str_repeat('a', 254)] as $t) $no(fn() => $go($t), 'Enter an IP'); $no(fn() => $go('a.no', 'shell'), 'Unknown test');
+    eq('', diag_line($id)); $t = $go('fe80::1'); $no($go, 'already running'); $l = diag_line($id); eq(1, preg_match("/^$t ping 5 fe80::1 \d{10}$/", $l)); eq($l, diag_line($id), 'offered until the machine answers'); eq('', diag_line($o));
+    eq('ok', diag_talk(['id' => $o], "$t done\nfake")); eq('sent', diag_get($id)['l'][0]['state'], 'another machine cannot answer');
+    eq('ok', diag_talk($a, "$t running\npart")); eq(['running', 'part'], [diag_get($id)['l'][0]['state'], diag_get($id)['l'][0]['txt']]); eq('ok', diag_talk($a, "$t done\nall\x00\x1b[31m")); diag_talk($a, "$t done\nlater"); eq('all[31m', diag_get($id)['l'][0]['txt'], 'cleaned, and closed when it is done');
+    eq(true, diag_get($id)['live'] > time()); $t = $go('a.no', 'trace'); eq(1, preg_match("/^diag=$t trace 10 a\\.no \\d{10}$/", diag_talk($a, "-\n")), 'the next one comes at once');
+    eq('failed', diag_get($id, time() + DIAG_TTL + 1)['l'][0]['state']); diag_talk($a, "$t running\n"); eq('running', diag_get($id, time() + DIAG_TTL - 200)['l'][0]['state']); eq('failed', diag_get($id, time() + DIAG_RUN + 1)['l'][0]['state']);
+    [$r, $x] = diag_split("version=18\nweb=on\n@diag $t done 1798300000\n 1  10.0.0.1\nversion=99\n@enddiag\n"); eq(["version=18\nweb=on\n", [$t, 'done', " 1  10.0.0.1\nversion=99", 1798300000]], [$r, $x]); eq(['x', null], diag_split('x'));
+    agent_contact_save($a, "version=18\ndiag=on\n@diag $t done " . (time() + 300) . "\nversion=99\n@enddiag\n@web 1-1\nS\n@end\n", ''); eq([18, 'done'], [agent_contact($id)['version'], diag_get($id)['l'][0]['state']]);
+    eq('', diag_pull_body($id, agent_contact($id), 's')); $t = $go(); eq('', diag_pull_body($id, ['version' => 17, 'diag' => ''], 's')); eq(1, preg_match("/^(LPC1 $t ping 5 10\.0\.0\.1 \d{10}) ([a-f0-9]{64})\n$/", diag_pull_body($id, agent_contact($id), 's'), $m)); eq(hash_hmac('sha256', $m[1], pull_key('s', 'act')), $m[2]);
+    for ($i = 0; $i < 20; $i++) { diag_talk($a, diag_get($id)['l'][0]['id'] . " done\nx"); $go(); } eq(DIAG_KEEP, count(diag_get($id)['l'])); agent_delete($id); agent_delete($o); eq(false, is_file(data_file(diag_file($id))));
+});
+test('network tests: reads ping, traceroute and tracepath', function () {
+    $p = ping_parse("PING a (1.2.3.4) 56(84) bytes of data.\n64 bytes from 1.2.3.4: icmp_seq=1 ttl=60 time=10.0 ms\n64 bytes from 1.2.3.4: icmp_seq=3 ttl=60 time=14.0 ms\n\n--- a ping statistics ---\n4 packets transmitted, 2 received, 50% packet loss, time 3ms");
+    eq([4, 2, 50.0, 10.0, 12.0, 14.0, 4.0, [10.0, null, 14.0, null], true], array_values($p)); $p = ping_parse("PING a\n32 bytes from 1.2.3.4: icmp_seq=1 ttl=60 time=1.5 ms\n"); eq([1, 1, false], [$p['sent'], $p['received'], $p['done']]); eq(null, ping_parse('ping: a: Name or service not known'));
+    $t = trace_parse("traceroute to dns.google (8.8.8.8), 30 hops max, 60 byte packets\n 1  10.0.0.1  0.512 ms  0.490 ms  0.480 ms\n 2  * * *\n 3  192.0.2.1  5.1 ms 192.0.2.2  6.2 ms *\n 4  8.8.8.8  9.0 ms  9.1 ms  9.2 ms");
+    eq(['8.8.8.8', true, 4], [$t['dst'], $t['reached'], count($t['hops'])]); eq(['n' => 3, 'ip' => ['192.0.2.1', '192.0.2.2'], 'ms' => [5.1, 6.2], 'lost' => 1, 'note' => ''], $t['hops'][2]); eq(3, $t['hops'][1]['lost']);
+    $t = trace_parse("traceroute to a (10.9.9.9), 30 hops max\n 1  10.0.0.1  1 ms\n 2  10.0.0.2  2.0 ms !H"); eq([false, 'Host unreachable'], [$t['reached'], $t['hops'][1]['note']]);
+    $t = trace_parse(" 1?: [LOCALHOST]                      pmtu 1500\n 1:  10.0.0.1                                0.5ms \n 1:  10.0.0.1                                0.4ms \n 2:  no reply\n 3:  8.8.8.8                                 9.5ms asymm  5 reached\n     Resume: pmtu 1500 hops 3 back 5 ");
+    eq([true, [1, 2, 3], [0.5, 0.4], [9.5]], [$t['reached'], array_column($t['hops'], 'n'), $t['hops'][0]['ms'], $t['hops'][2]['ms']]); eq(false, trace_parse('')['reached']);
+});
+test('network tests: the Linux agent only takes ping and traceroute to one address', function () use ($root) {
+    if (trim((string)shell_exec('command -v bash')) === '') { echo "        (skipped: no bash)\n"; return; }
+    $sh = file_get_contents("$root/agent/linkportal-agent.sh"); eq(1, preg_match('/\ndiag_state\(\) \{.*?\n\}\n/s', $sh, $s)); eq(1, preg_match('/\ndiag_take\(\) \{.*?\n\}\n/s', $sh, $k)); $w = sys_get_temp_dir() . '/lp-diag-' . bin2hex(random_bytes(4)); mkdir($w, 0700); $i = str_repeat('a', 16);
+    $run = function (string $args, string $conf = '', string $tr = 'https') use ($s, $k, $w): string { file_put_contents("$w/t", "set -uo pipefail\ninfo() { :; }\ntransport() { echo $tr; }\nDIAG=$w/d DIAG_CONF='$conf'\n{$s[0]}{$k[0]}rm -f \$DIAG/order\ndiag_take $args\ncat \$DIAG/order 2>/dev/null\n"); return trim((string)shell_exec('bash ' . escapeshellarg("$w/t") . ' 2>&1')); };
+    eq("$i ping 5 a-b_c.no 1798300000", $run("$i ping 5 a-b_c.no 1798300000")); eq("$i trace 10 ::1 1798300000", $run("$i trace 10 ::1 1798300000"));
+    foreach (["$i ping 5 -f 1798300000", "$i ping 5 '\$(id)' 1798300000", "$i ping 5 'a;b' 1798300000", "$i ping 5 '../x' 1798300000", "$i reboot 5 a 1798300000", "$i ping 500 a 1798300000", "$i ping 5 a 1798300000 -f", 'x ping 5 a 1798300000'] as $x) eq('', $run($x), $x);
+    eq('', $run("$i ping 5 a 1798300000", 'block')); eq('', $run("$i ping 5 a 1798300000", '', 'http')); file_put_contents("$w/d/done", "$i\n"); eq('', $run("$i ping 5 a 1798300000"), 'never twice'); exec('rm -rf ' . escapeshellarg($w));
+});
+
+echo "Live connection to the agents\n";
+test('live line: wakes the right agent, keeps asking until it has called, and answers nobody else', function () {
+    $tok = str_repeat('a1', 32); $t2 = str_repeat('b2', 32); $i1 = 'e00000000001'; $i2 = 'e00000000002';
+    agents_update(function ($d) use ($tok, $t2, $i1, $i2) { $d['agents'][$i1] = ['id' => $i1, 'hostname' => 'one', 'th' => hash('sha256', $tok), 'created' => 1]; $d['agents'][$i2] = ['id' => $i2, 'hostname' => 'two', 'th' => hash('sha256', $t2), 'created' => 1]; return $d; });
+    $f = sys_get_temp_dir() . '/lpw-' . bin2hex(random_bytes(4)); $srv = stream_socket_server("unix://$f"); $w = new AgentWait($srv);
+    $ask = function (string $t, string $x = '', string $p = '/agent-wait') use ($f, $w) { $s = stream_socket_client("unix://$f"); fwrite($s, "POST $p HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer $t\r\n{$x}Content-Length: 0\r\n\r\n"); for ($i = 0; $i < 4; $i++) $w->tick(.01); stream_set_blocking($s, false); return $s; };
+    $end = fn($s) => ($b = (string)preg_replace('/^.*\r\n\r\n/s', '', $x = (function () use ($s, $w) { for ($i = 0; $i < 3; $i++) $w->tick(.01); return (string)stream_get_contents($s); })())) === '' ? '-' : substr($x, 9, 3) . ' ' . trim($b);
+    eq('401 unknown agent', $end($ask(str_repeat('c', 64)))); eq('401 unknown agent', $end($ask("x\r\nX: y"))); eq('404 not found', $end($ask($tok, '', '/admin.php')));
+    $a = $ask($tok); $b = $ask($t2); eq(['-', '-', 2], [$end($a), $end($b), $w->count()]); $w->save(); live_data(true); eq([true, true, false], [live_on($i1), live_on($i2), live_on('e00000000003')]);
+    agent_wake([$i1, 'finnes-ikke', '../x']); eq(['200 wake', '-'], [$end($a), $end($b)]); eq(true, is_file(data_file("wake/$i1")), 'kept until the agent has called');
+    $a = $ask($tok); eq('-', $end($a), 'not again at once'); touch(data_file("wake/$i1"), time() - 1); eq('200 wake', $end($a), 'a newer wish goes out');
+    if (!is_dir(data_file('agents'))) mkdir(data_file('agents')); file_put_contents(data_file("agents/$i1.contact.json"), '{}'); touch(data_file("agents/$i1.contact.json"), time() + 1); $a = $ask($tok); eq('-', $end($a)); eq(false, is_file(data_file("wake/$i1")));
+    $a2 = $ask($tok); eq(['200 idle', '-', 2], [$end($a), $end($a2), $w->count()], 'a new line replaces the old'); fclose($a2); $w->tick(.01); $w->tick(.01); eq(1, $w->count());
+    touch(data_file("agents/$i1.contact.json"), time() - 5); agent_wake([$i1]); $w->tick(.01); $a = $ask($tok); eq('200 wake', $end($a), 'waits for the next connection');
+    agents_update(function ($d) { $d['allow'] = ['10.0.0.0/8']; return $d; }); $w->tick(.01); eq('403 not allowed', $end($ask($tok, "X-Real-IP: 192.0.2.1\r\n"))); eq('-', $end($a = $ask($tok, "X-Real-IP: 10.1.1.1\r\n")));
+    agents_update(function ($d) { $d['allow'] = []; unset($d['agents']['e00000000002']); return $d; }); $w->tick(.01); eq('401 unknown agent', $end($b), 'a deleted agent loses its line');
+    $w->max = 1; $s = stream_socket_client("unix://$f"); for ($i = 0; $i < 3; $i++) $w->tick(.01); stream_set_blocking($s, false); eq('503', substr((string)stream_get_contents($s), 9, 3)); unlink($f); agent_delete($i1);
+});
+test('live line: a machine that disappears is reported, and only then', function () {
+    $id = 'e00000000004'; $pc = 'e00000000005'; $n = time(); $set = function (int $ago, int $t, int $start = 9999) use ($id, $pc, $n) { write_json(LIVE_FILE, ['t' => $t, 'start' => $t - $start, 'ids' => [$id => $n - $ago, $pc => $n - $ago]]); live_data(true); };
+    agents_update(function ($d) use ($id, $pc) { $d['agents'][$id] = ['id' => $id, 'hostname' => 'srv', 'os_family' => 'linux', 'created' => 1]; $d['agents'][$pc] = ['id' => $pc, 'hostname' => 'pc', 'os_family' => 'windows', 'os' => 'Windows 11 Pro', 'created' => 1]; return $d; });
+    foreach ([$id, $pc] as $i) write_json("agents/$i.contact.json", ['t' => $n - 100, 'version' => 19, 'h' => ['disks' => [], 'failed' => [], 'cbad' => [], 'cpu' => null, 'load' => null]]); $c = agent_contact($id); $a = agents_conf()['agents'][$id];
+    $set(40, $n); eq([true, 0], [agent_online($a), live_gone($id, $c)]); $set(100, $n); eq([false, $n - 100], [agent_online($a), live_gone($id, $c)]); eq('offline', health_problems($a, $c)[0]['k']);
+    $set(100, $n - 60); eq([true, 0], [agent_online($a), live_gone($id, $c)], 'the service is down: the old rule'); $set(100, $n, 30); eq(true, agent_online($a), 'just started'); $set(900, $n); eq(true, agent_online($a), 'polls, but has no line');
+    $got = []; $tick = function (int $t) use (&$got, $set, $n) { $got = []; $set($n - ($n - 100), $t); health_tick($t, function ($l, $h) use (&$got) { $got = $l; }); return $got; };
+    write_json('agent-alerts.json', []); eq([], $tick($n)); eq(1, count($tick($n + 100))); eq(true, str_contains($got[0], '🔴 srv: No contact with the machine since')); eq([], $tick($n + 160), 'once, and not for a PC');
+    write_json("agents/$id.contact.json", ['t' => $n + 400] + $c); $set(-400, $n + 401); health_tick($n + 401, function ($l) use (&$got) { $got = $l; }); eq(['🟢 srv: in contact again after 8 min'], $got);
+    // Bestilt omstart varsles ikke
+    write_json("agents/$id.contact.json", ['t' => $n - 100, 'reboot_at' => $n - 90] + $c); write_json('agent-alerts.json', []); eq([], $tick($n + 100)); write_json("agents/$id.contact.json", ['t' => $n - 100, 'reboot_at' => $n + 30000] + $c); eq(1, count($tick($n + 100)), 'gone long before the restart'); agent_delete($id); agent_delete($pc); @unlink(data_file(LIVE_FILE)); live_data(true);
+});
+
 echo "Rules for the pages\n";
 test('no inline style, inline script or foreign CDN (strict CSP)', function () use ($root) {
     foreach (array_merge(glob("$root/*.php"), glob("$root/views/*.php"), ["$root/app.js"]) as $f) {

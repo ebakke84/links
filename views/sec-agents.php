@@ -30,7 +30,7 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
   <div class="ah-title">
     <span class="dot <?= $online ? 'up' : ($pull && !$d && !$contact ? 'warn' : 'down') ?>"></span>
     <div>
-      <h2><?= h(agent_display($ag)) ?> <span class="tag"><?= ($ag['os_family'] ?? '') === 'windows' ? 'Windows' : 'Linux' ?></span></h2>
+      <h2><?= h(agent_display($ag)) ?> <span class="tag"><?= ($ag['os_family'] ?? '') === 'windows' ? 'Windows' : 'Linux' ?></span><?php if (live_on($aid)): ?> <span class="tag ok-t" title="The machine holds a connection open to the portal, so it answers within seconds">Live</span><?php endif; ?></h2>
       <div class="muted small"><?= h($m['os_name'] ?? '') ?> · last contact <?= h($ago(agent_last_contact($ag))) ?> · last report <?= h($ago($ag['last_seen'] ?? 0)) ?><?= !empty($contact['boot']) ? ' · booted ' . h(date('d.m H:i', (int)$contact['boot'])) : '' ?><?= !empty($d['processing']) ? ' · computing findings …' : '' ?></div>
     </div>
     <form method="post" class="name-form ah-rename"><?= csrf_field() ?><input type="hidden" name="a" value="agent_rename"><input type="hidden" name="t" value="agents"><?= $hid ?>
@@ -40,7 +40,7 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
       <?php if ($pull && !$d && !$contact): ?><span class="small muted">Not installed yet – follow the steps below.</span>
       <?php elseif ($pend): ?><span class="dot wn pulse"></span><span id="agent-live" class="small">Waiting for the agent …</span>
       <?php else: ?><form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="agent_check"><input type="hidden" name="t" value="agents"><?= $hid ?>
-        <button class="btn small primary" title="The agent sends a new report within <?= $pull ? '2–4' : '1–2' ?> minutes">⟳ Check now</button></form><?= help('Asks the agent to send a new report right away, instead of waiting for the next hour. Useful right after you have updated the machine. On Linux the agent also refreshes the package lists first (apt-get update, or dnf --refresh), unless that was done in the last 10 minutes; Windows always asks Windows Update directly. The agent asks the portal every minute (Windows: every 2 minutes), so it takes 1–2 minutes. The page updates by itself.') ?><?php endif; ?>
+        <button class="btn small primary" title="The agent sends a new report <?= live_quick($aid) ? 'at once' : 'within ' . ($pull ? '2–4' : '1–2') . ' minutes' ?>">⟳ Check now</button></form><?= help('Asks the agent to send a new report right away, instead of waiting for the next hour. Useful right after you have updated the machine. On Linux the agent also refreshes the package lists first (apt-get update, or dnf --refresh), unless that was done in the last 10 minutes; Windows always asks Windows Update directly. The agent asks the portal every minute (Windows: every 2 minutes), so it takes 1–2 minutes. The page updates by itself.') ?><?php endif; ?>
     </div>
   </div>
   <?php $av = max($av, (int)($contact['version'] ?? 0));
@@ -76,7 +76,7 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
 <?php if ($pull): $ps = pull_state($aid); $pp = $ag['pull']; $open = !$ps['ok']; $isWin = ($ag['os_family'] ?? '') === 'windows'; $hidP = $hid . '<input type="hidden" name="t" value="agents">' . csrf_field();
   $signBad = agent_signing()['on'] && !agent_signing()['ok']; ?>
 <div class="card" id="pull">
-  <h2>The portal connects to this agent <?= help('The portal contacts the agent every minute, through a port forward in the firewall where the server is. The agent never contacts the portal. The content is encrypted, and both sides prove who they are with a key that only this agent and the portal have. Anyone else who connects gets no answer.') ?></h2>
+  <h2>The portal connects to this agent <?= help('The portal contacts the agent every minute, and at once when you press something here, through a port forward in the firewall where the server is. The agent never contacts the portal. The content is encrypted, and both sides prove who they are with a key that only this agent and the portal have. Anyone else who connects gets no answer.') ?></h2>
   <p class="small"><span class="dot <?= $ps['error'] !== '' && !$open ? 'down' : ($open ? 'warn' : 'up') ?>"></span>
     <span class="mono"><?= h($pp['host']) ?></span> port <b><?= (int)$pp['port'] ?></b> → port <b><?= (int)$pp['lport'] ?></b> on the server
     · <?= $ps['ok'] ? 'last answer ' . h($ago($ps['ok'])) : 'no answer yet' ?><?= $ps['tried'] ? ' · last tried ' . h($ago($ps['tried'])) : '' ?></p>
@@ -108,7 +108,7 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
 </div>
 <?php endif; ?>
 <?php if (!$pull || $d): // ikke satt opp ennå: ingenting å vise under ?>
-<nav class="seg subnav ops-jump" aria-label="On this page"><a href="#health">Health</a><a href="#actions">Actions</a><a href="#funn">Findings</a><a href="#auto">Updates</a><?php if (!empty($rp['containers'])): ?><a href="#containers">Containers</a><?php endif; ?><a href="#changes">What changed</a></nav>
+<nav class="seg subnav ops-jump" aria-label="On this page"><a href="#health">Health</a><a href="#actions">Actions</a><a href="#funn">Findings</a><a href="#auto">Updates</a><?php if (!empty($rp['containers'])): ?><a href="#containers">Containers</a><?php endif; ?><a href="#changes">What changed</a><?php if (wt_want($ag)): ?><a href="?t=traffic">Web traffic</a><?php endif; ?><?php if (($contact['diag'] ?? '') === 'on'): ?><a href="index.php?from=<?= h($ag['id']) ?>#tools/agent">Ping &amp; traceroute</a><?php endif; ?></nav>
 <?php ops_health_card($ag, $contact); ops_actions_card($ag, $contact, $d); ?>
 
 <div class="sev-tiles">
@@ -323,7 +323,7 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
   <div class="card-head">
     <h2>Machines <span class="muted">– <?= count($list) ?></span></h2>
     <a class="muted small" href="?t=agents&amp;add=1#allow" title="Which networks the agents can report from">Allowed networks: <?= $allowNow ? h(implode(', ', array_slice($allowNow, 0, 3)) . (count($allowNow) > 3 ? ' …' : '')) : 'all' ?></a>
-    <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="agent_check"><input type="hidden" name="t" value="agents"><input type="hidden" name="id" value="all"><button class="btn small" title="All agents (v2+) send a new report within 1–2 minutes">⟳ Check all</button></form><?= help('Asks all agents (v2 and newer) to send a new report within a couple of minutes.') ?>
+    <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="agent_check"><input type="hidden" name="t" value="agents"><input type="hidden" name="id" value="all"><button class="btn small" title="All agents send a new report now">⟳ Check all</button></form><?= help('Asks all agents to send a new report. Machines with a live connection start at once, the others within a couple of minutes.') ?>
     <?php if (!$adding): ?><a class="btn primary small" href="?t=agents&amp;add=1"><svg class="i"><use href="#i-plus"/></svg> Add agent</a><?php endif; ?>
   </div>
   <table class="list admin agents tt" data-filter="Filter machines: name, OS, IP …">

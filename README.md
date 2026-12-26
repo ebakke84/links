@@ -26,7 +26,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `status.php`, `bin/status-collect.php`, `views/adm-status.php` | Admin → Status: jobber og tjenester under panseret (systemd: `linkportal-status.timer`, hvert minutt) |
 | `security.php` | Sikkerhet: samlet sårbarhetsoversikt – funn, enheter, nettverksskann, agenter, rapport og innstillinger |
 | `sec_core.php`, `sources/` | Rammeverket bak Sikkerhet (funndatabase, enheter, frister, KEV/EPSS, varsler) og kildene som fyller det – se `sources/README.md` |
-| `views/` | Fanene Network scan (`sec-net.php`) og Agents (`sec-agents.php`) i Security |
+| `views/` | Fanene i Security: Network scan (`sec-net.php`), Web services (`sec-web.php`), Web traffic (`sec-traffic.php`) og Agents (`sec-agents.php`) |
 | `bin/sec-maint.php` | Vedlikehold av Sikkerhet hver time (systemd: `linkportal-sec.timer`) |
 | `monitor.php`, `bin/mon-check.php` | Overvåking fra serveren: ping, TCP, HTTP/HTTPS, avhengigheter og vedlikeholdsvinduer (systemd: `linkportal-mon.timer`, hvert minutt) |
 | `fleet.php` | Fleet: alt utstyr fra alle plattformer i én liste, og hva som er stjernemerket (★) til forsiden |
@@ -44,6 +44,10 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `fgt_vulns.php` | Kjente CVE-er i FortiOS (NVD) som kilde i Sikkerhet |
 | `unifi.php`, `bin/unifi-collect.php` | UniFi-kontrollere: forsidekort, enheter i overvåkingen og fastvarefunn (systemd: `linkportal-unifi.timer`) |
 | `agent_health.php`, `agent_docker.php`, `agent_changes.php`, `agent_actions.php`, `views/agent-ops.php` | Helse og varsler, containere, endringslogg og handlinger for maskinene med agent |
+| `webtraffic.php`, `views/sec-traffic.php` | Security → Web traffic: trafikk, status, angrepstegn og drill-ned for nettsidene på maskinene med agent (egen database `web.db`) |
+| `geoip.php`, `vendor/world.json` | Land og nettverk for IP-adresser fra DB-IP Lite, slått opp lokalt, og verdenskartet (Natural Earth, public domain) |
+| `agent_live.php`, `bin/agent-wait.php` | Den åpne linjen til agentene, så de svarer med en gang (systemd: `linkportal-wait.service`) |
+| `agent_diag.php` | Ping og traceroute fra en maskin med agent (NetOps & Tools) |
 | `agent_auto.php` | Tolker innstillingene for automatiske oppdateringer fra agentene |
 | `agent_pull.php`, `bin/agent-pull.php` | Agenter portalen kobler til selv, hvert minutt (systemd: `linkportal-agent-pull.timer`, og `.path` ved «Check now» og «Test connection») |
 | `agent.php`, `agents.php`, `vuln.php` | Mottak fra agentene, behandling av rapporter (OSV.dev) og felles funksjoner for funn |
@@ -262,10 +266,11 @@ Skriptet har de samme kontrollene som UniFi Spec og stopper med en forklaring **
 | Kode | `/var/www/linkportal`, bare appfilene, eid av root og skrivebeskyttet (644/755) |
 | Data | `/var/lib/linkportal` (750, `linkportal`): `links.json`, `settings.json`, `backups/`, `sessions/`, `oui.csv`, og etter hvert agenter, overvåking, Sikkerhet, FortiGate-historikk og systemlogg (`log/`) |
 | PHP-FPM | Egen pool med `open_basedir`. `exec` er på, fordi ping og nslookup trenger den. `shell_exec`, `system`, `proc_open`, `popen` o.l. er av. Det samme er `display_errors`, `allow_url_fopen` og filopplasting. |
-| nginx | Egen fil `sites-available/linkportal`. **Bare** `index.php`, `api.php`, `admin.php`, `security.php`, `agent.php` (og agentskriptene og CA-en ved selvsignert), `style.css`, `app.js`, `theme.js`, `vendor/diff.min.js`, `manifest.webmanifest` og app-ikonene kan nås, og alt annet gir 404. App-ikonene (bare bilder) hentes uten basic auth, fordi telefonen ikke logger inn når den lager ikonet. Sikkerhetsheadere og HSTS (ved SSL), rate limiting på API og admin, og access-logg uten query-string. |
+| nginx | Egen fil `sites-available/linkportal`. **Bare** `index.php`, `api.php`, `admin.php`, `security.php`, `agent.php`, `/agent-wait` (og agentskriptene og CA-en ved selvsignert), `style.css`, `app.js`, `theme.js`, `vendor/diff.min.js`, `manifest.webmanifest` og app-ikonene kan nås, og alt annet gir 404. App-ikonene (bare bilder) hentes uten basic auth, fordi telefonen ikke logger inn når den lager ikonet. Sikkerhetsheadere og HSTS (ved SSL), rate limiting på API og admin, og access-logg uten query-string. |
 | Basic auth | `/etc/nginx/linkportal.htpasswd` (SHA-512, root:www-data 640) |
 | Logrotate | `/etc/logrotate.d/linkportal` for PHP-feilloggen |
 | systemd-timere | `linkportal-mon.timer` (overvåking, hvert minutt), `linkportal-status.timer` (status til Admin → Status, hvert minutt), `linkportal-fgt.timer` (FortiGate, hvert minutt), `linkportal-unifi.timer` (UniFi, hvert minutt – henter etter intervallet i Admin → UniFi), `linkportal-backup.timer` (full backup, hver natt), `linkportal-offsite.timer` (kopi til en annen maskin, hver natt – gjør ingenting før det er slått på i Admin → Data), `linkportal-sec.timer` (Sikkerhet, hver time, og nettjenestene én gang i døgnet), `linkportal-tls-renew.timer` (bare med `--tls selfsigned`, hver uke) og skannerens timere (bare med `--scanner`). Se alle med `systemctl list-timers 'linkportal-*'`. |
+| systemd-tjeneste | `linkportal-wait.service` holder linjen til agentene åpen. Den kjører som portalens bruker, uten nettverk, og nås bare av nginx over `/run/linkportal-wait/wait.sock` (mappa lages av `/etc/tmpfiles.d/linkportal-wait.conf`). |
 | Kontroll | Til slutt sjekker skriptet at interne filer og datafiler **ikke** kan nås, og at siden krever innlogging. |
 
 ---
@@ -502,8 +507,8 @@ iwr https://portal/agent/linkportal-agent.ps1 -UseBasicParsing -OutFile $env:TEM
 powershell -ExecutionPolicy Bypass -File $env:TEMP\lpa.ps1 -Install -Url https://portal -Key NØKKEL
 ```
 
-- Linux: `/usr/local/sbin/linkportal-agent`, `/etc/linkportal-agent.conf` (600), `linkportal-agent.timer` (hvert minutt; cron hvis systemd mangler) og en apt-hook i `/etc/apt/apt.conf.d/99linkportal-agent`.
-- Windows: `C:\ProgramData\LinkPortalAgent` (bare SYSTEM og administratorer har tilgang) og den planlagte oppgaven «Link Portal Agent» som SYSTEM hvert 2. minutt.
+- Linux: `/usr/local/sbin/linkportal-agent`, `/etc/linkportal-agent.conf` (600), `linkportal-agent.timer` (hvert minutt; cron hvis systemd mangler), `linkportal-agent-wait.service` (den åpne linjen) og en apt-hook i `/etc/apt/apt.conf.d/99linkportal-agent`.
+- Windows: `C:\ProgramData\LinkPortalAgent` (bare SYSTEM og administratorer har tilgang) og de planlagte oppgavene «Link Portal Agent» (hvert 2. minutt), «Link Portal Agent live line» (går hele tiden) og «Link Portal Agent report» (startes av den første), alle som SYSTEM.
 
 ### Automatiske oppdateringer på maskinene
 
@@ -564,9 +569,83 @@ powershell -ExecutionPolicy Bypass -File "C:\ProgramData\LinkPortalAgent\linkpor
 - På Debian/Ubuntu beholdes egne konfigurasjonsfiler, og ingen pakker fjernes. Loggen ligger i `/var/lib/linkportal-agent/action.log`. Maskinen startes ikke på nytt etter installasjonen.
 - **Alle som kan logge inn i Security, kan da bruke knappene.** Slå på signerte agentoppdateringer også: uten signering kan en portal på avveie uansett sende ny agentkode til maskinene.
 
+### Åpen linje til agentene
+
+Agenten (v19 og nyere) holder en forbindelse til portalen åpen. Trykker du på noe i portalen, får maskinen beskjed på den linjen og tar kontakt med en gang. Maskinen er da merket **Live**.
+
+- **Ingen porter åpnes på maskinene.** Det er fortsatt agenten som kobler ut til portalen, på samme adresse og port som før.
+- **Bare «ta kontakt nå» går over linjen.** Selve bestillingen hentes som ellers via `agent.php`, med de samme kontrollene.
+- Forespørselen holdes i 45 sekunder og fornyes. Får agenten ikke holdt linjen, for eksempel bak en streng proxy, spør den hvert minutt som før (Windows: hvert 2. minutt). `sudo linkportal-agent --status` viser det under *Live line*.
+- Inntil 900 agenter kan være på linjen samtidig. Resten spør hvert minutt.
+- Er portalen bak en annen proxy, må den tillate at `/agent-wait` venter i 60 sekunder på svar.
+
+**Varsel når en server blir borte:** når en maskin har vært av linjen i 3 minutter, varsles du gjennom kanalene under *Settings → Notifications*, og med en gang den er tilbake. Den vises også i *Needs a look*. Tiden (1–60 minutter eller av) velges i **Security → Settings → Server offline**. En omstart bestilt i portalen varsles ikke før det har gått 15 minutter, og vanlige Windows-PC-er varsles ikke. **Ignore** under *Health* slår det av for én maskin. Går hele portalen ned, varsles ingenting.
+
+Agenter portalen kobler til, har ikke linjen, men ser etter bestillinger hele tiden og svarer også i løpet av noen sekunder. De varsles som før (*Agent missing for*, i timer).
+
+### Ping og traceroute fra en agent
+
+**NetOps & Tools → Ping & traceroute via agent** kjører testen fra maskinen du velger, for eksempel for å se om en server på et kundenett når en adresse. Krever innlogging og agent v18. Lenken *Ping & traceroute* på siden til en agent åpner verktøyet med maskinen valgt.
+
+- **Ventetid:** testen starter etter et sekund eller to når maskinen er merket **Live** (se [Åpen linje](#åpen-linje-til-agentene)), litt mer på Windows og for agenter portalen kobler til. Uten åpen linje venter den første til agenten spør, altså inntil ett minutt på Linux og to på Windows, og så er maskinen tilkoblet i fem minutter.
+- **Traceroute** bruker ICMP. På Linux brukes `traceroute` hvis det er installert, ellers `tracepath`, ellers ping med økende TTL (da vises veien, men ikke svartiden til hvert ledd). Windows trenger ingenting ekstra.
+- Et ledd uten svar er vanlig og betyr sjelden feil. Eieren av nettet vises når landdatabasen er lastet ned (se [Webtrafikk](#webtrafikk-web-traffic)).
+- De 15 siste testene per maskin beholdes. Hvem som kjørte hva, står i systemloggen.
+
+**Sikkerhet:** testene endrer ingenting, så de krever ikke `--actions on`. Men den som er logget inn, kan se hva maskinene når på sine nett. Agenten godtar bare ping og traceroute mot én adresse eller ett navn, aldri kommandoer eller egne valg, og nekter over HTTP eller uten sjekket sertifikat. Slå det av for godt på en maskin med `sudo linkportal-agent --tests block` (`--tests allow` angrer; Windows: `-Tests block`).
+
+### Webtrafikk (Web traffic)
+
+**Security → Web traffic** viser om nettsidene på maskinene med agent er i bruk, feiler eller blir angrepet, og hvor trafikken kommer fra. Krever agent v17. Agenten leser tilgangsloggene til nginx og Apache (Linux) og IIS (Windows).
+
+Det er av som standard. Slå det på per maskin nederst på siden. Første gang tas inntil ett døgn av loggene med, så kurven har innhold etter et par minutter.
+
+| Status | Betyr |
+|---|---|
+| **Possible attack** | Én adresse med minst 30 innloggingsforsøk på 20 minutter (eller 100 til sammen), minst 20 forsøk på injeksjon, over 600 forespørsler i minuttet fra én adresse, eller svar 200 på en fil som aldri skal ut (`.env`, `.git`, databasekopi) |
+| **Failing** | Minst 5 % av forespørslene, og minst 10, ga serverfeil (5xx) siste kvarter |
+| **Stopped** | Ingen besøk på en halv time, på et tidspunkt der det har vært trafikk hver dag |
+| **Unusual traffic** | Over tre ganger den travleste timen siste to uker, eller et land som ellers ikke er innom, står for over 60 % |
+| **In use** / **Quiet** | Besøk siste time / ingen besøk siste time |
+
+Problemer som varer i 5 minutter, varsles som resten av helsen, og kan ignoreres per nettside. *Stopped* og *Unusual traffic* trenger minst tre dager med tall. Leting etter svake punkter (`wp-login`, phpMyAdmin og lignende) vises, men varsles ikke, for det skjer hele døgnet på alt som er åpent mot internett. På forsiden, som kan ses uten innlogging, står bare navnet på nettsiden og hva slags problem det er.
+
+**Drill-ned:** nettside → stolpe i kurven (dag, så time) → land, adresse, side, svarkode eller angrepstype. En adresse kan ses på tvers av alle nettsidene.
+
+**Dette vet den ikke:**
+
+- Den viser forsøk, ikke om de lyktes, og finner ikke angripere som oppfører seg som vanlige besøkende. Portalen blokkerer ingenting; det gjøres i brannmuren.
+- Land er som regel riktig, men VPN, Tor og skytjenester skjuler hvor folk er. Bak Cloudflare eller en annen proxy må webserveren logge den ekte adressen. Siden til nettsiden sier fra når det trengs, og viser oppsettet.
+- Listene over adresser og sider er de mest aktive per time. Summene er fullstendige.
+
+**Personvern:** besøkendes IP-adresser er personopplysninger.
+
+- Bare sammendrag forlater maskinen, aldri hele logglinjer. Alt etter `?`, brukernavn, nettleser og henvisning sendes aldri, og deler av adressen som ligner nøkler eller e-postadresser byttes med `*`.
+- Adresser og sider slettes etter 14 dager (3, 7, 14 eller 30 kan velges), summene uten adresser etter 90. De ligger i `web.db` i datamappen, som **ikke** er med i backupen.
+- Agenten nekter med HTTP eller uten sjekket sertifikat. `sudo linkportal-agent --web block` på maskinen gjør at portalen aldri kan slå det på (`--web allow` angrer; Windows: `-Web block`).
+
+**Logger som leses:** agenten finner dem selv fra oppsettet til nginx, Apache og IIS. `sudo linkportal-agent --web show` viser hvilke, og hva som ville blitt sendt. En logg til legges til med `sudo linkportal-agent --web-log NAVN=/sti/access.log` (Linux). Loggen må være i det vanlige formatet («combined») eller W3C for IIS; JSON, Caddy, Traefik og Nginx Proxy Manager støttes ikke.
+
+Svartid finnes i IIS fra før. I nginx og Apache må den legges til i loggformatet. Bytt ut den eksisterende `access_log`- eller `CustomLog`-linjen, ellers skrives hver forespørsel to ganger:
+
+```nginx
+log_format portal '$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent" rt=$request_time host=$host';
+access_log /var/log/nginx/access.log portal;
+```
+```apache
+LogFormat "%h %l %u %t \"%r\" %>s %O \"%{Referer}i\" \"%{User-Agent}i\" rtus=%D host=%v" portal
+CustomLog /var/log/apache2/access.log portal
+```
+
+`host=` skiller nettsider som deler samme logg.
+
+**Belastning:** 83 000 linjer (16 MB) tok under 2 sekunder på testmaskinen, og et vanlig minutt noen hundredeler. Det leses høyst 16 MB i minuttet på Linux, og 60 000 linjer eller 25 sekunder per gang på Windows; resten tas neste gang.
+
+**Land og nettverk** slås opp i databasene *IP to Country Lite* og *IP to ASN Lite* fra [DB-IP](https://db-ip.com) (CC BY 4.0), som lastes ned til `geo/` i datamappen og fornyes hver måned. Ingen adresser sendes ut. Serveren må nå `download.db-ip.com`. Lisensen krever lenken «IP Geolocation by DB-IP» på sidene som bruker dem.
+
 ### Når serveren ikke når portalen: portalen kobler til agenten
 
-Vanligvis kontakter agenten portalen. For enkelte servere kan du snu det: agenten lytter på én TCP-port, brannmuren der serveren står sender porten inn til den (NAT), og portalen kobler til hvert minutt. Andre agenter berøres ikke.
+Vanligvis kontakter agenten portalen. For enkelte servere kan du snu det: agenten lytter på én TCP-port, brannmuren der serveren står sender porten inn til den (NAT), og portalen kobler til hvert minutt, og med en gang når du trykker på noe. Andre agenter berøres ikke.
 
 1. **Security → Agents → Add agent → The portal connects to the agent.** Fyll inn navn, system, adressen portalen skal koble til (offentlig IP eller vertsnavn) og porten (forslag: 28443). «The agent answers only» er adressen *serveren* ser at portalen kommer fra, normalt den offentlige IP-en til nettet portalen står i.
 2. **Last ned installasjonsfilen** og kopier den til serveren. Den inneholder agenten og nøkkelen til denne ene serveren, så ikke del den. Den kan bare lastes ned til agenten har svart første gang.
@@ -632,7 +711,7 @@ Flere servere bak samme adresse trenger hver sin port utvendig. Porten på serve
 
 ### Feilsøking
 
-En agent regnes som **på nett** når portalen har hørt fra den de siste 10 minuttene. Agenten spør hvert minutt (Windows: annethvert) og sender samtidig versjon, når maskinen startet, siste rapport og siste feil. Full rapport sendes hver time. Omstarter, feil agenten melder og når kontakten kommer tilbake, havner i systemloggen (**Admin → System log**, kilde «Agenter»). Detaljsiden for agenten viser «sist kontakt», «sist rapport», når maskinen startet og siste feil.
+En agent med åpen linje regnes som borte etter halvannet minutt. Uten linje regnes den som **på nett** når portalen har hørt fra den de siste 10 minuttene. Agenten spør hvert minutt (Windows: annethvert) og sender samtidig versjon, når maskinen startet, siste rapport og siste feil. Full rapport sendes hver time. Omstarter, feil agenten melder og når kontakten kommer tilbake, havner i systemloggen (**Admin → System log**, kilde «Agenter»). Detaljsiden for agenten viser «sist kontakt», «sist rapport», når maskinen startet og siste feil.
 
 **Start alltid med `--status` på maskinen.** Den viser det meste i én oversikt:
 
@@ -732,8 +811,8 @@ Agentene kjører som root/SYSTEM og oppdaterer seg selv fra portalen. Med signer
 
 ### Sjekk nå og automatisk oppdatering
 
-- **Full rapport hver time.** Timeren starter agenten hvert minutt (Windows: hvert 2. minutt). Det meste av tiden gjør den bare en liten spørring: «skal jeg sende nå?». Samtidig sender den et livstegn, som portalen lagrer i en liten fil per agent (`agents/<id>.contact.json`).
-- **Sjekk nå:** knappen på en maskin (eller «Sjekk alle» i oversikten) ber agenten sende ny rapport. Den kommer innen 1–2 minutter (Windows litt lenger, fordi Windows Update-søket tar tid). Siden viser at den venter, og laster på nytt av seg selv når rapporten er behandlet.
+- **Full rapport hver time**, i en egen jobb i bakgrunnen. Timeren starter agenten hvert minutt (Windows: hvert 2. minutt), i tillegg til den [åpne linjen](#åpen-linje-til-agentene). Det meste av tiden gjør den bare en liten spørring: «skal jeg sende nå?». Samtidig sender den et livstegn, som portalen lagrer i en liten fil per agent (`agents/<id>.contact.json`).
+- **Sjekk nå:** knappen på en maskin (eller «Sjekk alle» i oversikten) ber agenten sende ny rapport. Med åpen linje begynner den med en gang, og rapporten kommer når den er ferdig laget (Windows bruker lengst tid, fordi Windows Update-søket tar tid). Ellers kommer den innen 1–2 minutter. Siden viser at den venter, og laster på nytt av seg selv når rapporten er behandlet.
 - **Etter apt upgrade/install** (Debian/Ubuntu): apt-hooken sender ny rapport ca. 30 sekunder etter at pakkene er ferdig installert, så du ser resultatet uten å trykke noe.
 - **Selvoppdatering:** portalen forteller agenten hvilken versjon som er nyest. Er agenten eldre, laster den ned ny versjon fra portalen, sjekker den, bytter seg selv ut og oppdaterer timer/oppgave. Agenter fra før denne funksjonen (v1) må installeres på nytt én gang med installasjonskommandoen. Samme vertsnavn gir samme maskin i portalen.
 - Avinstaller med `linkportal-agent --uninstall` eller `-Uninstall`, og slett maskinen i **Security → Agents**.
@@ -760,7 +839,7 @@ Bruker du bare basic auth (ingen `--site-allow`), trenger du ikke `--agent-allow
 
 - Registreringsnøkkelen brukes bare første gang. Hver maskin får sin egen token, som lagres som SHA-256 i portalen. Sletter du maskinen i admin, slutter tokenet å virke. Nøkkelen kan byttes uten at installerte agenter påvirkes.
 - `agent.php` ligger utenfor basic auth, fordi agentene ikke kan logge inn der. Den krever token, rapporten er maks 8 MB, og samme agent kan ikke rapportere oftere enn hvert 20. sekund.
-- Agenten sender aldri passord, hasher eller filinnhold. På Linux leser den `/etc/shadow` bare for å se om kontoer er låst eller mangler passord.
+- Agenten sender aldri passord, hasher eller filinnhold. Unntaket er sammendrag av webloggene, når du har slått på [Webtrafikk](#webtrafikk-web-traffic) for maskinen. På Linux leser den `/etc/shadow` bare for å se om kontoer er låst eller mangler passord.
 - CVE-matchingen skjer på portalserveren mot `api.osv.dev`, så serveren må nå den. Svarene caches (12 t per pakkeversjon, 14 d per sårbarhet). Agenten selv snakker bare med portalen.
 - Bare sårbarheter som distroen har rettet, blir funn. Kjente CVE-er uten rettelse vises bare som et tall, ellers drukner det i støy.
 
@@ -882,6 +961,7 @@ Portalen passer også på seg selv: har overvåkingen, en innsamler (FortiGate, 
 | **Devices** | Én enhet per maskin, satt sammen fra skann og agenter. Navn, hvor kritisk den er, lokasjon, merker og notat. Viser porter sett utenfra og porter som lytter på maskinen – og hvilke som lytter men ikke nås av skannet |
 | **Network scan** | Som før (status live, Skann nå/Stopp, mål, tidsplan), nå med kolonnen **Enhet**: har IP-en en agent, vises det med lenke og antall sikkerhetsoppdateringer; ser maskinen ut som en server/PC (SSH, RDP, SMB) uten agent, står det «ingen agent». Pluss **Sammenlign skanninger** mellom to lagrede kjøringer |
 | **Web services** | Nettjenester valgt fra **Links**, sjekket én gang i døgnet: sertifikat, TLS-versjoner, ukryptert tilgang og sikkerhetsheadere. Se [Nettjenester](#nettjenester-web-services) |
+| **Web traffic** | Trafikk, status, angrepstegn og land for nettsidene på maskinene med agent. Se [Webtrafikk](#webtrafikk-web-traffic) |
 | **Agents** | Som før, med lenke til enheten (alle funn, også fra skann) |
 | **Report** | Utskriftsvennlig rapport (Skriv ut / PDF) for en periode og eventuelt én kunde: score, sammendrag, nye og løste funn, viktigste åpne funn, enheter og akseptert risiko |
 | **Settings** | Frister, varsling (webhook og e-post), KEV/EPSS, leverandørsårbarheter (FortiOS, UniFi), kunder og lokasjoner, og hvilke kilder som er i bruk |
@@ -1137,7 +1217,7 @@ Funn, enheter, hendelser og overvåkingshistorikk ligger i SQLite-databasen `lin
 
 ### Full backup
 
-**Admin → Data → Full backup** laster ned hele datamappen som én fil: lenker, innstillinger, oppsett (DNS, FortiGate, overvåking, agenter), databasen og historikk. Sesjoner, låsefiler, cache og MAC-produsentlisten `oui.csv` (lastes ned på nytt) tas ikke med. Backupen bygges og krypteres i `tmp/` i datamappa, i biter, så den virker innenfor PHP-FPMs `open_basedir` og minnegrense uansett størrelse. Databasen kopieres konsistent (`VACUUM INTO`), også mens den er i bruk.
+**Admin → Data → Full backup** laster ned hele datamappen som én fil: lenker, innstillinger, oppsett (DNS, FortiGate, overvåking, agenter), databasen og historikk. Sesjoner, låsefiler, cache og MAC-produsentlisten `oui.csv` og landdatabasen (lastes ned på nytt) tas ikke med, og heller ikke webtrafikken (`web.db`), fordi den har besøkendes adresser. Backupen bygges og krypteres i `tmp/` i datamappa, i biter, så den virker innenfor PHP-FPMs `open_basedir` og minnegrense uansett størrelse. Databasen kopieres konsistent (`VACUUM INTO`), også mens den er i bruk.
 
 - **Med passfrase** (minst 12 tegn, anbefalt): filen krypteres med AES-256 og kan bare åpnes med passfrasen. Den kan også dekrypteres uten portalen:
   ```bash

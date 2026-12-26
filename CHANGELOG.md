@@ -2,6 +2,34 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.39.0 – 2026-12-26
+
+- **Agents answer at once.** Every agent now holds a connection open to the portal. Ping and traceroute, **Check now**, installing updates, restart and turning web traffic on or off start within seconds instead of at the next check-in. No ports are opened on the machines, and only “call me now” is sent over the connection.
+- **Server offline:** you are notified when a server has been gone for 3 minutes (before: hours), and at once when it is back. A restart ordered in the portal and ordinary Windows PCs do not count. Change it under `Security & EOL → Settings`, or press **Ignore** on a machine.
+- Machines with a live connection are marked **Live**, and are shown as offline after a minute and a half instead of ten.
+- Agents the portal connects to keep their port, and also act within seconds.
+- The full report runs by itself in the background, so a slow Windows Update search no longer delays other requests.
+- If the connection cannot be held, for example through a strict proxy, the agent asks every minute as before (Windows: every two).
+- New service on the portal: `linkportal-wait.service`, shown under `Admin → Status`. All agents get version 19.
+
+## 1.38.0 – 2026-12-26
+
+- **Ping and traceroute via an agent** (`NetOps & Tools → Ping & traceroute via agent`): choose a machine, enter an IP address or hostname and run the test from there. Shows packet loss, response time and jitter, or every hop with response time and network owner. Requires login.
+- The first test waits for the agent’s next check-in: up to a minute on Linux and two on Windows. After that the machine stays connected for five minutes, so the next tests start within seconds.
+- The last 15 tests from each machine are kept, and who ran them is in the system log.
+- The tests change nothing on the machine, so they do not need `--actions on`. The agent accepts only these two tests, to one address, over HTTPS with a verified certificate or when the portal connects to it. `sudo linkportal-agent --tests block` turns them off on a machine for good.
+- All agents get version 18.
+
+## 1.37.0 – 2026-12-26
+
+- **Web traffic** (`Security & EOL → Web traffic`): shows whether the websites on your machines are in use, failing, stopped or possibly under attack. The agent finds and reads the logs of nginx, Apache and IIS every minute. Off by default, turned on per machine at the bottom of the page.
+- For each website: requests, addresses, errors, response time and data for the last hour, day, week and month. Click a bar to zoom in on a day or an hour, and then an address, page, country, answer or attack type to see what happened.
+- **Where from:** country and network owner for every address, with a world map. Looked up in a database on the portal (DB-IP Lite, updated monthly), so no addresses are sent out.
+- **Attack signs:** password guessing, SQL and command injection, attempts to read files, floods from one address, scanners, and sensitive files such as `.env` or `.git` that the server actually answered on.
+- You are notified about server errors, possible attacks, traffic that stops at a time when there always is some, unusually much traffic, and a country that suddenly dominates. Each warning can be ignored per website.
+- **Privacy:** only summaries leave the machine. Everything after `?` in addresses, user names and browsers are never sent. Visitors’ addresses are deleted after 14 days (can be changed) and are not in the backup. `linkportal-agent --web block` on a machine makes sure the portal can never turn it on.
+- All agents get version 17.
+
 ## 1.36.0 – 2026-12-25
 
 - **Server health** (`Security & EOL → Agents → a machine → Health`): disks, inodes, memory, load or CPU, failed services and containers with problems, measured every minute, with curves for the last 7 days. The portal works out when a disk will be full at the current pace. You are notified when a problem has lasted 5 minutes and when it is solved, and it shows under *Needs a look* on the Overview. Warnings you already know about can be ignored per machine.

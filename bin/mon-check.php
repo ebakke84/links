@@ -31,3 +31,4 @@ try { require_once __DIR__ . '/../sec_core.php'; require_once __DIR__ . '/../pus
 catch (Throwable $e) { fwrite(STDERR, 'push: ' . $e->getMessage() . "\n"); if ((int)date('i') % 30 === 0) lplog('monitor', 'warn', 'Push from the quiet hours could not be sent: ' . $e->getMessage()); }
 
 if ((int)date('i') === 13 && (int)date('G') === 3) mon_prune();
+if ((int)date('i') === 17 && (int)date('G') === 3) { try { wt_prune(); } catch (Throwable $e) { lplog('monitor', 'warn', 'Old web traffic data could not be deleted: ' . $e->getMessage()); } }

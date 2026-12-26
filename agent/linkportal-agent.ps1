@@ -4,9 +4,10 @@
   Collects: OS and build, installed software, missing Windows updates (with CVEs),
   hardening (firewall, SMBv1, RDP/NLA, BitLocker, Defender, UAC, guest account), local
   administrators and listening ports - and sends them to the portal every hour.
-  Asks the portal every 2 minutes whether "Check now" was pressed, and updates itself when the portal
-  has a newer version.
+  Keeps a connection to the portal open, so it answers at once when something is pressed there, asks every 2 minutes
+  in any case, and updates itself when the portal has a newer version.
   No passwords or file contents are sent.
+  Web traffic (off by default, turned on per server in the portal): summaries of the IIS logs, never whole lines.
 
   Install (PowerShell as administrator):
     iwr https://PORTAL/agent/linkportal-agent.ps1 -UseBasicParsing -OutFile $env:TEMP\lpa.ps1
@@ -20,6 +21,8 @@
 
   Other options:  -Run (send now)   -Poll (what the task runs)   -Print (show the report)   -Uninstall
                   -Actions on|off (let the portal install security updates and restart this machine; off by default)
+                  -Web show|block|allow (what is read from the IIS logs; block stops the portal from turning it on)
+                  -Tests block|allow (block stops the portal from running ping and traceroute from this machine)
 #>
 [CmdletBinding()]
 param(
@@ -42,11 +45,16 @@ param(
     [string]$Secret = '',
     [string]$SignKeyFile = '',
     [string]$Actions = '',
+    [string]$Web = '',
+    [string]$Tests = '',
+    [switch]$DoTests,
+    [switch]$Wait,
+    [string]$DoRun = '',
     [string]$Do = ''
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = 16
+$AgentVersion = 19
 $Dir      = Join-Path $env:ProgramData 'LinkPortalAgent'
 $ConfFile = Join-Path $Dir 'agent.conf'
 $Script   = Join-Path $Dir 'linkportal-agent.ps1'
@@ -559,6 +567,8 @@ function Get-Health($c) {
         $at = [long]0; [void][long]::TryParse((Get-Content -Path $RebootFile -Raw).Trim(), [ref]$at)
         if ($at -gt [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) { $l += "reboot_at=$at" } else { Remove-Item -Path $RebootFile -Force -ErrorAction SilentlyContinue }
     }
+    $l += 'web=' + (Get-WebState $c)
+    $l += 'diag=' + (Get-DiagState $c)
     $l += 'actions=' + $(if (Test-Actions $c) { 1 } else { 0 })
     if (Test-Path $ActFile) { $l += 'act=' + ((Get-Content -Path $ActFile -Raw -Encoding UTF8) -replace '[\r\n]+', ' ').Trim() }
     return $l
@@ -650,7 +660,417 @@ function Invoke-Action([string]$spec) {
         }
     } catch { Set-ActState $id 'failed' $_.Exception.Message }
     Write-Log ("action ${kind}: " + (((Get-Content -Path $ActFile -Raw -Encoding UTF8).Trim() -split ' ', 4)[3]))
-    if ($kind -eq 'security') { Invoke-Run }
+    Invoke-Poke   # si fra med en gang hvordan det gikk
+    if ($kind -eq 'security') { Start-Report }
+}
+
+# ---------------------------------------------------------------------------
+#  Webtrafikk (av som standard, slås på per server i portalen)
+# ---------------------------------------------------------------------------
+# Leser nye linjer i IIS-loggene (W3C) hver gang agenten går, og sender et sammendrag: antall per minutt og de mest aktive
+# adressene og sidene. Spørrestrengen sendes aldri, og deler av stien som ligner nøkler eller e-postadresser byttes med *.
+# Brukernavn, nettleser og henvisning sendes aldri. -Web block gjør at portalen ikke kan slå det på.
+$WebDir   = Join-Path $Dir 'web'
+$WebOn    = Join-Path $WebDir 'on'
+$WebBatch = Join-Path $WebDir 'batch'
+$WebState = Join-Path $WebDir 'state'
+$WebMax   = 60000        # høyst så mange linjer og så mange sekunder per gang; resten tas neste gang
+$WebSecs  = 25
+
+function Get-WebState($c) {
+    if ($c['WEB'] -eq 'block') { return 'block' }
+    if ((Get-Transport $c) -notin 'https', 'https-pinned', 'portal') { return 'unsafe' }
+    if (Test-Path $WebOn) { return 'on' }
+    return 'off'
+}
+function Set-WebState($c, [string]$v) {
+    if ($v -eq 'on') {
+        if ((Get-WebState $c) -ne 'off') { return }
+        New-Item -ItemType Directory -Path $WebDir -Force | Out-Null
+        Set-Content -Path $WebOn -Value '1' -Encoding ASCII; Write-Log 'web traffic was turned on in the portal'
+    } elseif (Test-Path $WebDir) { Remove-Item -Path $WebDir -Recurse -Force; Write-Log 'web traffic was turned off in the portal' }
+}
+
+# Nettstedene i IIS: @{ Id; Names; Path; Format }
+function Get-WebSites {
+    $cfg = if ($env:LPA_IIS_CONFIG) { $env:LPA_IIS_CONFIG } else { Join-Path $env:windir 'System32\inetsrv\config\applicationHost.config' }
+    if (-not (Test-Path $cfg)) { return }
+    $x = New-Object Xml.XmlDocument; $x.Load($cfg)
+    $def = $x.SelectSingleNode('/configuration/system.applicationHost/sites/siteDefaults/logFile')
+    foreach ($s in $x.SelectNodes('/configuration/system.applicationHost/sites/site')) {
+        $lf = $s.SelectSingleNode('logFile'); $v = @{ directory = '%SystemDrive%\inetpub\logs\LogFiles'; logFormat = 'W3C'; enabled = 'true' }
+        foreach ($k in @($v.Keys)) { foreach ($n in $def, $lf) { if ($n -and $n.GetAttribute($k)) { $v[$k] = $n.GetAttribute($k) } } }
+        if ($v['enabled'] -eq 'false') { continue }
+        $names = @()
+        foreach ($b in $s.SelectNodes('bindings/binding')) { if ($b.GetAttribute('protocol') -in 'http', 'https') { $h = ($b.GetAttribute('bindingInformation') -split ':')[-1]; if ($h -and $names -notcontains $h) { $names += $h } } }
+        if (-not $names) { $names = @([string]$s.GetAttribute('name')) }
+        @{ Id = $s.GetAttribute('id'); Names = ($names | Select-Object -First 40) -join ','; Format = $v['logFormat']
+           Path = Join-Path ([Environment]::ExpandEnvironmentVariables($v['directory'])) ('W3SVC' + $s.GetAttribute('id')) }
+    }
+}
+
+$WebRx = @{}
+foreach ($kv in @(
+    @('pre',   '[%''"<>()$;|]|\.\.|=http|select|sleep'),
+    @('rce',   '\$\{(jndi|env|lower|upper)|/bin/(ba)?sh|cmd\.exe|php://(input|filter)|allow_url_include|(;|\||`|\$\() *(wget|curl|nc|bash|id|cat) |invokefunction|(wget|curl) http'),
+    @('sqli',  'union( all)? +select|information_schema|(sleep|benchmark|pg_sleep|extractvalue|updatexml)\(|xp_cmdshell|waitfor delay|'' *(or|and) +[''"0-9]|'' *-- |(or|and) +1 *= *1|order by [0-9]+ *--'),
+    @('trav',  '(\.\./){2}|/etc/(passwd|shadow)|win\.ini|/proc/self'),
+    @('xss',   '<script|javascript:|onerror *=|<svg|<img '),
+    @('leak',  '(^|/)\.(env|git|svn|hg|aws|ssh|htpasswd|npmrc|docker|kube)([./_-]|$)|wp-config\.php[.~_]|\.(sql|sql\.gz|bak)$|(^|/)(id_rsa|credentials|secrets\.(json|ya?ml))$'),
+    @('login', '/wp-login\.php|/xmlrpc\.php|/owa/auth\.owa$|/(log-?in|sign-?in|authenticate|logon)(\.[a-z]+)?/?$'),
+    @('probe', 'wp-(login|admin|includes|content)|xmlrpc\.php|phpmyadmin|/pma|adminer|phpunit|/actuator|/cgi-bin/|boaform|hnap1|/solr|_ignition|server-status|/manager/html|jmx-console|telescope|\.(php|jsp|cgi)$|\.(zip|tar|gz|rar|7z|old|swp)$|/\.(ds_store|vscode|idea)|/config\.|/setup|/install|/console|/shell|/geoserver|/vendor/'),
+    @('scan',  'sqlmap|nikto|nuclei|masscan|zgrab|wpscan|dirbuster|gobuster|ffuf|feroxbuster|nmap|acunetix|nessus|l9explore|leakix'),
+    @('bot',   'bot|crawl|spider|curl|wget|python|go-http|monitor|uptime|zabbix|libwww|java/|headless|okhttp|scan'),
+    @('token', '^[A-Za-z0-9_=.~+-]+$'),
+    @('file',  '\.(js|css|png|jpe?g|svg|gif|ico|webp|avif|woff2?|ttf|map|html?|php|aspx?|ashx|asmx|jsp|pdf|zip|gz|mp4|webm|json|xml|txt)$'),
+    @('ip',    '^[0-9a-f.:]*[.:][0-9a-f.:]*$')
+)) { $WebRx[$kv[0]] = New-Object Text.RegularExpressions.Regex($kv[1], [Text.RegularExpressions.RegexOptions]'Compiled, CultureInvariant') }
+
+function Get-WebKind([string]$m, [string]$path, [string]$q, [int]$st, [string]$win32, [string]$ua) {
+    $u = "$path`?$q".ToLowerInvariant()
+    if ($WebRx.pre.IsMatch($u)) {
+        try { $u = [Uri]::UnescapeDataString($u) } catch { }
+        $u = $u.Replace('+', ' ').Replace('/**/', ' ').Replace('\', '/')
+        foreach ($k in 'rce', 'sqli', 'trav', 'xss') { if ($WebRx[$k].IsMatch($u)) { return $k } }
+    }
+    $l = $path.ToLowerInvariant()
+    if ($WebRx.leak.IsMatch($l)) { if ($st -ge 200 -and $st -lt 300 -and $m -ne 'HEAD' -and $m -ne 'OPTIONS') { return 'leak' }; return 'probe' }
+    if ($m -eq 'POST' -and $WebRx.login.IsMatch($l)) { return 'login' }
+    if ($st -eq 401 -and $win32 -in '1326', '1327', '1331', '1909') { return 'login' }   # feil passord, ikke første steg i Windows-innlogging
+    if ($st -ge 400 -and $WebRx.probe.IsMatch($l)) { return 'probe' }
+    if ($ua -and $WebRx.scan.IsMatch($ua)) { return 'scan' }
+    return ''
+}
+function Get-WebPath([string]$p) {
+    if ($p.Length -gt 20 -or $p.Contains('@')) {
+        $a = $p.Split('/')
+        for ($i = 1; $i -lt $a.Length; $i++) {
+            $s = $a[$i]
+            if ($s.Contains('@') -or $s.Contains('%40') -or ($s.Length -ge 20 -and $s -match '[0-9]' -and $WebRx.token.IsMatch($s) -and -not $WebRx.file.IsMatch($s.ToLowerInvariant()))) { $a[$i] = '*' }
+        }
+        $p = $a -join '/'
+    }
+    $p = [regex]::Replace($p, '[^\x21-\x7e]', '?')
+    if ($p.Length -gt 160) { $p = $p.Substring(0, 160) }
+    return $p
+}
+function Add-Web($h, [string]$k, [double[]]$v) {
+    $o = $null
+    if ($h.TryGetValue($k, [ref]$o)) { for ($i = 0; $i -lt $v.Length; $i++) { $o[$i] += $v[$i] } } else { $h[$k] = $v }
+}
+function Select-WebTop($h, [string]$type, [int]$max, $out) {   # de viktigste per nettside og tid; resten i én linje med *
+    $grp = @{}
+    foreach ($k in $h.Keys) { $p = $k.Split("`t", 4); $g = $p[0] + "`t" + $p[1] + "`t" + $p[2]; if (-not $grp.ContainsKey($g)) { $grp[$g] = New-Object Collections.Generic.List[object] }; $grp[$g].Add(@($k, $p[3])) }
+    foreach ($g in $grp.Keys) {
+        $imp = @{ I = 4; P = 2; D = -1 }[$type]
+        $l = @($grp[$g] | Sort-Object -Descending { $v = $h[$_[0]]; $w = if ($type -eq 'D') { if ($_[1] -match '^\S+\t[45]' -or -not $_[1].EndsWith("`t")) { 1e9 } else { 0 } } elseif ($v[$imp] -gt 0) { 1e9 } else { 0 }; $w + $v[0] })
+        $rest = $null
+        for ($i = 0; $i -lt $l.Count; $i++) {
+            $v = $h[$l[$i][0]]
+            if ($i -lt $max) { $out.Add("$type`t$g`t$($l[$i][1])`t" + (($v | ForEach-Object { '{0:0}' -f $_ }) -join "`t")) }
+            elseif ($type -ne 'D') { if (-not $rest) { $rest = New-Object double[] $v.Length }; for ($j = 0; $j -lt $v.Length; $j++) { $rest[$j] += $v[$j] } }
+        }
+        if ($rest) { if ($type -eq 'I') { $rest[5] = 0 }; $out.Add("$type`t$g`t*`t" + (($rest | ForEach-Object { '{0:0}' -f $_ }) -join "`t")) }
+    }
+}
+
+# Lag neste sammendrag (og posisjonene i state.new). Et sammendrag som ikke er kvittert ut, sendes på nytt.
+function Get-WebBatch($c) {
+    if ((Get-WebState $c) -ne 'on') { return '' }
+    if (Test-Path $WebBatch) { return [IO.File]::ReadAllText($WebBatch) }
+    $inv = [Globalization.CultureInfo]::InvariantCulture; $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); $clock = [Diagnostics.Stopwatch]::StartNew()
+    $pos = @{}; if (Test-Path $WebState) { foreach ($l in [IO.File]::ReadAllLines($WebState)) { $p = $l.Split("`t"); if ($p.Length -eq 3) { $pos[$p[0]] = @($p[1], [long]$p[2]) } } }
+    $new = New-Object Collections.Generic.List[string]; $head = New-Object Collections.Generic.List[string]; $out = New-Object Collections.Generic.List[string]
+    $sd = { New-Object 'Collections.Generic.Dictionary[string,double[]]' }; $hMin = & $sd; $hCode = & $sd; $hKind = & $sd; $hIp = & $sd; $hPath = & $sd; $hDet = & $sd
+    $n = 0; $lines = 0; $epoch = [DateTime]::new(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+    foreach ($s in @(Get-WebSites)) {
+        $n++; $id = $s.Path; $head.Add("S`t$n`tiis`t$(ConvertTo-Cell $s.Path)`t$(ConvertTo-Cell $s.Names)")
+        if ($s.Format -ne 'W3C') { $head.Add("E`t$n`tformat"); continue }
+        $files = @(); if (Test-Path $s.Path) { $files = @(Get-ChildItem -Path $s.Path -Filter '*.log' -File | Sort-Object LastWriteTimeUtc, Name) }
+        if (-not $files) { $head.Add("E`t$n`tmissing"); if ($pos[$id]) { $new.Add("$id`t$($pos[$id][0])`t$($pos[$id][1])") }; continue }
+        $cur = $files[-1].Name; $off = [long][Math]::Max(0, $files[-1].Length - 16777216)   # første gang
+        if ($pos[$id]) {
+            $cur = $pos[$id][0]; $off = $pos[$id][1]
+            if (-not ($files | Where-Object { $_.Name -eq $cur })) { $cur = $files[-1].Name; $off = 0 }
+        }
+        $todo = @(); $seen = $false; foreach ($f in $files) { if ($f.Name -eq $cur) { $seen = $true }; if ($seen) { $todo += $f } }
+        $uniq = New-Object 'Collections.Generic.Dictionary[string,int]'; $bad = 0; $all = 0; $minKey = ''; $t = [long]0; $stop = $false
+        foreach ($f in $todo) {
+            if ($f.Name -ne $cur) { $cur = $f.Name; $off = 0 }
+            if ($lines -ge $WebMax -or $clock.Elapsed.TotalSeconds -gt $WebSecs) { break }
+            $fs = New-Object IO.FileStream($f.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]'ReadWrite, Delete'))
+            try {
+                if ($fs.Length -lt $off) { $off = 0 }
+                # Feltene står øverst i filen og hver gang IIS starter på nytt
+                $ix = @{}; $setIx = { param($h) $ix.Clear(); $a = $h.Substring(9).Trim().Split(' '); for ($i = 0; $i -lt $a.Length; $i++) { $ix[$a[$i].ToLowerInvariant()] = $i } }
+                $rd = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8, $false, 65536)
+                if ($off -gt 0) { while ($null -ne ($h = $rd.ReadLine())) { if ($h.StartsWith('#Fields:')) { & $setIx $h; break }; if (-not $h.StartsWith('#')) { break } } }
+                $len = [int][Math]::Min(16777216, $fs.Length - $off); $buf = New-Object byte[] $len; [void]$fs.Seek($off, 'Begin'); $got = 0
+                while ($got -lt $len) { $r = $fs.Read($buf, $got, $len - $got); if ($r -le 0) { break }; $got += $r }
+                # Bare hele linjer: IIS skriver i biter, og kan ha reservert plass med nullbyte bakerst
+                $end = [Array]::LastIndexOf($buf, [byte]10, [Math]::Max(0, $got - 1)); if ($got -eq 0 -or $end -lt 0) { continue }
+                $at = 0
+                while ($at -le $end) {
+                    $nl = [Array]::IndexOf($buf, [byte]10, $at); if ($nl -lt 0) { break }
+                    $line = [Text.Encoding]::UTF8.GetString($buf, $at, $nl - $at).TrimEnd("`r"); $at = $nl + 1; $lines++
+                    if (($lines % 500) -eq 0 -and ($lines -ge $WebMax -or $clock.Elapsed.TotalSeconds -gt $WebSecs)) { $stop = $true }
+                    if ($line.Length -gt 0 -and $line[0] -ne '#') {
+                        $all++; $v = $line.Split(' ')
+                        if ($ix.Count -eq 0 -or $v.Length -lt $ix.Count -or -not $ix.ContainsKey('sc-status') -or -not $ix.ContainsKey('c-ip') -or -not $ix.ContainsKey('time')) { $bad++ }
+                        else {
+                            $mk = $(if ($ix.ContainsKey('date')) { $v[$ix['date']] } else { [regex]::Replace($cur, '^\D*(\d\d)(\d\d)(\d\d).*$', '20$1-$2-$3') }) + ' ' + $v[$ix['time']].Substring(0, 5)
+                            if ($mk -ne $minKey) { $dt = [DateTime]::MinValue; $minKey = $mk; $t = if ([DateTime]::TryParseExact($mk, 'yyyy-MM-dd HH:mm', $inv, [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal', [ref]$dt)) { [long]($dt - $epoch).TotalSeconds } else { 0 } }
+                            $get = { param($k) if ($ix.ContainsKey($k)) { $x = $v[$ix[$k]]; if ($x -ne '-') { return $x } }; return '' }
+                            $ip = $v[$ix['c-ip']]; $xf = & $get 'x-forwarded-for'; if ($xf) { $ip = ($xf -replace '\+', '').Split(',')[-1] -replace '^(\d+\.\d+\.\d+\.\d+):\d+$', '$1' }   # siste ledd er det proxyen foran selv så
+                            $ip = ($ip -replace '^::ffff:', '' -replace '%.*$', '').ToLowerInvariant(); $st = 0
+                            if ($t -le 0 -or -not [int]::TryParse($v[$ix['sc-status']], [ref]$st) -or $st -lt 100 -or $st -gt 599 -or -not $WebRx.ip.IsMatch($ip)) { $bad++ }
+                            elseif ($t -ge $now - 86400 -and $t -le $now + 3600) {
+                                $me = & $get 'cs-method'; if ($me -cnotmatch '^[A-Z]+$') { $me = '-' }
+                                $path = & $get 'cs-uri-stem'; if (-not $path) { $path = '/' }; $ua = (& $get 'cs(user-agent)').ToLowerInvariant()
+                                $kind = Get-WebKind $me $path (& $get 'cs-uri-query') $st (& $get 'sc-win32-status') $ua
+                                $pa = Get-WebPath $path; $by = [double]0; [void][double]::TryParse((& $get 'sc-bytes'), [ref]$by); $ms = [double]0; $hm = 0; $tt = & $get 'time-taken'; if ($tt -and [double]::TryParse($tt, [ref]$ms)) { $hm = 1 }
+                                $e4 = [int]($st -ge 400 -and $st -lt 500); $e5 = [int]($st -ge 500); $at_ = [int]($kind -ne ''); $hr = $t - $t % 3600; $b = "$n`t`t"
+                                $u = "$t $ip"; $c1 = 0; [void]$uniq.TryGetValue($u, [ref]$c1); $uniq[$u] = $c1 + 1
+                                Add-Web $hMin "$b$t" @(1, [int]($c1 -eq 0), $e4, [int]($st -eq 404), $e5, $by, $ms, $hm, $at_, [int](-not $ua -or $WebRx.bot.IsMatch($ua)))
+                                Add-Web $hCode "$b$hr`t$st" @(1); if ($at_) { Add-Web $hKind "$b$hr`t$kind" @(1) }
+                                $ik = "$b$hr`t$ip"; Add-Web $hIp $ik @(1, $e4, $e5, $by, $at_, 0); if ($c1 + 1 -gt $hIp[$ik][5]) { $hIp[$ik][5] = $c1 + 1 }
+                                Add-Web $hPath "$b$hr`t$pa" @(1, $e4, $e5, $by, $ms, $hm)
+                                Add-Web $hDet "$b$($t - $t % 600)`t$ip`t$st`t$me`t$pa`t$kind" @(1, $by)
+                            }
+                        }
+                    } elseif ($line.StartsWith('#Fields:')) { & $setIx $line }
+                    if ($stop) { break }
+                }
+                $off += $at
+            } finally { $fs.Dispose() }
+            if ($stop -or ($len -eq 16777216)) { break }
+        }
+        $new.Add("$id`t$cur`t$off"); if ($bad) { $head.Add("B`t$n`t$bad`t$all") }
+    }
+    $fmt = { param($ty, $h) foreach ($k in $h.Keys) { $out.Add("$ty`t$k`t" + (($h[$k] | ForEach-Object { '{0:0}' -f $_ }) -join "`t")) } }
+    foreach ($lim in @(@(400, 120, 120), @(60, 30, 20), @(10, 10, 5))) {
+        $out.Clear(); & $fmt 'M' $hMin; & $fmt 'K' $hCode; & $fmt 'A' $hKind
+        Select-WebTop $hIp 'I' $lim[0] $out; Select-WebTop $hPath 'P' $lim[1] $out; Select-WebTop $hDet 'D' $lim[2] $out
+        $sz = 0; foreach ($l in $out) { $sz += $l.Length + 1 }; if ($sz -lt 2000000) { break }
+    }
+    $txt = (@("@web $now-$(Get-Random -Maximum 32768)") + $head + $out + '@end' -join "`n") + "`n"
+    [IO.File]::WriteAllText("$WebState.new", ($new -join "`n") + "`n"); [IO.File]::WriteAllText("$WebBatch.new", $txt); Move-Item -Path "$WebBatch.new" -Destination $WebBatch -Force
+    return $txt
+}
+function Complete-WebBatch { if (Test-Path "$WebState.new") { Move-Item -Path "$WebState.new" -Destination $WebState -Force }; Remove-Item -Path $WebBatch -Force -ErrorAction SilentlyContinue }
+# Når portalen kobler til: de ti siste sammendragene ligger klare; portalen hopper over dem den alt har
+function Get-WebQueue($c) {
+    if ((Get-WebState $c) -ne 'on') { return '' }
+    $q = Join-Path $WebDir 'q'; $r = ''
+    if (Test-Path $q) { foreach ($f in Get-ChildItem -Path $q -File | Sort-Object Name -Descending) { if ($r.Length + $f.Length -lt 6000000) { $r += [IO.File]::ReadAllText($f.FullName) } } }
+    return $r
+}
+function Add-WebQueue($c) {
+    $t = Get-WebBatch $c; if (-not $t) { return }
+    $q = Join-Path $WebDir 'q'; New-Item -ItemType Directory -Path $q -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $q ([string][DateTimeOffset]::UtcNow.ToUnixTimeSeconds())), $t); Complete-WebBatch
+    Get-ChildItem -Path $q -File | Sort-Object Name -Descending | Select-Object -Skip 10 | Remove-Item -Force
+}
+function Set-Web([string]$v) {
+    $c = Read-Conf
+    if ($v -eq 'show') {
+        Write-Host "Web traffic  : $(Get-WebState $c)"; $s = @(Get-WebSites)
+        foreach ($x in $s) { Write-Host ('iis      {0}  {1}{2}' -f $x.Path, $x.Names, $(if ($x.Format -ne 'W3C') { "  (log format $($x.Format) is not supported)" })) }
+        if (-not $s) { Write-Host 'No IIS sites with logging found' }
+        return
+    }
+    if ($v -notin 'block', 'allow') { throw 'use -Web show, -Web block or -Web allow' }
+    $l = @(Get-Content -Path $ConfFile -Encoding UTF8 | Where-Object { $_ -notlike 'WEB=*' }); if ($v -eq 'block') { $l += 'WEB=block' }
+    Set-Content -Path $ConfFile -Encoding UTF8 -Value $l
+    if ($v -eq 'block') { Remove-Item -Path $WebDir -Recurse -Force -ErrorAction SilentlyContinue; Write-Log 'blocked: the portal cannot turn on web traffic for this machine' } else { Write-Log 'allowed: web traffic can be turned on in the portal' }
+}
+
+# ---------------------------------------------------------------------------
+#  Nettverkstester fra portalen: ping og traceroute herfra
+# ---------------------------------------------------------------------------
+# Bare disse to testene, mot en adresse eller et navn. Endrer ingenting på maskinen. -Tests block slår dem av for godt herfra.
+# Den første testen venter på den vanlige spørringen (hvert 2. minutt). Da starter en økt som henter neste test etter få
+# sekunder, til det har vært stille i fem minutter. .NET brukes i stedet for ping.exe, så teksten er lik på alle språk.
+$DiagDir   = Join-Path $Dir 'tests'
+$DiagOrder = Join-Path $DiagDir 'order'
+$DiagDone  = Join-Path $DiagDir 'done'
+$DiagPub   = Join-Path $DiagDir 'pub'
+$DiagTask  = 'Link Portal Agent tests'
+$DiagSecs  = 300
+$DiagRx    = '^([a-f0-9]{16}) (ping|trace) ([0-9]{1,2}) ([A-Za-z0-9:][A-Za-z0-9._:-]{0,252}) ([0-9]{10})$'
+
+function Get-DiagState($c) {
+    if ($c['DIAG'] -eq 'block') { return 'block' }
+    if ((Get-Transport $c) -notin 'https', 'https-pinned', 'portal') { return 'unsafe' }
+    return 'on'
+}
+# Sjekk bestillingen og legg den klar til økten
+function Add-DiagOrder($c, [string]$line) {
+    if ($line -cnotmatch $DiagRx) { Write-Log 'ignored an unknown test from the portal'; return $false }
+    $id = $Matches[1]
+    if ((Get-DiagState $c) -ne 'on') { Write-Log 'refused a network test from the portal: tests are blocked on this machine'; return $false }
+    if ((Test-Path $DiagDone) -and (@(Get-Content -Path $DiagDone) -contains $id)) { return $false }
+    New-Item -ItemType Directory -Path $DiagDir -Force | Out-Null
+    Set-Content -Path "$DiagOrder.new" -Value $line -Encoding ASCII; Move-Item -Path "$DiagOrder.new" -Destination $DiagOrder -Force
+    return $true
+}
+function Start-DiagSession {
+    try { if ([string](Get-ScheduledTask -TaskName $DiagTask -ErrorAction Stop).State -eq 'Running') { return } } catch { }
+    $action    = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -DoTests' -f $Script)
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    $settings  = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName $DiagTask -Action $action -Principal $principal -Settings $settings -Description 'Runs ping and traceroute ordered in Link Portal' -Force | Out-Null
+    Start-ScheduledTask -TaskName $DiagTask
+}
+# Send hvordan det går. Tom ID = ingenting nytt, spør bare om neste test
+function Send-Diag($c, [string]$id, [string]$state, [string]$text) {
+    if ($text.Length -gt 16000) { $text = $text.Substring(0, 16000) }
+    if ($c['PULL'] -eq '1') {
+        if (-not $id) { return $true }
+        [IO.File]::WriteAllText($DiagPub, ("@diag {0} {1} {2}`n{3}`n@enddiag`n" -f $id, $state, ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + $DiagSecs), ($text -replace '(?m)^@', ' @')))
+        if (-not $script:DiagHb -or $script:DiagHbAt.Elapsed.TotalSeconds -gt 60) { $script:DiagHb = Get-Heartbeat $c (Get-LastRun); $script:DiagHbAt = [Diagnostics.Stopwatch]::StartNew() }
+        Write-Seal $c 'status' ($script:DiagHb + (Get-DiagPub))
+        return $true
+    }
+    $r = Invoke-Post ($c['URL'] + '/agent.php?a=diag') $(if ($id) { "$id $state`n$text" } else { "-`n" }) @{ Authorization = 'Bearer ' + $c['TOKEN'] }
+    if ($r.Code -ne 200) { return $false }
+    if ($r.Body -cmatch '(?m)^diag=([a-f0-9]{16} [A-Za-z0-9._: -]+?)\s*$') { [void](Add-DiagOrder $c $Matches[1]) }
+    return $true
+}
+function Get-DiagPub { if ((Test-Path $DiagPub) -and (Get-Item $DiagPub).LastWriteTimeUtc -gt [DateTime]::UtcNow.AddMinutes(-10)) { return [IO.File]::ReadAllText($DiagPub) }; return '' }
+
+function Format-Ms([double]$v) { return $v.ToString('0.0', [Globalization.CultureInfo]::InvariantCulture) }
+# Kjør testen. $say får teksten så langt
+function Invoke-DiagTest([string]$kind, [int]$n, [string]$target, [scriptblock]$say) {
+    $sb = New-Object Text.StringBuilder; $shown = [Diagnostics.Stopwatch]::StartNew(); $all = [Diagnostics.Stopwatch]::StartNew()
+    $ip = $null
+    if (-not [Net.IPAddress]::TryParse($target, [ref]$ip)) {
+        try { $l = @([Net.Dns]::GetHostAddresses($target)) } catch { throw "${target}: the name cannot be looked up from this machine" }
+        $ip = @($l | Where-Object { $_.AddressFamily -eq 'InterNetwork' }) + $l | Select-Object -First 1
+        if (-not $ip) { throw "${target}: the name has no address" }
+    }
+    $p = New-Object Net.NetworkInformation.Ping; $buf = New-Object byte[] 32; $sw = New-Object Diagnostics.Stopwatch
+    try { [void]$p.Send('127.0.0.1', 500, $buf) } catch { }   # oppvarming, ellers blir den første tiden for høy
+    try {
+        if ($kind -eq 'ping') {
+            [void]$sb.Append("PING $target ($ip) 32 bytes of data.`n"); $ok = 0
+            for ($i = 1; $i -le $n; $i++) {
+                $st = ''; $r = $null; $sw.Restart()
+                try { $r = $p.Send($ip, 2000, $buf); $st = [string]$r.Status } catch { $st = $(if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }) }
+                $sw.Stop(); $ms = $sw.Elapsed.TotalMilliseconds
+                if ($r -and $st -eq 'Success') { $ok++; [void]$sb.Append(('32 bytes from {0}: icmp_seq={1}{2} time={3} ms' -f $r.Address, $i, $(if ($r.Options) { " ttl=$($r.Options.Ttl)" }), (Format-Ms $ms)) + "`n") }
+                else { [void]$sb.Append("no answer to icmp_seq=$i ($st)`n") }
+                if ($shown.Elapsed.TotalSeconds -ge 1.5) { & $say $sb.ToString(); $shown.Restart() }
+                if ($i -lt $n -and $ms -lt 500) { Start-Sleep -Milliseconds ([int](500 - $ms)) }
+            }
+            [void]$sb.Append("`n$n packets transmitted, $ok received`n")
+        } else {
+            [void]$sb.Append("traceroute to $target ($ip), 30 hops max`n"); $quiet = 0
+            for ($ttl = 1; $ttl -le 30; $ttl++) {
+                $line = ' {0,2} ' -f $ttl; $adr = ''; $end = $false; $note = ''
+                $o = New-Object Net.NetworkInformation.PingOptions($ttl, $true)
+                for ($k = 0; $k -lt 3; $k++) {
+                    $r = $null; $sw.Restart(); try { $r = $p.Send($ip, 1500, $buf, $o) } catch { }; $sw.Stop()
+                    $st = $(if ($r) { [string]$r.Status } else { 'Error' })
+                    if ($st -in 'TtlExpired', 'TimeExceeded', 'Success') {
+                        if ([string]$r.Address -ne $adr) { $adr = [string]$r.Address; $line += " $adr " }
+                        $line += " $(Format-Ms $sw.Elapsed.TotalMilliseconds) ms"; if ($st -eq 'Success') { $end = $true }
+                    } elseif ($st -like '*Unreachable' -or $st -like '*Prohibited') {
+                        if ($r.Address -and [string]$r.Address -ne $adr) { $adr = [string]$r.Address; $line += " $adr " }
+                        $note = $(if ($st -like '*Prohibited') { ' !X' } elseif ($st -like '*Network*') { ' !N' } else { ' !H' }); break
+                    } else { $line += ' *'; if ($k -eq 1 -and -not $adr -and $quiet -ge 1) { break } }   # raskere forbi en rekke tause ledd
+                }
+                [void]$sb.Append($line + $note + "`n")
+                if ($end -or $note) { break }
+                if ($adr) { $quiet = 0 } else { $quiet++ }
+                if ($quiet -ge 6) { [void]$sb.Append("(stopped after 6 hops without an answer)`n"); break }
+                if ($all.Elapsed.TotalSeconds -gt 90) { [void]$sb.Append("(stopped after 90 seconds)`n"); break }
+                if ($shown.Elapsed.TotalSeconds -ge 1.5) { & $say $sb.ToString(); $shown.Restart() }
+            }
+        }
+    } finally { $p.Dispose() }
+    return $sb.ToString()
+}
+function Invoke-DiagSession {
+    $c = Read-Conf; $script:InsecureMode = $c['INSECURE'] -eq '1'; if ($script:InsecureMode) { Set-Insecure }
+    New-Item -ItemType Directory -Path $DiagDir -Force | Out-Null
+    # Med åpen linje kommer neste test derfra, så økten trenger bare å vare litt
+    $keep = $DiagSecs; if (Test-WaitUp) { $keep = 20 }
+    $end = [DateTime]::UtcNow.AddSeconds($keep); $bad = 0; $spool = Join-Path $PullDir 'spool\update'
+    while ([DateTime]::UtcNow -lt $end -or (Test-Path $DiagOrder)) {
+        if (-not (Test-Path $DiagOrder)) {
+            if ($c['PULL'] -eq '1') {
+                try { if ((Test-Path $spool -PathType Leaf) -and (Get-Item $spool).Length -lt 500 -and [IO.File]::ReadAllText($spool) -cmatch '^LPC1 [a-f0-9]{16} (ping|trace) ') { [void](Update-FromPortal $c) } } catch { }
+            } elseif (Send-Diag $c '' '' '') { $bad = 0 } elseif (++$bad -gt 5) { break }
+        }
+        if (-not (Test-Path $DiagOrder)) { Start-Sleep -Seconds $(if ($c['PULL'] -eq '1') { 1 } else { 3 }); continue }
+        $o = ([IO.File]::ReadAllText($DiagOrder)).Trim(); Remove-Item -Path $DiagOrder -Force
+        $seen = @(); if (Test-Path $DiagDone) { $seen = @(Get-Content -Path $DiagDone) }
+        if ($o -cnotmatch $DiagRx -or $seen -contains $Matches[1]) { continue }
+        $id = $Matches[1]; $kind = $Matches[2]; $n = [int]$Matches[3]; $target = $Matches[4]; $exp = [long]$Matches[5]
+        Set-Content -Path $DiagDone -Encoding ASCII -Value (@($seen | Select-Object -Last 200) + $id)
+        $state = 'done'
+        try {
+            if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -gt $exp) { throw 'The request was too old when it reached the machine. Is its clock right?' }
+            Write-Log "network test from the portal: $kind $target"
+            [void](Send-Diag $c $id 'running' '')
+            $text = Invoke-DiagTest $kind $n $target { param($t) [void](Send-Diag $c $id 'running' $t) }
+        } catch { $state = 'failed'; $text = $_.Exception.Message }
+        for ($i = 0; $i -lt 3; $i++) { if (Send-Diag $c $id $state $text) { break }; Start-Sleep -Seconds 3 }   # resultatet må fram
+        $end = [DateTime]::UtcNow.AddSeconds($keep)
+    }
+}
+function Set-Tests([string]$v) {
+    if ($v -notin 'block', 'allow') { throw 'use -Tests block or -Tests allow' }
+    $l = @(Get-Content -Path $ConfFile -Encoding UTF8 | Where-Object { $_ -notlike 'DIAG=*' }); if ($v -eq 'block') { $l += 'DIAG=block' }
+    Set-Content -Path $ConfFile -Encoding UTF8 -Value $l
+    if ($v -eq 'block') { Remove-Item -Path $DiagDir -Recurse -Force -ErrorAction SilentlyContinue; Write-Log 'blocked: the portal cannot run ping and traceroute from this machine' } else { Write-Log 'allowed: the portal can run ping and traceroute from this machine' }
+}
+
+# ---------------------------------------------------------------------------
+#  Åpen linje til portalen (oppgaven «Link Portal Agent live line», går hele tiden)
+# ---------------------------------------------------------------------------
+# Agenten kobler til portalen, som venter med å svare til den har noe til oss. Svaret er bare «wake»: da spør vi som ellers
+# (Invoke-Poll), så ingen bestillinger går over linjen. Når portalen kobler til i stedet, ser vi etter det den har levert.
+# Virker ikke linjen, tar den vanlige oppgaven over hvert 2. minutt som før.
+$WaitTask   = 'Link Portal Agent live line'
+$ReportTask = 'Link Portal Agent report'
+$WaitOk     = Join-Path $Dir 'wait-ok'
+
+function Test-WaitUp { return (Test-Path $WaitOk) -and (Get-Item $WaitOk).LastWriteTimeUtc -gt [DateTime]::UtcNow.AddMinutes(-2) }
+function Invoke-Poke { try { Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop } catch { } }
+function Start-Wait { try { if ([string](Get-ScheduledTask -TaskName $WaitTask -ErrorAction Stop).State -ne 'Running') { Start-ScheduledTask -TaskName $WaitTask } } catch { } }
+# Full rapport i egen oppgave, så kontakten med portalen ikke venter på den (søket i Windows Update kan ta minutter)
+function Start-Report { try { Start-ScheduledTask -TaskName $ReportTask -ErrorAction Stop } catch { Invoke-Report } }
+function Invoke-Report {
+    Invoke-Run
+    $c = Read-Conf; if ($c['PULL'] -eq '1') { Write-Seal $c 'status' ((Get-Heartbeat $c (Get-LastRun)) + (Get-DiagPub) + (Get-WebQueue $c)) }
+}
+function Invoke-Wait([int]$rounds = 0) {
+    $c = Read-Conf; $script:InsecureMode = $c['INSECURE'] -eq '1'; if ($script:InsecureMode) { Set-Insecure }
+    $ProgressPreference = 'SilentlyContinue'
+    $me = [IO.File]::GetLastWriteTimeUtc($Script); $back = 2; $told = $false; $n = 0; $last = [DateTime]::MinValue
+    $up = Join-Path $PullDir 'spool\update'; $flag = Join-Path $PullDir 'spool\run'
+    while ([IO.File]::GetLastWriteTimeUtc($Script) -eq $me) {   # ny versjon: den vanlige oppgaven starter den
+        if ($rounds -and $n -ge $rounds) { return }
+        if ($c['PULL'] -eq '1') {
+            if ($n++ % 60 -eq 0) { [IO.File]::WriteAllText($WaitOk, '1') }
+            $age = ([DateTime]::UtcNow - $last).TotalSeconds
+            if (([IO.File]::Exists($up) -and $age -ge 4) -or ([IO.File]::Exists($flag) -and $age -ge 20)) { $last = [DateTime]::UtcNow; Invoke-Poke }
+            Start-Sleep -Seconds 1; continue
+        }
+        $n++; $t = [Diagnostics.Stopwatch]::StartNew()
+        $r = Invoke-Post ($c['URL'] + '/agent-wait') '' @{ Authorization = 'Bearer ' + $c['TOKEN'] }
+        $b = "$($r.Body)".Trim()
+        if ($r.Code -eq 200 -and ($b -ceq 'wake' -or $b -ceq 'idle')) {
+            if ($told) { Write-Log 'the live line to the portal is up again'; $told = $false }
+            [IO.File]::WriteAllText($WaitOk, '1'); $back = 2
+            if ($b -ceq 'wake') { Invoke-Poke; Start-Sleep -Seconds 1 } elseif ($t.Elapsed.TotalSeconds -lt 3) { Start-Sleep -Seconds 3 }
+        } else {
+            if ($back -eq 60 -and -not $told) { $told = $true; Write-Log "no live line to the portal (HTTP $($r.Code)) - it is asked every 2 minutes instead" }
+            Start-Sleep -Seconds ($back + (Get-Random -Maximum 3)); $back = [Math]::Min(60, $back * 2)
+        }
+    }
 }
 
 # Hvert 2. minutt: full rapport hvis det er gått en time, eller hvis noen har trykket «Sjekk nå»
@@ -660,15 +1080,24 @@ function Invoke-Poll {
     $script:InsecureMode = $c['INSECURE'] -eq '1'
     if ($script:InsecureMode) { Set-Insecure }
     $last = Get-LastRun
-    if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $last -ge $Interval) { Invoke-Run; return }
-    $r = Invoke-Post ($c['URL'] + '/agent.php?a=poll') (Get-Heartbeat $c $last) @{ Authorization = 'Bearer ' + $c['TOKEN'] }
+    $due = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $last -ge $Interval
+    Start-Wait
+    $web = ''; try { $web = [string](Get-WebBatch $c) } catch { Write-Log "web traffic: $($_.Exception.Message)" }
+    $r = Invoke-Post ($c['URL'] + '/agent.php?a=poll') ((Get-Heartbeat $c $last) + $web) @{ Authorization = 'Bearer ' + $c['TOKEN'] }
     if ($r.Code -ne 200) {
         Set-Content -Path $ErrFile -Encoding UTF8 -Value ('{0} contact with the portal failed (HTTP {1}): {2}' -f [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(), $r.Code, "$($r.Body)".Substring(0, [Math]::Min(200, "$($r.Body)".Length)))
+        if ($due) { Start-Report }
         return
     }
+    # Først når portalen har lagret sammendraget, går vi videre i loggene
+    if ($web -and $r.Body -cmatch '(?m)^web_ok=([0-9]+-[0-9]+)\s*$' -and $web.StartsWith("@web $($Matches[1])`n")) { Complete-WebBatch }
+    if ($r.Body -cmatch '(?m)^web=([01])\s*$') { Set-WebState $c $(if ($Matches[1] -eq '1') { 'on' } else { 'off' }) }
     if ($r.Body -cmatch '(?m)^action=([a-f0-9]{16}) ([a-z]+) ([a-z0-9:-]+) ([0-9]{10})\s*$') { Start-Action $c $Matches[1] $Matches[2] $Matches[3] ([long]$Matches[4]) }
-    if ($r.Body -match '(?m)^run=1\s*$') { Write-Log 'the portal asked for a new check'; Invoke-Run; return }
+    if ($r.Body -cmatch '(?m)^diag=([a-f0-9]{16} [A-Za-z0-9._: -]+?)\s*$') { if (Add-DiagOrder $c $Matches[1]) { Start-DiagSession } }
+    if ($r.Body -match '(?m)^run=1\s*$') { Write-Log 'the portal asked for a new check'; Start-Report; return }
+    # Oppdater først, så rapporten kommer fra den nye versjonen (den sender en ny selv)
     Update-Self $c $r.Body
+    if ($due -and (Select-String -Path $Script -Pattern ('^\$AgentVersion = {0}\s*$' -f $AgentVersion) -Quiet)) { Start-Report }
 }
 
 # Portalen sier hvilken versjon som er nyest; last ned og bytt ut oss selv
@@ -737,8 +1166,8 @@ function Write-Seal($c, [string]$name, [string]$text) {
     $o = New-Object IO.MemoryStream
     $hb = [Text.Encoding]::ASCII.GetBytes("$head $mac`n"); $o.Write($hb, 0, $hb.Length); $o.Write($blob, 0, $blob.Length)
     $to = Join-Path $PullDir "out\$name"
-    [IO.File]::WriteAllBytes("$to.new", $o.ToArray())
-    Move-Item -Path "$to.new" -Destination $to -Force
+    [IO.File]::WriteAllBytes("$to.$PID", $o.ToArray())   # en nettverkstest kan skrive samtidig
+    Move-Item -Path "$to.$PID" -Destination $to -Force
 }
 
 function Invoke-PullPoll($c) {
@@ -746,8 +1175,10 @@ function Invoke-PullPoll($c) {
     try {
         if ((Get-ScheduledTask -TaskName $PullTask -ErrorAction Stop).State -ne 'Running') { Start-ScheduledTask -TaskName $PullTask; Write-Log 'started the listener again' }
     } catch { Set-Content -Path $ErrFile -Encoding UTF8 -Value ('{0} the listener could not be started: {1}' -f [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(), $_.Exception.Message) }
+    Start-Wait
     $last = Get-LastRun
-    Write-Seal $c 'status' (Get-Heartbeat $c $last)
+    try { Add-WebQueue $c } catch { Write-Log "web traffic: $($_.Exception.Message)" }
+    Write-Seal $c 'status' ((Get-Heartbeat $c $last) + (Get-DiagPub) + (Get-WebQueue $c))
     $age = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $last
     $go = $age -ge $Interval
     $flag = Join-Path $PullDir 'spool\run'
@@ -756,7 +1187,7 @@ function Invoke-PullPoll($c) {
         Remove-Item -Path $flag -Force -ErrorAction SilentlyContinue
         Write-Log 'the portal asked for a new check'; $go = $true
     }
-    if ($go) { Invoke-Run; Write-Seal $c 'status' (Get-Heartbeat $c (Get-LastRun)) }
+    if ($go) { Start-Report }
 }
 
 # Oppdatering portalen har levert til lytteren. Alt sjekkes på nytt her, med en nøkkel lytteren ikke har. $true = installert
@@ -768,13 +1199,21 @@ function Update-FromPortal($c) {
         if ((Get-Item $in).Length -gt 2097152) { throw 'unknown format' }
         [byte[]]$all = [IO.File]::ReadAllBytes($in)
         $nl = [Array]::IndexOf($all, [byte]10)
-        if ($nl -lt 1 -or $nl -gt 300) { throw 'unknown format' }
+        if ($nl -lt 1 -or $nl -gt 400) { throw 'unknown format' }
         $line = [Text.Encoding]::ASCII.GetString($all, 0, $nl)
         # En handling i stedet for en oppdatering: LPC1 id handling verdi utløper mac
         if ($line -cmatch '^LPC1 ([a-f0-9]{16}) ([a-z]+) ([a-z0-9:-]+) ([0-9]{10}) ([a-f0-9]{64})$') {
             $a = @($Matches[1], $Matches[2], $Matches[3], $Matches[4], $Matches[5])
             if ((Get-Hex (Get-Mac (Get-PullKey $c 'act') ([Text.Encoding]::ASCII.GetBytes($line.Substring(0, $line.LastIndexOf(' ')))))) -cne $a[4]) { Write-Log 'refused an action: wrong key'; return $false }
+            if ("$($a[1]) $($a[2])" -cmatch '^web (on|off)$') { if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -le [long]$a[3]) { Set-WebState $c $a[2] }; return $false }
             Start-Action $c $a[0] $a[1] $a[2] ([long]$a[3])
+            return $false
+        }
+        # En nettverkstest: LPC1 id ping|trace antall mål utløper mac
+        if ($line -cmatch '^LPC1 ([a-f0-9]{16} (ping|trace) [0-9]{1,2} [A-Za-z0-9._:-]{1,253} [0-9]{10}) ([a-f0-9]{64})$') {
+            $q = $Matches[1]; $m = $Matches[3]
+            if ((Get-Hex (Get-Mac (Get-PullKey $c 'act') ([Text.Encoding]::ASCII.GetBytes("LPC1 $q")))) -cne $m) { Write-Log 'refused a network test: wrong key'; return $false }
+            if (Add-DiagOrder $c $q) { Start-DiagSession }
             return $false
         }
         if ($line -cnotmatch '^LPU1 ([0-9]{1,6}) windows ([0-9]{1,7}) ([0-9]{1,5}) ([0-9]{1,5}) ([a-f0-9]{64})$') { throw 'unknown format' }
@@ -851,8 +1290,8 @@ function Invoke-InstallPull {
     if ((Test-Path $ConfFile) -and -not (Select-String -Path $ConfFile -Pattern '^PULL=1' -Quiet)) { Write-Log 'the agent that contacted the portal from this machine is replaced (delete the old one in Security -> Agents)' }
     if ($SignKeyFile) { $xml = Get-Content -Path $SignKeyFile -Raw; [void](Get-SignFp $xml); Set-Content -Path $SignXml -Value $xml -Encoding UTF8 }
     if ($PSCommandPath -and ((Resolve-Path $PSCommandPath).Path -ne $Script)) { Copy-Item -Path $PSCommandPath -Destination $Script -Force }
-    $c['ACTIONS'] = Get-OldActions
-    Set-Content -Path $ConfFile -Encoding UTF8 -Value @('PULL', 'ID', 'PORT', 'ALLOW', 'SECRET', 'ACTIONS' | ForEach-Object { "$_=" + $c[$_] })
+    $c['ACTIONS'] = Get-OldActions; $c['WEB'] = Get-OldWeb; $c['DIAG'] = Get-OldTests
+    Set-Content -Path $ConfFile -Encoding UTF8 -Value @('PULL', 'ID', 'PORT', 'ALLOW', 'SECRET', 'ACTIONS', 'WEB', 'DIAG' | ForEach-Object { "$_=" + $c[$_] })
     Remove-Item -Path $LastRun, $ErrFile -Force -ErrorAction SilentlyContinue
     Set-Listener $c
     Write-Seal $c 'status' (Get-Heartbeat $c 0)
@@ -990,9 +1429,19 @@ function Register-AgentTask {
     $boot.Delay = 'PT5M'
     $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
     $settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($every, $boot) -Principal $principal -Settings $settings -Description 'Sends security status to Link Portal (full report every hour, "Check now" within 2 min)' -Force | Out-Null
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($every, $boot) -Principal $principal -Settings $settings -Description 'Sends security status to Link Portal (full report every hour)' -Force | Out-Null
+
+    # Rapporten i egen oppgave uten utløser (startes av den over), og linjen som går hele tiden
+    $ps = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" {1}'
+    Register-ScheduledTask -TaskName $ReportTask -Action (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ($ps -f $Script, '-DoRun now')) -Principal $principal -Settings $settings -Description 'Makes the full report for Link Portal' -Force | Out-Null
+    $live = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Stop-ScheduledTask -TaskName $WaitTask -ErrorAction SilentlyContinue
+    Register-ScheduledTask -TaskName $WaitTask -Action (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ($ps -f $Script, '-Wait')) -Trigger (New-ScheduledTaskTrigger -AtStartup) -Principal $principal -Settings $live -Description 'Keeps a connection to Link Portal open, so this machine answers at once' -Force | Out-Null
+    Start-ScheduledTask -TaskName $WaitTask
 }
 
+function Get-OldTests { if ((Test-Path $ConfFile) -and (Select-String -Path $ConfFile -Pattern '^DIAG=block' -Quiet)) { return 'block' }; return '' }
+function Get-OldWeb { if ((Test-Path $ConfFile) -and (Select-String -Path $ConfFile -Pattern '^WEB=block' -Quiet)) { return 'block' }; return '' }
 # Valget om handlinger beholdes ved reinstallasjon
 function Get-OldActions { if ((Test-Path $ConfFile) -and (Select-String -Path $ConfFile -Pattern '^ACTIONS=1' -Quiet)) { return '1' }; return '0' }
 
@@ -1023,7 +1472,7 @@ function Invoke-Install {
     if ($token -notmatch '^[a-f0-9]{64}$') { throw 'got no token from the portal' }
 
     if ($PSCommandPath -and ((Resolve-Path $PSCommandPath).Path -ne $Script)) { Copy-Item -Path $PSCommandPath -Destination $Script -Force }
-    Set-Content -Path $ConfFile -Encoding UTF8 -Value @("URL=$base", "TOKEN=$token", ('INSECURE=' + $(if ($Insecure) { 1 } else { 0 })), ('CA_SHA256=' + $CaSha256.ToUpper()), ('ACTIONS=' + (Get-OldActions)))
+    Set-Content -Path $ConfFile -Encoding UTF8 -Value @("URL=$base", "TOKEN=$token", ('INSECURE=' + $(if ($Insecure) { 1 } else { 0 })), ('CA_SHA256=' + $CaSha256.ToUpper()), ('ACTIONS=' + (Get-OldActions)), ('WEB=' + (Get-OldWeb)), ('DIAG=' + (Get-OldTests)))
 
     Remove-Listener   # hvis portalen koblet til agenten før
     Register-AgentTask
@@ -1033,8 +1482,11 @@ function Invoke-Install {
 }
 
 function Invoke-Uninstall {
+    Stop-ScheduledTask -TaskName $WaitTask -ErrorAction SilentlyContinue
+    foreach ($n in $WaitTask, $ReportTask) { try { Unregister-ScheduledTask -TaskName $n -Confirm:$false -ErrorAction Stop } catch { } }
     try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop } catch { }
     try { Unregister-ScheduledTask -TaskName $ActTask -Confirm:$false -ErrorAction Stop } catch { }
+    try { Unregister-ScheduledTask -TaskName $DiagTask -Confirm:$false -ErrorAction Stop } catch { }
     Remove-Listener
     if (Test-Path $Dir) { Remove-Item -Path $Dir -Recurse -Force }
     Write-Host 'linkportal-agent: removed (delete it in Security -> Agents too)'
@@ -1046,6 +1498,11 @@ try {
     elseif ($Print)     { Build-Report }
     elseif ($Poll)      { Invoke-Poll }
     elseif ($Actions)   { Set-Actions $Actions }
+    elseif ($Web)       { Set-Web $Web }
+    elseif ($Tests)     { Set-Tests $Tests }
+    elseif ($DoTests)   { Invoke-DiagSession }
+    elseif ($Wait)      { Invoke-Wait }
+    elseif ($DoRun)     { Invoke-Report }
     elseif ($Do)        { Invoke-Action $Do }
     elseif ($Setup)     { $c = Read-Conf; if ($c['PULL'] -eq '1') { Set-Listener $c }; Register-AgentTask; Write-Log 'scheduled task updated' }
     else                { Invoke-Run }

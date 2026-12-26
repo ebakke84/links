@@ -6,6 +6,7 @@
 # and sends them to the portal every hour. Asks the portal every minute whether “Check now” was pressed,
 # sends a new report about 30 s after apt/dpkg, and updates itself when the portal has a newer version. Needs only bash, coreutils and curl (or wget).
 # Reads no file contents, only status/configuration. No passwords are sent.
+# Web traffic (off by default, turned on per server in the portal): summaries of the nginx/Apache access logs, never whole lines.
 #
 # Install (as root):
 #   curl -fsSL https://PORTAL/agent/linkportal-agent.sh | sudo bash -s -- --install --url https://PORTAL --key KEY
@@ -18,12 +19,15 @@
 #   linkportal-agent --print      show the report without sending
 #   linkportal-agent --uninstall  remove the agent
 #   linkportal-agent --actions on|off  let the portal install security updates and restart this machine (off by default)
+#   linkportal-agent --web show|block|allow  what is read from the web server logs; block stops the portal from turning it on
+#   linkportal-agent --web-log NAME=/path    read one more access log (combined format); NAME= removes it
+#   linkportal-agent --tests block|allow     block stops the portal from running ping and traceroute from this machine
 # For servers that cannot reach the portal, the portal can connect to the agent instead: choose it under Add agent and run
 # the install file from there (--install --pull). The agent then listens on one TCP port and never calls the portal.
 set -uo pipefail
 umask 077
 
-readonly AGENT_VERSION=16
+readonly AGENT_VERSION=19
 readonly CONF=/etc/linkportal-agent.conf
 readonly CAFILE=/etc/linkportal-agent-ca.crt   # portalens egen CA (--tls selfsigned) – brukes bare av agenten
 readonly SIGNPEM=/etc/linkportal-agent-sign.pem # offentlig nøkkel som oppdateringer må være signert med (festet)
@@ -31,6 +35,7 @@ readonly BIN=/usr/local/sbin/linkportal-agent
 readonly UNIT=/etc/systemd/system/linkportal-agent.service
 readonly TIMER=/etc/systemd/system/linkportal-agent.timer
 readonly CRON=/etc/cron.d/linkportal-agent
+readonly WAITUNIT=/etc/systemd/system/linkportal-agent-wait.service
 readonly APT_HOOK=/etc/apt/apt.conf.d/99linkportal-agent
 readonly STATE=/var/lib/linkportal-agent
 readonly INTERVAL=3600
@@ -42,7 +47,7 @@ readonly PULL_SOCKET=/etc/systemd/system/linkportal-agent-listen.socket
 readonly PULL_SERVICE=/etc/systemd/system/linkportal-agent-listen@.service
 
 URL="" KEY="" TOKEN="" INSECURE=0 ALLOW_HTTP=0 CA="" SIGN_FP="" MODE=run
-PULL=0 PULL_ID="" PORT="" ALLOW="" SECRET="" SIGN_PEM="" ACTIONS=0 DO=()
+PULL=0 PULL_ID="" PORT="" ALLOW="" SECRET="" SIGN_PEM="" ACTIONS=0 WEB_CONF="" DIAG_CONF="" DO=()
 
 die()  { echo "linkportal-agent: $*" >&2; [[ -d ${STATE:-/nonexistent} ]] && printf '%s %s\n' "$(date +%s)" "$*" > "$STATE/last-error" 2>/dev/null; exit 1; }
 info() { echo "linkportal-agent: $*"; }
@@ -70,6 +75,12 @@ while (($#)); do
         --print)     MODE=print ;;
         --status)    MODE=status ;;
         --actions)   MODE=actions; DO=("${2-}"); shift ;;
+        --web)       MODE=web; DO=("${2-}"); shift ;;
+        --web-log)   MODE=weblog; DO=("${2-}"); shift ;;
+        --tests)     MODE=tests; DO=("${2-}"); shift ;;
+        --wait)      MODE=wait ;;              # tjenesten som holder linjen til portalen åpen
+        --do-run)    MODE=dorun; [[ ${2-} == fresh ]] && { FRESH=1; shift; } ;;   # rapporten, i egen enhet (start_run)
+        --do-tests)  MODE=dotests ;;           # startes av agenten selv (diag_start)
         --do)        MODE=do; DO=("${2-}" "${3-}" "${4-}"); (($# > 3)) || die "--do is only used by the agent itself"; shift 3 ;;   # startes av agenten selv (take_action)
         --url)       URL=${2-}; shift ;;
         --key)       KEY=${2-}; shift ;;
@@ -82,7 +93,7 @@ while (($#)); do
         --port)      PORT=${2-}; shift ;;
         --allow)     ALLOW=${2-}; shift ;;
         --sign-pem)  SIGN_PEM=${2-}; shift ;;
-        -h|--help)   sed -n '2,24p' "$0" 2>/dev/null; exit 0 ;;
+        -h|--help)   sed -n '2,28p' "$0" 2>/dev/null; exit 0 ;;
         *) die "unknown option: $1" ;;
     esac
     shift
@@ -127,7 +138,7 @@ load_conf() {
     [[ -r $CONF ]] || die "missing $CONF – run with --install"
     local k v
     while IFS='=' read -r k v; do
-        case $k in URL) URL=$v ;; TOKEN) TOKEN=$v ;; INSECURE) INSECURE=$v ;; ALLOW_HTTP) ALLOW_HTTP=$v ;; ACTIONS) ACTIONS=$v ;;
+        case $k in URL) URL=$v ;; TOKEN) TOKEN=$v ;; INSECURE) INSECURE=$v ;; ALLOW_HTTP) ALLOW_HTTP=$v ;; ACTIONS) ACTIONS=$v ;; WEB) WEB_CONF=$v ;; DIAG) DIAG_CONF=$v ;;
             PULL) PULL=$v ;; ID) PULL_ID=$v ;; PORT) PORT=$v ;; ALLOW) ALLOW=$v ;; SECRET) SECRET=$v ;; esac
     done < "$CONF"
     if [[ $PULL == 1 ]]; then
@@ -430,6 +441,7 @@ health() {
     fi
     if grep -qs '^MODE=reboot' /run/systemd/shutdown/scheduled; then sed -n 's/^USEC=\([0-9]*\)[0-9]\{6\}$/reboot_at=\1/p' /run/systemd/shutdown/scheduled; fi
     if actions_on; then echo "actions=1"; else echo "actions=0"; fi
+    echo "web=$(web_state)"; echo "diag=$(diag_state)"
     if [[ -s $STATE/action ]]; then echo "act=$(head -c 400 "$STATE/action" | tr -d '\r\n')"; fi
     return 0
 }
@@ -457,8 +469,8 @@ collect_log() {
     echo "@log"
     have journalctl || return 0
     # Tjenesten startes hvert minutt; systemds start/stopp-linjer for vellykkede kjøringer tas bort, ellers fyller de alt
-    T 15 journalctl -u linkportal-agent.service -n 2000 -o short-iso --no-pager -q 2>/dev/null \
-      | grep -Ev 'systemd\[[0-9]+\]: (Start(ing|ed) |Finished |linkportal-agent\.service: (Deactivated successfully|Consumed ))' \
+    T 15 journalctl -u linkportal-agent.service -u linkportal-agent-report.service -u linkportal-agent-wait.service -u "linkportal-agent-tests-*" -u linkportal-agent-action.service -n 2000 -o short-iso --no-pager -q 2>/dev/null \
+      | grep -Ev 'systemd\[[0-9]+\]: (Start(ing|ed) |Finished |linkportal-agent[a-z0-9-]*\.service: (Deactivated successfully|Consumed ))' \
       | tail -n 80 | tr -d '\r' | tr '\t' ' ' \
       | sed -E 's/((token|key|secret|pass(word)?)[=:] ?|bearer )[^ &"]+/\1***/Ig' \
       | awk '{ ts = $1; $1 = ""; $2 = ""; sub(/^ +/, ""); print ts "\t" substr($0, 1, 300) }' || true
@@ -534,16 +546,437 @@ heartbeat() { # livstegn: versjon, oppstart, siste rapport, siste feil
     health
 }
 
+# ---------------------------------------------------------------------------
+#  Webtrafikk (av som standard, slås på per server i portalen)
+# ---------------------------------------------------------------------------
+# Leser nye linjer i tilgangsloggene til nginx og Apache hvert minutt og sender et sammendrag: antall per minutt og de mest
+# aktive adressene og sidene. Alt etter «?» i adressen kuttes, og deler av stien som ligner nøkler eller e-postadresser byttes
+# med *. Nettleser, henvisning og brukernavn sendes aldri. Hele logglinjer forlater aldri maskinen.
+# «linkportal-agent --web block» gjør at portalen ikke kan slå det på. Krever HTTPS med sjekket sertifikat, som handlingene.
+readonly WEB=$STATE/web
+readonly WEB_CHUNK=16777216      # høyst så mye logg per gang; resten tas neste minutt
+readonly WEB_FIRST=86400         # første gang: høyst ett døgn tilbake
+web_state() { # block | unsafe | on | off
+    if [[ $WEB_CONF == block ]]; then echo block
+    elif [[ ! $(transport) =~ ^(https|https-pinned|portal)$ ]]; then echo unsafe
+    elif [[ -f $WEB/on ]]; then echo on; else echo off; fi
+}
+web_set() { # fra portalen: on | off
+    if [[ $1 == on ]]; then
+        [[ -f $WEB/on ]] && return 0
+        [[ $(web_state) == off ]] || return 0
+        mkdir -p "$WEB" && : > "$WEB/on" && info "web traffic was turned on in the portal"
+    elif [[ -d $WEB ]]; then rm -rf "$WEB"; info "web traffic was turned off in the portal"; fi
+}
+
+# Hvilke logger finnes: tjener \t fil \t navn,navn
+web_nginx() {
+    have nginx && pgrep -x nginx >/dev/null 2>&1 || return 0
+    local v def pre; v=$(T 10 nginx -V 2>&1)
+    pre=$(grep -o -- '--prefix=[^ ]*' <<<"$v" | head -1 | cut -d= -f2); def=$(grep -o -- '--http-log-path=[^ ]*' <<<"$v" | head -1 | cut -d= -f2)
+    # nginx -T viser hver fil for seg, så server-blokker fra include-filer står på øverste nivå. Setninger på hver sin linje. Tekst i anførselstegn med { } eller ; (loggformater) tas bort først, ellers ryker blokktellingen.
+    T 15 nginx -T 2>/dev/null | awk '{
+            out = ""; s = $0
+            while (match(s, /"[^"]*"|\047[^\047]*\047/)) {
+                q = substr(s, RSTART + 1, RLENGTH - 2); pre = substr(s, 1, RSTART - 1)
+                if (pre ~ /(^|[ \t;{}])#/) break
+                out = out pre (q ~ /[{};#]/ ? "Q" : q); s = substr(s, RSTART + RLENGTH)
+            }
+            s = out s; sub(/^#.*/, "", s); sub(/[ \t;{}]#.*/, ";", s); printf "%s ", s
+        }' | sed 's/[{};]/\n&\n/g' | awk -v OFS='\t' -v def="${def:-/var/log/nginx/access.log}" -v pre="${pre:-/usr/share/nginx}" '
+        function path(p) { return p ~ /^\// ? p : pre "/" p }
+        $1 == "{" {d++; ctx[d] = st; if (st == "server" && (d == 1 || ctx[d-1] == "http")) {srv = d; ns++; nm[ns] = ""; nl[ns] = 0; off[ns] = 0}; st = ""; next}
+        $1 == "}" {if (srv == d) srv = 0; d--; st = ""; next}
+        $1 == ";" {st = ""; next}
+        NF {
+            st = $1
+            if ($1 == "server_name" && srv) for (i = 2; i <= NF; i++) if ($i != "_" && $i !~ /^[~$]/) nm[ns] = nm[ns] (nm[ns] != "" ? "," : "") $i
+            if ($1 == "access_log" && $2 !~ /^syslog:/ && $2 !~ /\$/) {
+                if (srv) { if ($2 != "off") log_[ns, ++nl[ns]] = path($2); else if (srv == d) off[ns] = 1 }
+                else if (!d || ctx[d] == "http") { if ($2 == "off") hoff = 1; else hl[++nh] = path($2) }
+            }
+        }
+        END {
+            if (!nh && !hoff) hl[++nh] = def
+            if (!ns) for (j = 1; j <= nh; j++) print "nginx", hl[j], ""   # oppsettet kunne ikke leses
+            for (i = 1; i <= ns; i++) {
+                if (nl[i]) for (j = 1; j <= nl[i]; j++) print "nginx", log_[i, j], nm[i]
+                else if (!off[i]) for (j = 1; j <= nh; j++) print "nginx", hl[j], nm[i]
+            }
+        }'
+}
+web_apache() {
+    local c ctl="" root="" ld=""
+    pgrep -x 'apache2|httpd' >/dev/null 2>&1 || return 0
+    for c in apache2ctl apachectl httpd; do have "$c" && { ctl=$c; break; }; done
+    [[ -n $ctl ]] || return 0
+    if [[ -r /etc/apache2/envvars ]]; then ld=$(set +u; . /etc/apache2/envvars >/dev/null 2>&1; echo "${APACHE_LOG_DIR:-}"); fi
+    root=$(T 15 "$ctl" -V 2>/dev/null | sed -n 's/.*HTTPD_ROOT="\(.*\)"/\1/p')
+    T 15 "$ctl" -t -D DUMP_INCLUDES 2>/dev/null | sed -n 's/^ *([0-9*]*) *\(\/.*\)$/\1/p' | awk '!s[$0]++' | head -500 | while IFS= read -r c; do cat -- "$c" 2>/dev/null; echo; done \
+      | awk -v OFS='\t' -v ld="${ld:-/var/log/apache2}" -v root="${root:-/etc/httpd}" '
+        function path(p) { gsub(/\$\{APACHE_LOG_DIR\}/, ld, p); return p ~ /^\// ? p : root "/" p }
+        {sub(/^[ \t]+/, ""); sub(/\r$/, ""); k = tolower($1)}
+        k == "serverroot" {root = $2; gsub(/"/, "", root); next}
+        k ~ /^<virtualhost/ {v = ++n; nm[v] = ""; nl[v] = 0; next}
+        k == "</virtualhost>" {v = 0; next}
+        v && (k == "servername" || k == "serveralias") {for (i = 2; i <= NF; i++) {x = $i; gsub(/"/, "", x); sub(/^https?:\/\//, "", x); sub(/:[0-9]+$/, "", x); nm[v] = nm[v] (nm[v] != "" ? "," : "") x}; next}
+        k == "customlog" || k == "transferlog" {
+            s = $0; sub(/^[^ \t]+[ \t]+/, "", s)
+            if (s ~ /^"/) {s = substr(s, 2); sub(/".*/, "", s)} else sub(/[ \t].*/, "", s)
+            if (s ~ /^\|/ || s == "/dev/null") next
+            s = path(s); if (s ~ /[$%]/) next
+            if (v) l[v, ++nl[v]] = s; else g[++ng] = s
+        }
+        END {
+            for (i = 1; i <= n; i++) { all = all (all != "" && nm[i] != "" && !nl[i] ? "," : "") (nl[i] ? "" : nm[i]); for (j = 1; j <= nl[i]; j++) print "apache", l[i, j], nm[i] }
+            for (j = 1; j <= ng; j++) print "apache", g[j], all
+        }'
+}
+web_find() {
+    { web_nginx; web_apache; sed -n 's/^WEBLOG=\([^|]*\)|\(\/.*\)$/file\t\2\t\1/p' "$CONF" 2>/dev/null; } | awk -F'\t' -v OFS='\t' '
+        !($2 in i) {i[$2] = ++n; f[n] = $2; s[n] = $1; nm[n] = ""}
+        {k = i[$2]; c = split($3, a, ","); for (j = 1; j <= c; j++) if (a[j] != "" && !((k, a[j]) in h) && cnt[k]++ < 40) {h[k, a[j]] = 1; nm[k] = nm[k] (nm[k] != "" ? "," : "") a[j]}}
+        END {for (k = 1; k <= n && k <= 200; k++) print s[k], f[k], nm[k]}'
+}
+
+# Nye byte i én logg → $1/cN, og ny posisjon i $1/state. $2 = nummer, $3 = fil. Følger med når loggen roteres.
+web_chunk() {
+    local d=$1 n=$2 f=$3 ino size oi="" off="" src off2 add tail_
+    read -r ino size < <(stat -L -c '%i %s' -- "$f" 2>/dev/null) || { printf 'E\t%s\tmissing\n' "$n" >> "$d/err"; return 0; }
+    IFS=$'\t' read -r oi off < <(awk -F'\t' -v OFS='\t' -v f="$f" '$1 == f {print $2, $3; exit}' "$WEB/state" 2>/dev/null)
+    src=$f off2=${off:-0}
+    if [[ -z $oi ]]; then off2=$(( size > WEB_CHUNK ? size - WEB_CHUNK : 0 )); (( off2 > 0 )) && echo "$n" >> "$d/cut"
+    elif [[ $oi != "$ino" ]]; then   # rotert: ta resten av den gamle først
+        off2=0; local old; old=$(find "$(dirname -- "$f")" -maxdepth 1 -type f -inum "$oi" 2>/dev/null | head -1)
+        if [[ -n $old && $old != *.gz && $old != *.xz && $old != *.bz2 && $old != *.zst ]] && (( $(stat -c %s -- "$old") > off )); then src=$old off2=$off ino=$oi; fi
+    elif (( size < off )); then off2=0; fi   # tømt (copytruncate)
+    tail -c +$((off2 + 1)) -- "$src" 2>/dev/null | head -c "$WEB_CHUNK" > "$d/c$n"
+    add=$(stat -c %s "$d/c$n")
+    if (( add > 0 )) && [[ -n $(tail -c 1 "$d/c$n" | tr -d '\n') ]]; then   # siste linje er ikke ferdig skrevet
+        tail_=$(tail -n 1 "$d/c$n" | wc -c); add=$((add - tail_))
+        if [[ $src != "$f" ]]; then add=$((add + tail_)); else head -c "$add" "$d/c$n" > "$d/x"; mv "$d/x" "$d/c$n"; fi
+    fi
+    # Resten av den gamle loggen er lest: fortsett med den nye fra start neste gang
+    if [[ $src != "$f" ]] && (( off2 + add >= $(stat -c %s -- "$src") )); then ino=$(stat -L -c %i -- "$f"); off2=0; add=0; fi
+    printf '%s\t%s\t%s\n' "$f" "$ino" $((off2 + add)) >> "$d/state"
+    (( $(stat -c %s "$d/c$n") > 0 )) || rm -f "$d/c$n"
+    return 0
+}
+
+# Lag neste sammendrag i $WEB/batch (og posisjonene i $WEB/state.new). Et sammendrag som ikke er kvittert ut, sendes på nytt.
+web_next() {
+    [[ $(web_state) == on ]] || return 1
+    [[ -s $WEB/batch ]] && return 0
+    local d n=0 srv file names used=0 lim id
+    if [[ ! -s $WEB/sites || -n $(find "$WEB/sites" -mmin +9 2>/dev/null) ]]; then web_find > "$WEB/sites.new"; mv "$WEB/sites.new" "$WEB/sites"; fi
+    d=$(mktemp -d) || return 1; : > "$d/err"; : > "$d/cut"; : > "$d/state"; cp "$WEB/sites" "$d/sites"
+    while IFS=$'\t' read -r srv file names; do
+        n=$((n + 1))
+        if (( used >= WEB_CHUNK )); then awk -F'\t' -v f="$file" '$1 == f' "$WEB/state" 2>/dev/null >> "$d/state"; continue; fi
+        web_chunk "$d" "$n" "$file"
+        [[ -f $d/c$n ]] && used=$((used + $(stat -c %s "$d/c$n")))
+    done < "$d/sites"
+    web_sum "$d"
+    for lim in "400 120 120" "60 30 20" "10 10 5"; do
+        # shellcheck disable=SC2086
+        web_limit "$d" $lim > "$d/out"; (( $(stat -c %s "$d/out") < 2000000 )) && break
+    done
+    id="$(date +%s)-$RANDOM"
+    { echo "@web $id"; awk -F'\t' -v OFS='\t' '{print "S", NR, $1, $2, $3}' "$d/sites"; cat "$d/err"; sed 's/^/E\t/; s/$/\tcut/' "$d/cut"; cat "$d/out"; echo "@end"; } > "$WEB/batch.new"
+    mv "$d/state" "$WEB/state.new"; rm -rf "$d"; mv "$WEB/batch.new" "$WEB/batch"
+}
+web_done() { [[ -f $WEB/state.new ]] && mv "$WEB/state.new" "$WEB/state"; rm -f "$WEB/batch"; }
+
+web_sum() { # tell opp linjene i $1/cN → $1/raw og $1/pick
+    local d=$1 l=(); : > "$d/raw"; : > "$d/pick"
+    mapfile -t l < <(find "$d" -maxdepth 1 -name 'c[0-9]*' | sort)
+    ((${#l[@]})) || return 0
+    LC_ALL=C timeout 90 awk -v now="$(date +%s)" -v keep=$WEB_FIRST -v raw="$d/raw" -v pick="$d/pick" '
+    function days(y, m, dd,   e, yo) { if (m <= 2) y--; e = int(y / 400); yo = y - e * 400; m = (m + 9) % 12; return e * 146097 + yo * 365 + int(yo / 4) - int(yo / 100) + int((153 * m + 2) / 5) + dd - 719469 }
+    function when(s,   z) { # 26/Dec/2026:11:47:03 +0100 → minuttet som sekunder siden 1970
+        k = substr(s, 1, 17) substr(s, 21, 6)
+        if (k in tc) return tc[k]
+        if (s !~ /^[0-9][0-9]\/[A-Z][a-z][a-z]\/[0-9][0-9][0-9][0-9]:[0-9][0-9]:[0-9][0-9]:[0-9][0-9] [+-][0-9][0-9][0-9][0-9]/) return 0
+        z = (substr(s, 23, 2) * 60 + substr(s, 25, 2)) * (substr(s, 22, 1) == "-" ? -1 : 1)
+        return tc[k] = days(substr(s, 8, 4) + 0, (index("JanFebMarAprMayJunJulAugSepOctNovDec", substr(s, 4, 3)) + 2) / 3, substr(s, 1, 2) + 0) * 86400 + substr(s, 13, 2) * 3600 + (substr(s, 16, 2) - z) * 60
+    }
+    function mask(p,   a, n, i, o) {
+        n = split(p, a, "/"); o = a[1]
+        for (i = 2; i <= n; i++) {
+            if (a[i] ~ /@|%40/ || (length(a[i]) >= 20 && a[i] ~ /^[A-Za-z0-9_=.~+-]+$/ && a[i] ~ /[0-9]/ && a[i] !~ /\.(js|css|png|jpe?g|svg|gif|ico|webp|avif|woff2?|ttf|map|html?|php|aspx?|jsp|pdf|zip|gz|mp4|webm|json|xml|txt)$/)) a[i] = "*"
+            o = o "/" a[i]
+        }
+        return o
+    }
+    function sign(m, u, p, st, ua,   l, q) { # angrepstegn; returnerer typen eller ""
+        l = tolower(u)
+        if (l ~ /[%\047"<>()$;|]|\.\.|=http|select|sleep/) {
+            q = l; gsub(/%20|\+|%09|%0a|%0d|\/\*\*\//, " ", q); gsub(/%27/, "\047", q); gsub(/%22/, "\"", q); gsub(/%28/, "(", q); gsub(/%29/, ")", q); gsub(/%3c/, "<", q); gsub(/%2f/, "/", q); gsub(/%2e/, ".", q); gsub(/%5c/, "/", q); gsub(/%3d/, "=", q); gsub(/%24/, "$", q); gsub(/%7b/, "{", q)
+            if (q ~ /\$\{(jndi|env|lower|upper)|\/bin\/(ba)?sh|cmd\.exe|php:\/\/(input|filter)|allow_url_include|(;|\||`|\$\() *(wget|curl|nc|bash|id|cat) |invokefunction|(wget|curl) http/) return "rce"
+            if (q ~ /union( all)? +select|information_schema|(sleep|benchmark|pg_sleep|extractvalue|updatexml)\(|xp_cmdshell|waitfor delay|\047 *(or|and) +[\047"0-9]|\047 *-- |(or|and) +1 *= *1|order by [0-9]+ *--/) return "sqli"
+            if (q ~ /(\.\.\/){2}|\/etc\/(passwd|shadow)|win\.ini|\/proc\/self/) return "trav"
+            if (q ~ /<script|javascript:|onerror *=|<svg|<img /) return "xss"
+        }
+        l = tolower(p)
+        if (l ~ /(^|\/)\.(env|git|svn|hg|aws|ssh|htpasswd|npmrc|docker|kube)([.\/_-]|$)|wp-config\.php[.~_]|\.(sql|sql\.gz|bak)$|(^|\/)(id_rsa|credentials|secrets\.(json|ya?ml))$/) return (st >= 200 && st < 300 && m != "HEAD" && m != "OPTIONS") ? "leak" : "probe"
+        if (m == "POST" && l ~ /\/wp-login\.php|\/xmlrpc\.php|\/administrator\/index\.php|\/(log-?in|sign-?in|authenticate|logon)(\.[a-z]+)?\/?$/) return "login"
+        if (st == 401) return "login"
+        if (st >= 400 && l ~ /wp-(login|admin|includes|content)|xmlrpc\.php|phpmyadmin|\/pma|adminer|phpunit|\/actuator|\/cgi-bin\/|boaform|hnap1|\/solr|_ignition|server-status|\/manager\/html|jmx-console|telescope|\.(asp|aspx|jsp|cgi|php)$|\.(zip|tar|gz|rar|7z|old|swp)$|\/\.(ds_store|vscode|idea)|\/config\.|\/setup|\/install|\/console|\/shell|\/owa\/|\/ecp\/|\/geoserver|\/vendor\//) return "probe"
+        if (ua ~ /sqlmap|[Nn]ikto|[Nn]uclei|masscan|zgrab|WPScan|DirBuster|gobuster|ffuf|feroxbuster|Nmap|Acunetix|Nessus|l9explore|LeakIX/) return "scan"
+        return ""
+    }
+    FNR == 1 { s = FILENAME; sub(/.*\/c/, "", s); if (FILENAME ~ /sites$/) s = 0; if (s) fn[++nf] = s }
+    FILENAME ~ /sites$/ { c = split($0, x, "\t"); c = split(x[3], y, ","); nm[FNR] = 0; for (i = 1; i <= c; i++) { h = tolower(y[i]); sub(/^www\./, "", h); if (h != "" && !((FNR, h) in ok)) { ok[FNR, h] = 1; nm[FNR]++ } } next }
+    {
+        line = $0; if (index(line, "\\\"")) gsub(/\\"/, "", line)
+        n = split(line, q, "\""); all[s]++
+        if (n < 3) { bad[s]++; next }
+        split(q[1], a, " "); ip = a[1]; host = ""
+        if (ip ~ /:[0-9]+$/ && a[2] ~ /^[0-9a-fA-F.:]+$/ && a[2] ~ /[.:]/) { host = ip; sub(/:[0-9]+$/, "", host); ip = a[2] }
+        p = index(q[1], "["); t = p ? when(substr(q[1], p + 1, 26)) : 0
+        split(q[3], b, " "); st = b[1]
+        if (!t || ip !~ /^[0-9a-fA-F.:]+$/ || ip !~ /[.:]/ || st !~ /^[1-5][0-9][0-9]$/) { bad[s]++; next }
+        if (t < now - keep || t > now + 3600) next
+        st += 0; by = b[2] + 0; sub(/^::ffff:/, "", ip); ip = tolower(ip)
+        ua = n >= 7 ? q[6] : ""; ex = n >= 7 ? q[7] : q[n]; ms = -1
+        if (match(ex, /rt=[0-9.]+/)) ms = substr(ex, RSTART + 3, RLENGTH - 3) * 1000
+        else if (match(ex, /rtus=[0-9]+/)) ms = substr(ex, RSTART + 5, RLENGTH - 5) / 1000
+        if (match(ex, /host=[^ ]+/)) { host = substr(ex, RSTART + 5, RLENGTH - 5); sub(/:[0-9]+$/, "", host) }
+        host = tolower(host); sub(/^www\./, "", host); if (host != "" && (nm[s] < 2 || !((s, host) in ok))) host = nm[s] < 2 ? "" : "*"
+        sk = s "\t" host
+        c = split(q[2], r, " "); m = r[1]; u = r[2]
+        if (c < 2 || m !~ /^[A-Z][A-Z]*$/) { m = "-"; u = "(not a web request)" }
+        else { sub(/^https?:\/\/[^\/]*/, "", u); if (u !~ /^\//) u = m == "CONNECT" ? "(proxy request)" : "/" u }
+        p = index(u, "?"); pa = p ? substr(u, 1, p - 1) : u; kind = m == "-" ? "probe" : sign(m, u, pa, st, ua)
+        if (length(pa) > 20 || index(pa, "@")) pa = mask(pa)
+        gsub(/[^ -~]/, "?", pa); pa = substr(pa, 1, 160)
+        mk = sk "\t" t; h = t - t % 3600; hk = sk "\t" h; dk = sk "\t" (t - t % 600)
+        e4 = st >= 400 && st < 500; e5 = st >= 500
+        mh[mk]++; if (!((mk, ip) in sn)) { sn[mk, ip] = 0; mu[mk]++ }; pk = ++sn[mk, ip]
+        m4[mk] += e4; mn[mk] += (st == 404); m5[mk] += e5; mb[mk] += by; ma[mk] += (kind != "")
+        if (ua == "" || ua == "-" || ua ~ /[Bb]ot|[Cc]rawl|[Ss]pider|[Cc]url|[Ww]get|[Pp]ython|Go-http|[Mm]onitor|[Uu]ptime|[Zz]abbix|libwww|Java\/|Headless|okhttp|[Ss]can/) mr[mk]++
+        ik = hk "\t" ip; ih[ik]++; i4[ik] += e4; i5[ik] += e5; ib[ik] += by; ia[ik] += (kind != ""); if (pk > ix[ik]) ix[ik] = pk
+        pp = hk "\t" pa; ph[pp]++; p4[pp] += e4; p5[pp] += e5; pb[pp] += by
+        if (ms >= 0) { ms_[mk] += ms; mm[mk]++; pt[pp] += ms; pn[pp]++ }
+        kh[hk "\t" st]++; if (kind != "") ah[hk "\t" kind]++
+        d = dk "\t" ip "\t" st "\t" m "\t" pa "\t" kind; dh[d]++; db[d] += by; if (kind != "" || st >= 400) di[d] = 1
+    }
+    END {
+        for (k in mh) printf "M\t%s\t%d\t%d\t%d\t%d\t%d\t%.0f\t%.0f\t%d\t%d\t%d\n", k, mh[k], mu[k], m4[k], mn[k], m5[k], mb[k], ms_[k], mm[k], ma[k], mr[k] > raw
+        for (k in kh) printf "K\t%s\t%d\n", k, kh[k] > raw
+        for (k in ah) printf "A\t%s\t%d\n", k, ah[k] > raw
+        for (i = 1; i <= nf; i++) if (bad[fn[i]]) printf "B\t%s\t%d\t%d\n", fn[i], bad[fn[i]], all[fn[i]] > raw
+        # Til valg av de mest aktive: type, nettside, tid, viktighet, resten
+        for (k in ih) { split(k, z, "\t"); printf "I\t%s\t%s\t%s\t%d\t%s\t%d\t%d\t%d\t%.0f\t%d\t%d\n", z[1], z[2], z[3], (ia[k] ? 1000000000 : 0) + ih[k], z[4], ih[k], i4[k], i5[k], ib[k], ia[k], ix[k] > pick }
+        for (k in ph) { split(k, z, "\t"); printf "P\t%s\t%s\t%s\t%d\t%s\t%d\t%d\t%d\t%.0f\t%.0f\t%d\n", z[1], z[2], z[3], (p5[k] ? 1000000000 : 0) + ph[k], z[4], ph[k], p4[k], p5[k], pb[k], pt[k], pn[k] > pick }
+        for (k in dh) { split(k, z, "\t"); printf "D\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\t%d\t%.0f\n", z[1], z[2], z[3], (di[k] ? 1000000000 : 0) + dh[k], z[4], z[5], z[6], z[7], z[8], dh[k], db[k] > pick }
+    }' "$d/sites" "${l[@]}" || printf 'E\t0\tslow\n' >> "$d/err"
+    LC_ALL=C sort -t$'\t' -k1,1 -k2,2n -k3,3 -k4,4n -k5,5nr "$d/pick" -o "$d/pick"
+}
+web_limit() { # behold de viktigste per nettside og tid; resten slås sammen i én linje med *
+    cat "$1/raw"
+    awk -F'\t' -v OFS='\t' -v li="$2" -v lp="$3" -v ld="$4" '
+        function flush(   i) { if (r) { if (ty == "I") print "I", g2, g3, g4, "*", x[7], x[8], x[9], x[10], x[11], 0; if (ty == "P") print "P", g2, g3, g4, "*", x[7], x[8], x[9], x[10], x[11], x[12]; for (i in x) delete x[i] } r = 0; c = 0 }
+        {g = $1 "\t" $2 "\t" $3 "\t" $4}
+        g != last {flush(); last = g; ty = $1; g2 = $2; g3 = $3; g4 = $4}
+        {c++; if (c > (ty == "I" ? li : (ty == "P" ? lp : ld))) {r++; for (i = 7; i <= 12; i++) x[i] += $i; next}
+         o = $1 OFS $2 OFS $3 OFS $4; for (i = 6; i <= NF; i++) o = o OFS $i; print o}
+        END {flush()}' OFMT='%.0f' CONVFMT='%.0f' "$1/pick"
+}
+
+# Lokalt: --web show|block|allow og --web-log NAVN=/sti
+do_web() {
+    load_conf
+    local t d
+    case $1 in
+        block|allow)
+            t=$(mktemp "$CONF.XXXXXX"); chmod 600 "$t"; { grep -v '^WEB=' "$CONF"; [[ $1 == block ]] && echo "WEB=block"; } > "$t"; mv "$t" "$CONF"
+            if [[ $1 == block ]]; then rm -rf "$WEB"; info "blocked: the portal cannot turn on web traffic for this machine"; else info "allowed: web traffic can be turned on in the portal"; fi ;;
+        show)
+            echo "Web traffic  : $(web_state)"
+            web_find | awk -F'\t' '{printf "%-8s %s  %s\n", $1, $2, $3} END {if (!NR) print "No access logs found (nginx or Apache must be running, or add one with --web-log NAME=/path)"}'
+            d=$(mktemp -d); web_find > "$d/sites"; local n=0 f; while IFS=$'\t' read -r _ f _; do n=$((n + 1)); tail -n 2000 -- "$f" > "$d/c$n" 2>/dev/null; done < "$d/sites"; : > "$d/err"
+            echo; echo "What would be sent from the last 2000 lines of each log (first 40 rows):"
+            web_sum "$d"; web_limit "$d" 400 120 120 | head -40; rm -rf "$d" ;;
+        *) die "use --web show, --web block or --web allow" ;;
+    esac
+}
+do_web_log() {
+    load_conf
+    local n=${1%%=*} p=${1#*=} t
+    [[ $1 == *=* && $n =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$ ]] || die "use --web-log NAME=/path/to/access.log (or NAME= to remove it)"
+    [[ -z $p || ( $p == /* && -r $p && -f $p ) ]] || die "$p cannot be read"
+    t=$(mktemp "$CONF.XXXXXX"); chmod 600 "$t"; { grep -v "^WEBLOG=${n//./\\.}|" "$CONF"; [[ -n $p ]] && echo "WEBLOG=$n|$p"; } > "$t"; mv "$t" "$CONF"; rm -f "$WEB/sites"
+    info "$([[ -n $p ]] && echo "$p is read as $n" || echo "$n is removed")"
+}
+
+# ---------------------------------------------------------------------------
+#  Nettverkstester fra portalen: ping og traceroute herfra
+# ---------------------------------------------------------------------------
+# Bare disse to testene, mot én adresse eller ett navn. Endrer ingenting på maskinen. «linkportal-agent --tests block» slår dem av
+# for godt herfra. Krever HTTPS med sjekket sertifikat, som handlingene.
+# Den første testen venter på minuttets spørring. Da starter en økt som henter neste test etter få sekunder, til det har vært stille i fem minutter.
+readonly DIAG=$STATE/diag DIAG_SECS=300
+diag_state() { # block | unsafe | on
+    if [[ $DIAG_CONF == block ]]; then echo block
+    elif [[ ! $(transport) =~ ^(https|https-pinned|portal)$ ]]; then echo unsafe
+    else echo on; fi
+}
+# diag_take ID ping|trace ANTALL MÅL UTLØPER – sjekk og legg klar til økten
+diag_take() {
+    [[ $# == 5 && $1 =~ ^[a-f0-9]{16}$ && $2 =~ ^(ping|trace)$ && $3 =~ ^[0-9]{1,2}$ && ${#4} -le 253 && $4 =~ ^[A-Za-z0-9:][A-Za-z0-9._:-]*$ && $5 =~ ^[0-9]{10}$ ]] || { info "ignored an unknown test from the portal"; return 1; }
+    [[ $(diag_state) == on ]] || { info "refused a network test from the portal: tests are blocked on this machine"; return 1; }
+    grep -qsx "$1" "$DIAG/done" && return 1
+    mkdir -p "$DIAG"; echo "$*" > "$DIAG/order.new"; mv "$DIAG/order.new" "$DIAG/order"
+}
+diag_start() { # start økten hvis den ikke alt går. Egen enhet, så den ikke stoppes sammen med dette minuttets kjøring
+    if ( exec 8> "$DIAG/lock"; flock -n 8 ); then
+        if ! { sysd && systemd-run --quiet --no-block --collect --unit="linkportal-agent-tests-$RANDOM" -p RuntimeMaxSec=1h "$BIN" --do-tests >/dev/null 2>&1; }; then
+            setsid nohup "$BIN" --do-tests >/dev/null 2>&1 9>&- < /dev/null &
+        fi
+    fi
+    return 0
+}
+# Send hvordan det går: diag_send ID running|done|failed FIL. «-» = ingenting nytt, spør bare om neste test
+diag_send() {
+    local f; f=$(mktemp)
+    if ((PULL)); then
+        [[ $1 == - ]] && { rm -f "$f"; return 0; }
+        { echo "@diag $1 $2 $(( $(date +%s) + DIAG_SECS ))"; head -c 16000 "$3" | tr -d '\000\r' | sed 's/^@/ @/'; echo; echo "@enddiag"; } > "$f"
+        mv "$f" "$DIAG/pub"; seal_status quick
+        return 0
+    fi
+    { echo "$1 ${2-}"; [[ -n ${3-} ]] && head -c 16000 "$3" | tr -d '\000\r'; } > "$f"
+    http_post "$URL/agent.php?a=diag" "$f" "Authorization: Bearer $TOKEN"; rm -f "$f"
+    [[ $HTTP_CODE == 200 ]] || return 1
+    local ln; ln=$(sed -n 's/^diag=//p' <<<"$HTTP_BODY" | head -1)
+    # shellcheck disable=SC2086
+    if [[ $ln =~ ^[a-f0-9]{16}\ [A-Za-z0-9._:\ -]+$ ]]; then diag_take $ln; fi
+    return 0
+}
+diag_trace() {
+    if have traceroute; then
+        # -I (ICMP) som i Windows: slipper oftere gjennom brannmurer enn UDP
+        if traceroute --version 2>&1 | grep -qi inetutils; then T 90 traceroute -I -q 3 -w 2 -m 30 "$1"; else T 90 traceroute -I -n -q 3 -w 2 -m 30 "$1"; fi
+        return
+    fi
+    if have tracepath; then T 90 tracepath -n -m 30 "$1"; return; fi
+    # Uten traceroute: ping med økende TTL viser veien, men ikke svartiden til hvert ledd
+    local i o a dst="" quiet=0
+    for ((i = 1; i <= 30; i++)); do
+        o=$(T 5 ping -n -c 1 -W 1 -t "$i" "$1" 2>&1)
+        if [[ -z $dst ]]; then
+            dst=$(sed -n '1s/^PING [^(]*(\([^)]*\)).*/\1/p' <<<"$o"); [[ -n $dst ]] || { echo "$o"; return 1; }
+            echo "traceroute to $1 ($dst), 30 hops max"
+        fi
+        if [[ $o =~ bytes\ from\ ([0-9a-fA-F.:]+):\ .*time=([0-9.]+) ]]; then echo " $i  ${BASH_REMATCH[1]}  ${BASH_REMATCH[2]} ms"; return 0; fi
+        a=$(sed -n 's/^From \([0-9a-fA-F.:]*[0-9a-fA-F]\):\{0,1\} icmp_seq.*/\1/p' <<<"$o" | head -1)
+        if [[ -z $a ]]; then echo " $i  *"; (( ++quiet >= 6 )) && { echo "(stopped after 6 hops without an answer)"; return 0; }
+        elif [[ $o == *[Uu]nreachable* ]]; then echo " $i  $a  !H"; return 0
+        else quiet=0; echo " $i  $a"; fi
+    done
+}
+diag_run() { # ID TEST ANTALL MÅL UTLØPER
+    local out=$DIAG/out pid sz=-1 now st=done
+    : > "$out"; { tail -n 200 "$DIAG/done" 2>/dev/null; echo "$1"; } > "$DIAG/done.new"; mv "$DIAG/done.new" "$DIAG/done"
+    if (( $(date +%s) > $5 )); then echo "The request was too old when it reached the machine. Is its clock right?" > "$out"; diag_send "$1" failed "$out"; return 0; fi
+    if [[ $2 == ping ]] && ! have ping; then echo "ping is not installed on this machine" > "$out"; diag_send "$1" failed "$out"; return 0; fi
+    info "network test from the portal: $2 $4"
+    if [[ $2 == ping ]]; then T $(( $3 + 15 )) ping -n -c "$3" -i 0.5 -W 2 "$4" > "$out" 2>&1 < /dev/null &
+    else diag_trace "$4" > "$out" 2>&1 < /dev/null & fi
+    pid=$!; diag_send "$1" running "$out"
+    while kill -0 "$pid" 2>/dev/null; do
+        sleep 1; now=$(stat -c %s "$out")
+        if (( now != sz )) && kill -0 "$pid" 2>/dev/null; then sz=$now; diag_send "$1" running "$out"; fi
+    done
+    wait "$pid" || { grep -qE 'transmitted|^ *[0-9]+[:?]* ' "$out" || st=failed; }
+    [[ -s $out ]] || { st=failed; echo "The test gave no answer" > "$out"; }
+    # Resultatet må fram: prøv noen ganger
+    for now in 1 2 3; do diag_send "$1" "$st" "$out" && break; sleep 3; done
+    return 0
+}
+diag_session() {
+    load_conf; mkdir -p "$DIAG"; exec 8> "$DIAG/lock"; flock -n 8 || return 0
+    # Med åpen linje (do_wait) kommer neste test derfra, så økten trenger bare å vare litt
+    local keep=$DIAG_SECS; wait_up && keep=20
+    local end=$(( $(date +%s) + keep )) o bad=0
+    while (( $(date +%s) < end )) || [[ -s $DIAG/order ]]; do
+        [[ -s $DIAG/order ]] || {
+            if ((PULL)); then [[ $(head -c 60 "$PULL_DIR/spool/update" 2>/dev/null | tr -d '\0') =~ ^LPC1\ [a-f0-9]{16}\ (ping|trace)\  ]] && pull_update
+            elif (( keep < DIAG_SECS )); then :   # linjen er åpen: bestillingen kommer i $DIAG/order
+            elif diag_send -; then bad=0; elif (( ++bad > 5 )); then break; fi; }
+        if [[ -s $DIAG/order ]]; then
+            read -r o < "$DIAG/order"; rm -f "$DIAG/order"
+            # shellcheck disable=SC2086
+            grep -qsx "${o%% *}" "$DIAG/done" || diag_run $o 8>&-
+            end=$(( $(date +%s) + keep ))
+        elif (( keep < DIAG_SECS )); then sleep 0.4; else sleep $(( PULL ? 1 : 3 )); fi
+    done
+}
+do_tests() {
+    load_conf
+    [[ $1 == block || $1 == allow ]] || die "use --tests block or --tests allow"
+    local t; t=$(mktemp "$CONF.XXXXXX"); chmod 600 "$t"; { grep -v '^DIAG=' "$CONF"; [[ $1 == block ]] && echo "DIAG=block"; } > "$t"; mv "$t" "$CONF"
+    if [[ $1 == block ]]; then rm -rf "$DIAG"; info "blocked: the portal cannot run ping and traceroute from this machine"; else info "allowed: the portal can run ping and traceroute from this machine"; fi
+}
+
+# ---------------------------------------------------------------------------
+#  Åpen linje til portalen (linkportal-agent-wait.service)
+# ---------------------------------------------------------------------------
+# Agenten kobler til portalen, som venter med å svare til den har noe til oss. Svaret er bare «wake»: da spør vi som ellers
+# (do_poll), så ingen bestillinger går over linjen. Når portalen kobler til i stedet, ser vi etter det den har levert.
+# Virker ikke linjen, tar timeren over hvert minutt som før.
+wait_up() { [[ -n $(find "$STATE/wait-ok" -mmin -2 2>/dev/null) ]]; }
+poke() { sysd && timeout 10 systemctl start --no-block linkportal-agent.service >/dev/null 2>&1; return 0; }
+start_run() { # full rapport i egen enhet, så kontakten med portalen ikke venter på den. $1 = fresh: hent pakkelistene på nytt
+    if sysd; then
+        systemctl is-active --quiet linkportal-agent-report.service 2>/dev/null && return 0
+        systemd-run --quiet --no-block --collect --unit=linkportal-agent-report -p Nice=10 -p IOSchedulingClass=idle -p RuntimeMaxSec=20min "$BIN" --do-run ${1:+"$1"} >/dev/null 2>&1 && return 0
+    fi
+    if [[ ${1-} == fresh ]]; then ( FRESH=1 do_run ); else ( do_run ); fi
+    if ((PULL)); then seal_status; fi
+    return 0
+}
+do_wait() {
+    load_conf; mkdir -p "$STATE"
+    local me back=2 t last=0 n=0 re=0
+    me=$(stat -c '%Y %i' "$BIN" 2>/dev/null)
+    exec 6<> <(:)   # «read -t» på denne er en pause uten å starte noe program
+    while :; do
+        if ((PULL)); then
+            printf -v t '%(%s)T' -1
+            if (( n++ % 60 == 0 )); then : > "$STATE/wait-ok"; [[ $(stat -c '%Y %i' "$BIN" 2>/dev/null) == "$me" ]] || exit 0; fi
+            if [[ -e $PULL_DIR/spool/update ]] && (( t - last >= 4 )); then last=$t; poke
+            elif [[ -e $PULL_DIR/spool/run ]] && (( t - last >= 20 )); then last=$t; poke; fi
+            read -rt 1 -u 6; continue
+        fi
+        [[ $(stat -c '%Y %i' "$BIN" 2>/dev/null) == "$me" ]] || exit 0   # ny versjon: systemd starter den
+        printf -v last '%(%s)T' -1
+        http_post "$URL/agent-wait" /dev/null "Authorization: Bearer $TOKEN" 2>/dev/null
+        printf -v t '%(%s)T' -1
+        case $HTTP_CODE:$HTTP_BODY in
+            200:wake|200:idle)
+                ((re)) && info "the live line to the portal is up again"
+                : > "$STATE/wait-ok"; back=2 re=0
+                if [[ $HTTP_BODY == wake ]]; then poke; read -rt 1 -u 6; elif (( t - last < 3 )); then read -rt 3 -u 6; fi ;;
+            *)  # portalen starter på nytt, eller noe på veien tåler ikke åpne linjer
+                if (( back == 60 && !re )); then re=1; info "no live line to the portal (HTTP $HTTP_CODE) – the timer asks every minute instead"; fi
+                read -rt $((back + RANDOM % 3)) -u 6; back=$(( back * 2 > 60 ? 60 : back * 2 )) ;;
+        esac
+    done
+}
+
 # Hvert minutt: send rapport hvis det er gått en time, eller hvis noen har trykket «Sjekk nå» i portalen
 do_poll() {
     load_conf
     if ((PULL)); then pull_poll; return; fi
     local last=0
     [[ -f $STATE/last-run ]] && last=$(stat -c %Y "$STATE/last-run")
-    if (( $(date +%s) - last >= INTERVAL )); then do_run; return; fi
+    local due=0; (( $(date +%s) - last >= INTERVAL )) && due=1
     mkdir -p "$STATE"
     # Livstegn til portalen: versjon, når maskinen startet, siste rapport og siste feil
-    local f; f=$(mktemp); heartbeat "$last" > "$f"
+    local f web=0; f=$(mktemp); heartbeat "$last" > "$f"
+    if web_next; then cat "$WEB/batch" >> "$f"; web=1; fi
     http_post "$URL/agent.php?a=poll" "$f" "Authorization: Bearer $TOKEN"
     rm -f "$f"
     # Pass på at timeren er slått på (overlever omstart)
@@ -552,13 +985,23 @@ do_poll() {
     fi
     if [[ $HTTP_CODE != 200 ]]; then
         printf '%s %s\n' "$(date +%s)" "contact with the portal failed (HTTP $HTTP_CODE)${HTTP_BODY:+: ${HTTP_BODY:0:200}}" > "$STATE/last-error"
+        ((due)) && start_run
         return 0
     fi
+    if ((web)); then   # først når portalen har lagret det, går vi videre i loggene
+        if grep -qxF "web_ok=$(sed -n '1s/^@web //p' "$WEB/batch")" <<<"$HTTP_BODY"; then web_done; fi
+    fi
+    case $(grep -xE 'web=[01]' <<<"$HTTP_BODY" | head -1) in web=1) web_set on ;; web=0) web_set off ;; esac
     local ln; ln=$(sed -n 's/^action=//p' <<<"$HTTP_BODY" | head -1)
     # shellcheck disable=SC2086
     if [[ $ln =~ ^[a-f0-9]{16}\ [a-z]+\ [a-z0-9:-]+\ [0-9]{10}$ ]]; then take_action $ln; fi
-    if grep -qx 'run=1' <<<"$HTTP_BODY"; then info "the portal asked for a new check"; FRESH=1 do_run; return; fi
+    ln=$(sed -n 's/^diag=//p' <<<"$HTTP_BODY" | head -1)
+    # shellcheck disable=SC2086
+    if [[ $ln =~ ^[a-f0-9]{16}\ [A-Za-z0-9._:\ -]+$ ]] && diag_take $ln; then diag_start; fi
+    if grep -qx 'run=1' <<<"$HTTP_BODY"; then info "the portal asked for a new check"; start_run fresh; return; fi
+    # Oppdater først, så rapporten kommer fra den nye versjonen (den sender en ny selv)
     self_update "$HTTP_BODY"
+    if ((due)) && grep -q "^readonly AGENT_VERSION=$AGENT_VERSION\$" "$BIN" 2>/dev/null; then start_run; fi
 }
 
 # ---------------------------------------------------------------------------
@@ -603,6 +1046,7 @@ take_action() {
 do_action() {
     load_conf
     local id=$1 kind=$2 arg=$3 log=$STATE/action.log rc=0 n=0
+    if [[ $kind == security ]]; then ( sleep 2; poke ) & fi   # vis med en gang at det er i gang
     case $kind in
         security)
             local pk=()
@@ -630,7 +1074,8 @@ do_action() {
             shutdown -c >/dev/null 2>&1; act_state "$id" ok "the booked restart was cancelled" ;;
     esac
     info "action $kind: $(cut -d' ' -f2,4- "$STATE/action")"
-    [[ $kind == security ]] && FRESH=1 do_run
+    poke   # si fra med en gang hvordan det gikk
+    if [[ $kind == security ]]; then FRESH=1 do_run; ((PULL)) && seal_status; fi
     return 0
 }
 
@@ -728,12 +1173,27 @@ seal() {
     # -iter 1: passordet er en tilfeldig 256-bits nøkkel, så det er ikke noe å gjette på
     gzip -c "$2" | openssl enc -aes-256-cbc -salt -pbkdf2 -iter 1 -md sha256 -pass "file:$d/p" -out "$d/c" \
         && { echo "$head $(printf '%s %s' "$head" "$(pull_sha "$d/c")" | pull_hmac "$d/k")"; cat "$d/c"; } > "$d/o" \
-        && install -m 0640 -o root -g "$PULL_USER" "$d/o" "$PULL_DIR/out/.$1.new" && mv "$PULL_DIR/out/.$1.new" "$PULL_DIR/out/$1" && ok=0
+        && install -m 0640 -o root -g "$PULL_USER" "$d/o" "$PULL_DIR/out/.$1.$BASHPID" && mv "$PULL_DIR/out/.$1.$BASHPID" "$PULL_DIR/out/$1" && ok=0
     rm -rf "$d"
     return $ok
 }
 last_run() { if [[ -f $STATE/last-run ]]; then stat -c %Y "$STATE/last-run"; else echo 0; fi; }
-seal_status() { local f; f=$(mktemp); heartbeat "$(last_run)" > "$f"; seal status "$f"; rm -f "$f"; }
+seal_status() { # quick: under en nettverkstest, med livstegnet fra siste minutt
+    local f x; f=$(mktemp)
+    if [[ ${1-} == quick && -s $DIAG/hb && -n $(find "$DIAG/hb" -mmin -1 2>/dev/null) ]]; then cat "$DIAG/hb" > "$f"
+    else heartbeat "$(last_run)" > "$f"; if [[ -d $DIAG ]]; then cp "$f" "$DIAG/hb.$BASHPID"; mv "$DIAG/hb.$BASHPID" "$DIAG/hb"; fi; fi
+    if [[ -s $DIAG/pub && -n $(find "$DIAG/pub" -mmin -10 2>/dev/null) ]]; then cat "$DIAG/pub" >> "$f"; fi
+    if [[ ${1-} == quick ]]; then seal status "$f"; rm -f "$f"; return 0; fi
+    # Sammendragene av webtrafikken ligger klare i ti minutter; portalen hopper over dem den alt har
+    if [[ $(web_state) == on ]]; then for x in $(ls -r "$WEB/q" 2>/dev/null); do (( $(stat -c %s "$f") + $(stat -c %s "$WEB/q/$x") > 6000000 )) || cat "$WEB/q/$x" >> "$f"; done; fi
+    seal status "$f"; rm -f "$f"
+}
+web_queue() {
+    web_next || return 0
+    mkdir -p "$WEB/q"; cp "$WEB/batch" "$WEB/q/$(sed -n '1s/^@web //p' "$WEB/batch")" && web_done
+    # shellcheck disable=SC2012
+    ls -r "$WEB/q" | tail -n +11 | while read -r x; do rm -f "$WEB/q/$x"; done
+}
 
 pull_poll() {
     mkdir -p "$STATE"
@@ -742,6 +1202,7 @@ pull_poll() {
         if timeout 20 systemctl restart linkportal-agent-listen.socket >/dev/null 2>&1; then info "started the listener on port $PORT again"
         else printf '%s %s\n' "$(date +%s)" "the listener on port $PORT could not be started" > "$STATE/last-error"; fi
     fi
+    web_queue
     seal_status
     local age run=0; age=$(( $(date +%s) - $(last_run) ))
     (( age >= INTERVAL )) && run=1
@@ -750,8 +1211,7 @@ pull_poll() {
         rm -f "$PULL_DIR/spool/run"; info "the portal asked for a new check"; run=2
     fi
     ((run)) || return 0
-    if ((run == 2)); then ( FRESH=1 do_run ); else ( do_run ); fi
-    seal_status
+    if ((run == 2)); then start_run fresh; else start_run; fi
 }
 
 # Oppdatering portalen har levert til lytteren. Alt sjekkes på nytt her. 0 = installert
@@ -760,12 +1220,21 @@ pull_update() {
     [[ -f $in && ! -L $in ]] || return 1
     local d v=0 ls lg lp mac line="" why="" re='^LPU1 ([0-9]{1,6}) linux ([0-9]{1,7}) ([0-9]{1,5}) ([0-9]{1,5}) ([a-f0-9]{64})$'
     d=$(mktemp -d); timeout 20 head -c 2097152 "$in" > "$d/m"; rm -f "$in"
-    IFS= read -r line < <(head -c 300 "$d/m" | tr -d '\0')
+    IFS= read -r line < <(head -c 400 "$d/m" | tr -d '\0')
     # En handling i stedet for en oppdatering: LPC1 id handling verdi utløper mac
     if [[ $line =~ ^LPC1\ ([a-f0-9]{16})\ ([a-z]+)\ ([a-z0-9:-]+)\ ([0-9]{10})\ ([a-f0-9]{64})$ ]]; then
         local a1=${BASH_REMATCH[1]} a2=${BASH_REMATCH[2]} a3=${BASH_REMATCH[3]} a4=${BASH_REMATCH[4]} a5=${BASH_REMATCH[5]}
         pull_pads "$(pull_key act)" "$d/k"
-        if [[ $(printf '%s' "${line% *}" | pull_hmac "$d/k") == "$a5" ]]; then take_action "$a1" "$a2" "$a3" "$a4"; else info "refused an action: wrong key"; fi
+        if [[ $(printf '%s' "${line% *}" | pull_hmac "$d/k") == "$a5" ]]; then
+            if [[ "$a2 $a3" =~ ^web\ (on|off)$ ]]; then (( $(date +%s) <= a4 )) && web_set "$a3"; else take_action "$a1" "$a2" "$a3" "$a4"; fi
+        else info "refused an action: wrong key"; fi
+        rm -rf "$d"; return 1
+    fi
+    # En nettverkstest: LPC1 id ping|trace antall mål utløper mac
+    if [[ $line =~ ^LPC1\ ([a-f0-9]{16})\ (ping|trace)\ ([0-9]{1,2})\ ([A-Za-z0-9._:-]{1,253})\ ([0-9]{10})\ ([a-f0-9]{64})$ ]]; then
+        local b=("${BASH_REMATCH[@]}"); pull_pads "$(pull_key act)" "$d/k"
+        if [[ $(printf '%s' "${line% *}" | pull_hmac "$d/k") != "${b[6]}" ]]; then info "refused a network test: wrong key"
+        elif diag_take "${b[@]:1:5}"; then diag_start; fi
         rm -rf "$d"; return 1
     fi
     if [[ ! $line =~ $re ]]; then why="unknown format"
@@ -933,7 +1402,8 @@ do_install_pull() {
     fi
     install -m 0750 -o root -g root "$0" "$BIN"
     ACTIONS=$(sed -n 's/^ACTIONS=\([01]\)$/\1/p' "$CONF" 2>/dev/null)   # beholdes ved reinstallasjon
-    printf 'PULL=1\nID=%s\nPORT=%s\nALLOW=%s\nSECRET=%s\nACTIONS=%s\n' "$PULL_ID" "$PORT" "$ALLOW" "$SECRET" "${ACTIONS:-0}" > "$CONF"
+    local keep; keep=$(grep -E '^(WEB(LOG)?|DIAG)=' "$CONF" 2>/dev/null)
+    printf 'PULL=1\nID=%s\nPORT=%s\nALLOW=%s\nSECRET=%s\nACTIONS=%s\n' "$PULL_ID" "$PORT" "$ALLOW" "$SECRET" "${ACTIONS:-0}" > "$CONF"; [[ -z $keep ]] || echo "$keep" >> "$CONF"
     chmod 600 "$CONF"; rm -f "$CAFILE"
     mkdir -p "$STATE"; rm -f "$STATE/last-run" "$STATE/last-error"
     local u; u=$(setup_units) || exit 1
@@ -977,7 +1447,25 @@ AccuracySec=5s
 [Install]
 WantedBy=timers.target
 EOF
+        cat > "$WAITUNIT" <<EOF
+[Unit]
+Description=Link Portal agent: $( ((PULL)) && echo "acts at once on what the portal delivers" || echo "holds a connection to the portal open, so it answers at once")
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=$BIN --wait
+Restart=always
+RestartSec=5
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
         timeout 30 systemctl daemon-reload || true
+        timeout 30 systemctl enable linkportal-agent-wait.service >/dev/null 2>&1 || true
+        timeout 30 systemctl --no-block restart linkportal-agent-wait.service >/dev/null 2>&1 || true
         timeout 30 systemctl enable linkportal-agent.timer >/dev/null 2>&1 || true
         timeout 30 systemctl --no-block restart linkportal-agent.timer >/dev/null 2>&1 || true
         systemctl is-enabled --quiet linkportal-agent.timer 2>/dev/null \
@@ -990,7 +1478,7 @@ DPkg::Post-Invoke { "if [ -x /usr/local/sbin/linkportal-agent ] && command -v sy
 EOF
             chmod 644 "$APT_HOOK"
         fi
-        echo "linkportal-agent.timer (every minute)$([[ -f $APT_HOOK ]] && echo " and apt hook")"
+        echo "linkportal-agent.timer (every minute), linkportal-agent-wait.service (live line)$([[ -f $APT_HOOK ]] && echo " and apt hook")"
     else
         echo "* * * * * root $BIN --poll >/dev/null 2>&1" > "$CRON"
         echo "$CRON (every minute)"
@@ -1030,7 +1518,8 @@ do_install() {
     verify_signed "$tmp" "$URL/agent/linkportal-agent.sh" || { rm -f "$tmp"; die "the downloaded agent is not signed with the pinned key – not installed"; }
     install -m 0750 -o root -g root "$tmp" "$BIN"; rm -f "$tmp"
     ACTIONS=$(sed -n 's/^ACTIONS=\([01]\)$/\1/p' "$CONF" 2>/dev/null)   # beholdes ved reinstallasjon
-    printf 'URL=%s\nTOKEN=%s\nINSECURE=%s\nALLOW_HTTP=%s\nACTIONS=%s\n' "$URL" "$TOKEN" "$INSECURE" "$ALLOW_HTTP" "${ACTIONS:-0}" > "$CONF"
+    local keep; keep=$(grep -E '^(WEB(LOG)?|DIAG)=' "$CONF" 2>/dev/null)
+    printf 'URL=%s\nTOKEN=%s\nINSECURE=%s\nALLOW_HTTP=%s\nACTIONS=%s\n' "$URL" "$TOKEN" "$INSECURE" "$ALLOW_HTTP" "${ACTIONS:-0}" > "$CONF"; [[ -z $keep ]] || echo "$keep" >> "$CONF"
     chmod 600 "$CONF"
     remove_listener   # hvis portalen koblet til agenten før
     info "installed: $BIN, $CONF and $(setup_units)"
@@ -1039,9 +1528,9 @@ do_install() {
 
 do_uninstall() {
     if have systemctl; then
-        systemctl disable --now linkportal-agent.timer >/dev/null 2>&1 || true
+        systemctl disable --now linkportal-agent.timer linkportal-agent-wait.service >/dev/null 2>&1 || true
     fi
-    rm -f "$UNIT" "$TIMER" "$CRON" "$CONF" "$BIN" "$APT_HOOK" "$CAFILE" "$SIGNPEM"
+    rm -f "$UNIT" "$TIMER" "$WAITUNIT" "$CRON" "$CONF" "$BIN" "$APT_HOOK" "$CAFILE" "$SIGNPEM"
     rm -rf "$STATE"
     remove_listener
     have systemctl && systemctl daemon-reload 2>/dev/null
@@ -1055,8 +1544,11 @@ do_status() {
     else echo "Agent        : v$AGENT_VERSION, portal $URL ($(transport))"; fi
     echo "Signing      : $( [[ -s $SIGNPEM ]] && echo "pinned key $(sign_fp "$SIGNPEM" || echo ?)" || echo "no key pinned – updates are not signature-checked")"
     echo "Actions      : $(actions_on && echo "on – the portal can install security updates and restart this machine" || echo "off – the portal can only read")"
+    echo "Web traffic  : $(web_state)$( [[ -s $WEB/sites ]] && echo ", $(wc -l < "$WEB/sites") logs (see --web show)")"
+    echo "Tests        : $( [[ $(diag_state) == on ]] && echo "the portal can run ping and traceroute from here" || echo "off ($(diag_state))")"
     if have systemctl && [[ -d /run/systemd/system ]]; then
         echo "Timer        : $(systemctl is-enabled linkportal-agent.timer 2>&1) / $(systemctl is-active linkportal-agent.timer 2>&1)"
+        echo "Live line    : $(wait_up && echo "open – the portal reaches this machine at once" || echo "not open yet – the timer asks every minute until it is ($(systemctl is-active linkportal-agent-wait.service 2>&1))")"
         echo "Next         : $(systemctl show linkportal-agent.timer -p NextElapseUSecRealtime --value 2>/dev/null)"
         echo "Last run     : $(systemctl show linkportal-agent.service -p ExecMainExitTimestamp --value 2>/dev/null) (status $(systemctl show linkportal-agent.service -p ExecMainStatus --value 2>/dev/null))"
     else
@@ -1081,6 +1573,12 @@ case $MODE in
     status)    do_status ;;
     actions)   do_actions "${DO[0]}" ;;
     do)        do_action "${DO[@]}" ;;
+    tests)     do_tests "${DO[0]}" ;;
+    dotests)   diag_session ;;
+    wait)      do_wait ;;
+    dorun)     do_run; if ((PULL)); then seal_status; fi ;;
+    web)       do_web "${DO[0]}" ;;
+    weblog)    do_web_log "${DO[0]}" ;;
     install)   do_install ;;
     uninstall) do_uninstall ;;
     print)     build_report ;;

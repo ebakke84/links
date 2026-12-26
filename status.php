@@ -20,6 +20,7 @@ const STATUS_UNITS = [
     'linkportal-unifi'     => ['UniFi collector', 'Reads the UniFi controllers (Integration API / Site Manager)', 'unifi'],
     'linkportal-meraki'    => ['Meraki collector', 'Reads Cisco Meraki organizations (Dashboard API v1)', 'meraki'],
     'linkportal-agent-pull' => ['Agent connections', 'Connects to the agents that cannot contact the portal themselves', 'agent'],
+    'linkportal-wait' => ['Agent live line', 'Holds a connection open to every agent, so they answer at once', 'agent'],
     'linkportal-snmp'      => ['Synology & Proxmox collector', 'Reads Synology NAS and Proxmox VE over SNMP (and the Proxmox API)', 'snmp'],
     'linkportal-sec'       => ['Security maintenance', 'Syncs findings, CISA KEV/EPSS, deadlines and alerts', 'sikkerhet'],
     'linkportal-scan'      => ['Network scan', 'nmap + Nuclei on the schedule in Security → Settings, or Scan now', 'skann'],
@@ -166,6 +167,8 @@ function status_watch_problems(array $m): array {
         if (!in_array($key, WATCH_UNITS, true)) continue;
         foreach ($j['issues'] as [$l, $txt]) if ($l === 'fail' || str_starts_with($txt, 'Overdue')) { $out[$key] = $j['name'] . ': ' . $txt; break; }
     }
+    // Tjenesten som holder linjen til agentene: uten den tar kontakten hvert minutt over
+    foreach ($m['svcs'] ?? [] as $j) if ($j['id'] === 'linkportal-wait.service' && $j['issues']) $out['linkportal-wait'] = $j['name'] . ': ' . $j['issues'][0][1];
     return $out;
 }
 
