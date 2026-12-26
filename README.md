@@ -1094,11 +1094,11 @@ Cisco Meraki settes opp under **Admin → Meraki** med en vanlig Meraki Dashboar
 
 ### Varsling
 
-Webhook til **Microsoft Teams** (Workflows / «Post to a channel when a webhook request is received»), **Slack** eller generisk JSON. Varsler om nye og gjenåpnede funn fra valgt alvorlighet, alltid om KEV (valgfritt), utløpte godkjenninger og agenter som har vært borte lenger enn valgt antall timer – samlet i én melding per time. Valgfri daglig oppsummering. Webhook-adressen lagres bare på serveren.
+Webhook til **Microsoft Teams** (Workflows / «Post to a channel when a webhook request is received»), **Slack** eller generisk JSON settes opp under **Admin → Notifications**. Varsler om nye og gjenåpnede funn fra valgt alvorlighet, alltid om KEV (valgfritt), utløpte godkjenninger og agenter som har vært borte lenger enn valgt antall timer – samlet i én melding per time. Valgfri daglig oppsummering. Webhook-adressen lagres bare på serveren.
 
-**E-post (SMTP)** kan brukes i tillegg til eller i stedet for webhooken – både for Sikkerhet og overvåking. Sett opp server, port, sikkerhet (STARTTLS, TLS eller ingen), brukernavn/passord, avsender og mottakere under **Security → Settings → E-mail (SMTP)**, og trykk **Send test e-mail**. Passordet lagres bare i `mail.json` (0600) og vises aldri igjen. Innlogging uten kryptering blir avvist.
+**E-post (SMTP)** kan brukes i tillegg til eller i stedet for webhooken – både for Sikkerhet og overvåking. Sett opp server, port, sikkerhet (STARTTLS, TLS eller ingen), brukernavn/passord, avsender og mottakere under **Admin → Notifications → E-mail (SMTP)**, og trykk **Send test e-mail**. Passordet lagres bare i `mail.json` (0600) og vises aldri igjen. Innlogging uten kryptering blir avvist.
 
-**Push til mobilen** settes opp under **Security → Settings → Push to your phone**, og får de samme varslene som webhook og e-post:
+**Push til mobilen** settes opp under **Admin → Notifications → Push to your phone**, og får de samme varslene som webhook og e-post:
 
 - **ntfy:** installer ntfy-appen, velg *Subscribe to topic* og skriv inn topic-navnet fra portalen. På ntfy.sh kan **alle som kjenner topic-navnet, lese meldingene** (navn på utstyr og tjenester, og IP-adresser). Behold det lange tilfeldige navnet portalen foreslår, eller bruk egen ntfy-server med token.
 - **Pushover:** lag en *application* på pushover.net og lim inn application token og user key.

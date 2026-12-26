@@ -2,6 +2,12 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.40.0 – 2026-12-26
+
+- **Centralized `Admin → Notifications`:** Webhook (Teams / Slack / JSON), Push to your phone (ntfy / Pushover with quiet hours) and E-mail (SMTP) now live together under **Admin → Notifications** with a live channel summary bar, since they serve Monitoring, Incidents, Servers, Watchdog, Off-site backups and Security alike. **Security → Settings** keeps a compact status summary with a direct link there.
+- **Grouped Admin navigation:** the 13 Admin tabs are now organized into three clear groups – **General** (*Texts, Settings, Notifications, Data*), **Integrations** (*FortiGate, UniFi, Meraki, Synology & Proxmox, DNS*) and **Operations** (*Monitoring, Status, System log, What's new*).
+- **Servers & Agents in the side menu:** **Servers & Agents** (server health, Docker containers, automatic updates, what changed and opt-in actions) now has its own top-level entry in the side menu right under **Fleet**, separating day-to-day server operations from **Security & EOL**.
+
 ## 1.39.0 – 2026-12-26
 
 - **Agents answer at once.** Every agent now holds a connection open to the portal. Ping and traceroute, **Check now**, installing updates, restart and turning web traffic on or off start within seconds instead of at the next check-in. No ports are opened on the machines, and only “call me now” is sent over the connection.
