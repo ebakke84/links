@@ -2,6 +2,7 @@
 // Link Portal – mottak fra agentene (Linux/Windows).
 //   POST agent.php?a=enroll   header X-Enroll-Key: <nøkkel>   → id + egen token
 //   POST agent.php?a=report   header Authorization: Bearer <token>
+//   POST agent.php?a=diag     samme token: resultat av en nettverkstest inn, neste test ut (agent_diag.php)
 // Ligger utenfor basic auth i nginx; tilgang styres av token (og ev. --agent-allow).
 declare(strict_types=1);
 require __DIR__ . '/lib.php';
@@ -41,7 +42,15 @@ try {
         if (!$agent) { lplog_throttled("agent401:$ip", 3600, 'agent', 'warn', "Unknown or revoked agent from $ip"); agent_out(401, 'error=unknown or revoked agent – enrol again'); }
         $web = agent_contact_save($agent, $raw, $ip);
         agent_out(200, 'run=' . (agent_check_pending($agent) ? 1 : 0) . "\nlatest=" . agent_latest_offered() . (($al = act_line((string)$agent['id'])) !== '' ? "\naction=$al" : '')
-            . ((int)(agent_contact((string)$agent['id'])['version'] ?? 0) >= WT_AGENT ? "\nweb=" . (wt_want($agent) ? 1 : 0) : '') . implode('', array_map(fn($w) => "\nweb_ok=$w", $web)));
+            . ((int)(agent_contact((string)$agent['id'])['version'] ?? 0) >= WT_AGENT ? "\nweb=" . (wt_want($agent) ? 1 : 0) : '') . implode('', array_map(fn($w) => "\nweb_ok=$w", $web))
+            . (($dl = (agent_contact((string)$agent['id'])['diag'] ?? '') === 'on' ? diag_line((string)$agent['id']) : '') !== '' ? "\ndiag=$dl" : ''));
+    }
+    // Mens en økt med nettverkstester er åpen: hvert tredje sekund i noen minutter
+    if ($a === 'diag') {
+        $auth = (string)($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '');
+        $agent = preg_match('/^Bearer\s+([a-f0-9]{64})$/i', trim($auth), $m) ? agent_by_token(strtolower($m[1])) : null;
+        if (!$agent) agent_out(401, 'error=unknown or revoked agent – enrol again');
+        agent_out(200, diag_talk($agent, substr($raw, 0, 20000)));
     }
 
     if ($a === 'report') {

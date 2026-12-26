@@ -69,7 +69,7 @@ function ops_actions_card(array $ag, ?array $contact, array $data): void {
   <?php endif; ?>
   <?php if ($v < 16): ?><p class="muted small">Needs agent v16. The agent updates itself within a few minutes.</p>
   <?php elseif (!$on): ?>
-  <p class="small">The portal can only read from this machine. To let it install security updates and restart it, run this on the machine:</p>
+  <p class="small">The portal can only read from this machine and run ping and traceroute from it. To let it install security updates and restart it, run this on the machine:</p>
   <pre class="mono small code"><?= $win ? 'powershell -ExecutionPolicy Bypass -File "C:\ProgramData\LinkPortalAgent\linkportal-agent.ps1" -Actions on' : 'sudo linkportal-agent --actions on' ?></pre>
   <?php if ($http): ?><p class="flash warn small">This agent uses <?= $ag['transport'] === 'http' ? 'plain HTTP' : 'HTTPS without checking the certificate' ?>, so it refuses actions. Reinstall it with the command under Add agent first.</p><?php endif; ?>
   <?php else: ?>

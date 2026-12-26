@@ -2480,16 +2480,19 @@ function portal(CFG) {
     try {
       const d = await api({ a: 'tools', action: 'ping', target, count });
       if (d.error) { out.innerHTML = errBox(d.error); return; }
-      const lc = d.loss === 0 ? 'ok-t' : d.loss < 100 ? 'warn-t' : 'err-t';
-      out.innerHTML = kv([
-        ['Packet loss', `${d.loss} % (${d.received}/${d.sent})`, lc],
-        ['Min / avg / max', `${d.min ?? '–'} / ${d.avg ?? '–'} / ${d.max ?? '–'} ms`],
-        ['Jitter', `${d.jitter} ms`],
-      ]) + '<canvas id="ping-chart"></canvas><details><summary>Raw output</summary><pre class="pre mt" id="ping-raw"></pre></details>';
-      $('ping-raw').textContent = d.raw || '';
-      drawPing($('ping-chart'), d.seq || []);
+      showPing(out, d, d.raw);
     } catch (e) { out.innerHTML = errBox(e.message); }
   });
+  function showPing(out, d, raw) {
+    const lc = d.loss === 0 ? 'ok-t' : d.loss < 100 ? 'warn-t' : 'err-t';
+    out.innerHTML = kv([
+      ['Packet loss', `${d.loss} % (${d.received}/${d.sent})`, lc],
+      ['Min / avg / max', `${d.min ?? '–'} / ${d.avg ?? '–'} / ${d.max ?? '–'} ms`],
+      ['Jitter', `${d.jitter} ms`],
+    ]) + '<canvas class="ping-chart"></canvas><details><summary>Raw output</summary><pre class="pre mt"></pre></details>';
+    out.querySelector('pre').textContent = raw || '';
+    drawPing(out.querySelector('canvas'), d.seq || []);
+  }
   function drawPing(c, seq) {
     if (!c || !seq.length) return;
     const dpr = window.devicePixelRatio || 1;
@@ -2500,6 +2503,79 @@ function portal(CFG) {
       const h = Math.max(2 * dpr, (v / max) * (c.height - 4 * dpr));
       ctx.fillStyle = css('--blue'); ctx.fillRect(i * w + 1, c.height - h, Math.max(1, w - 2), h);
     });
+  }
+
+  // Ping og traceroute via agent: bestill, og spør til maskinen har svart (agent_diag.php)
+  if ($('nt-form')) {
+    const from = $('nt-from'), note = $('nt-note'), out = $('nt-out');
+    let shown = '', timer = 0, seqNo = 0;
+    const KIND = { ping: 'Ping', trace: 'Traceroute' };
+    const keep = (v) => { try { if (v !== undefined) localStorage.setItem('lp.ntFrom', v); return localStorage.getItem('lp.ntFrom') || ''; } catch { return ''; } };
+    const flag = (cc) => (/^[A-Z]{2}$/.test(cc || '') ? String.fromCodePoint(...[...cc].map((x) => 127397 + x.charCodeAt(0))) + ' ' : '');
+    const best = (h) => (h.ms.length ? Math.min(...h.ms) : null);
+    const msTxt = (v) => (v === null ? '–' : v < 1 ? '<1 ms' : `${v < 10 ? Math.round(v * 10) / 10 : Math.round(v)} ms`);
+
+    async function loadFrom() {
+      const d = await api({ a: 'diag' }).catch((e) => ({ error: e.message }));
+      if (d.error) { note.innerHTML = d.error === 'Admin login required' ? 'You have been logged out. <a href="admin.php">Log in</a> and come back here.' : esc(d.error); return; }
+      const want = new URLSearchParams(location.search).get('from') || from.value || keep();
+      from.innerHTML = d.agents.length ? d.agents.map((a) => `<option value="${esc(a.id)}"${a.why ? ' disabled' : ''}>${esc(a.name)}${a.why ? ` – ${esc(a.why)}` : ''}</option>`).join('') : '<option value="">No agents yet</option>';
+      const ok = d.agents.filter((a) => !a.why);
+      from.value = ok.some((a) => a.id === want) ? want : ok[0]?.id || '';
+      $('nt-run').disabled = !ok.length;
+      if (!ok.length) note.textContent = d.agents.length ? 'No machine can run tests right now. The reason is shown in the list.' : 'Add an agent under Security → Agents first.';
+      else load();
+    }
+    function trace(t) {
+      // Mange tause ledd på slutten blir én linje
+      const hops = t.trace.hops.slice(); let tail = 0;
+      while (hops.length && !hops.at(-1).ip.length) { hops.pop(); tail++; }
+      if (tail && tail < 3) { hops.push(...t.trace.hops.slice(-tail)); tail = 0; }
+      const max = Math.max(1, ...t.trace.hops.map((h) => best(h) ?? 0)), last = t.trace.hops.at(-1);
+      const end = t.busy ? '' : t.trace.reached ? `<p class="small"><b class="ok-t">Reached</b> in ${last.n} hop${last.n > 1 ? 's' : ''}${best(last) !== null ? `, ${msTxt(best(last))}` : ''}.</p>`
+        : `<p class="small"><b class="warn-t">The destination did not answer.</b> ${last.note ? `${esc(last.note)}, says ${esc(last.ip[0] || 'an unknown address')}.` : 'The path may still work: many firewalls drop traceroute. Try ping as well.'}</p>`;
+      return `${end}<ol class="nt-hops">${hops.map((h) => `<li${h.ip.length ? '' : ' class="q"'}><span class="nr">${h.n}</span><span class="ad"><span class="mono">${h.ip.length ? h.ip.map(esc).join('<br>') : 'no answer'}</span>${h.net || h.cc ? `<small class="muted">${flag(h.cc)}${esc(h.net || '')}</small>` : ''}${h.note ? `<small class="err-t">${esc(h.note)}</small>` : h.ip.length && h.lost ? `<small class="muted">${h.lost} without an answer</small>` : ''}</span><b>${h.ip.length ? msTxt(best(h)) : ''}</b><svg viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true"><rect width="${((best(h) ?? 0) * 100 / max).toFixed(1)}" height="4"/></svg></li>`).join('')}${tail ? `<li class="q"><span class="nr">${hops.length + 1}</span><span>no answer from here on (${tail} hops tried)</span></li>` : ''}</ol>`;
+    }
+    function show(t, d) {
+      shown = t.id;
+      const nm = from.selectedOptions[0]?.textContent || '';
+      const head = `<h3>${KIND[t.kind]} to <span class="mono">${esc(t.target)}</span> <span class="muted small">from ${esc(nm)} · ${new Date(t.t * 1000).toLocaleString('nb-NO', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span></h3>`;
+      const body = document.createElement('div');
+      if (t.kind === 'ping' && t.ping) showPing(body, t.ping, t.raw);
+      else if (t.kind === 'trace' && t.trace.hops.length) { body.innerHTML = trace(t) + '<details><summary>Raw output</summary><pre class="pre mt"></pre></details>'; body.querySelector('pre').textContent = t.raw; }
+      else if (t.raw && !t.busy) body.innerHTML = errBox(t.raw);
+      const open = out.querySelector('details')?.open;
+      out.innerHTML = head; out.append(body);
+      if (open && body.querySelector('details')) body.querySelector('details').open = true;
+      if (t.kind === 'ping' && t.ping) drawPing(body.querySelector('canvas'), t.ping.seq || []);   // bredden er kjent først nå
+      note.innerHTML = t.busy ? `<span class="dot wn pulse"></span> ${t.state === 'running' ? 'Running …' : d.live ? 'Sending the test …' : `Waiting for the machine to pick up the test. The first one takes up to ${d.win ? 'two minutes' : d.pull ? 'a minute and a half' : 'a minute'}; the next ones start right away.`}` : d.live ? 'Connected: the next test from this machine starts right away.' : '';
+    }
+    async function load(id) {
+      clearTimeout(timer); const me = ++seqNo, ag = from.value; if (!ag) return;
+      const d = await api({ a: 'diag', id: ag }).catch((e) => ({ error: e.message }));
+      if (me !== seqNo) return;   // en annen maskin eller test er valgt i mellomtiden
+      if (d.error) { note.textContent = d.error; if (id) timer = setTimeout(() => load(id), 4000); return; }
+      const t = d.tests.find((x) => x.id === (id || shown)) || d.tests[0], busyT = d.tests.find((x) => x.busy);
+      if (t) show(t, d); else { out.innerHTML = ''; note.textContent = ''; }
+      $('nt-run').disabled = !!busyT;
+      const old = d.tests.filter((x) => x.id !== t?.id && !x.busy);
+      $('nt-old').innerHTML = old.length ? `<details class="nt-prev"${$('nt-old').querySelector('details')?.open ? ' open' : ''}><summary>Earlier tests (${old.length})</summary>${old.map((x) => `<button type="button" class="ghost" data-t="${x.id}"><span>${KIND[x.kind]} <span class="mono">${esc(x.target)}</span></span><small class="muted">${x.state === 'failed' ? 'failed' : x.ping ? `${x.ping.loss} % loss${x.ping.avg !== null ? `, ${msTxt(x.ping.avg)}` : ''}` : x.trace?.reached ? `${x.trace.hops.length} hops` : 'not reached'} · ${new Date(x.t * 1000).toLocaleString('nb-NO', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</small></button>`).join('')}</details>` : '';
+      if (busyT && !$('nt-form').closest('[hidden]') && !$('v-tools').hidden) timer = setTimeout(() => load(busyT.id), 1500);
+    }
+    $('nt-old').addEventListener('click', (e) => { const b = e.target.closest('[data-t]'); if (b) { load(b.dataset.t); out.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } });
+    from.addEventListener('change', () => { keep(from.value); shown = ''; out.innerHTML = ''; $('nt-old').innerHTML = ''; load(); });
+    $('nt-kind').addEventListener('change', () => { $('nt-count-l').hidden = $('nt-kind').value !== 'ping'; });
+    onSubmit('nt-form', async () => {
+      const r = await api({ a: 'diag' }, { method: 'POST', body: JSON.stringify({ id: from.value, kind: $('nt-kind').value, target: $('nt-target').value.trim(), count: +$('nt-count').value, csrf: CFG.csrf }) }).catch((e) => ({ error: e.message }));
+      if (r.error) { note.textContent = ''; out.innerHTML = errBox(r.error); return; }
+      keep(from.value); await load(r.test);
+    });
+    // Hent maskinene først når verktøyet åpnes
+    let ready = false;
+    new MutationObserver(() => open()).observe($('nt-form').closest('[data-pane]'), { attributes: true, attributeFilter: ['hidden'] });
+    new MutationObserver(() => open()).observe($('v-tools'), { attributes: true, attributeFilter: ['hidden'] });
+    function open() { if ($('nt-form').closest('[hidden]')) return; if (!ready) { ready = true; loadFrom(); } else load(); }
+    open();
   }
 
   // DNS – svaret vises som ren tekst (TXT-poster styres av andre)
@@ -2695,6 +2771,7 @@ function portal(CFG) {
       { kind: 'nav', title: L('calc.pw'), sub: 'Password and PSK generator', group: L('nav.tools'), run: () => setView('tools', 'pw') },
       { kind: 'nav', title: L('tools.scan'), sub: 'Parallel TCP port scanner', group: L('nav.tools'), run: () => setView('tools', 'scan') },
       { kind: 'nav', title: L('tools.ping'), sub: 'Ping with packet loss and jitter', group: L('nav.tools'), run: () => setView('tools', 'ping') },
+      { kind: 'nav', title: L('tools.agent'), sub: 'Test the network from a machine with an agent', group: L('nav.tools'), run: () => setView('tools', 'agent') },
       { kind: 'nav', title: L('tools.dns'), sub: 'DNS lookup (nslookup)', group: L('nav.tools'), run: () => setView('tools', 'dns') },
       { kind: 'nav', title: L('tools.mail'), sub: 'MX, SPF, DMARC and DKIM', group: L('nav.tools'), run: () => setView('tools', 'mail') },
       { kind: 'nav', title: L('tools.ssl'), sub: 'Check the certificate of one host', group: L('nav.tools'), run: () => setView('tools', 'ssl') },

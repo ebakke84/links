@@ -320,6 +320,7 @@ page_head('Overview', '', $right, [
     <div class="tn-group"><h4><?= h(t('tools.g.net')) ?></h4>
       <button type="button" data-sub="scan" class="on"><span><?= h(t('tools.scan')) ?></span><small><?= h(t('tools.d.scan')) ?></small></button>
       <button type="button" data-sub="ping"><span><?= h(t('tools.ping')) ?></span><small><?= h(t('tools.d.ping')) ?></small></button>
+      <button type="button" data-sub="agent"><span><?= h(t('tools.agent')) ?></span><small><?= h(t('tools.d.agent')) ?></small></button>
       <button type="button" data-sub="dns"><span><?= h(t('tools.dns')) ?></span><small><?= h(t('tools.d.dns')) ?></small></button>
     </div>
     <div class="tn-group"><h4><?= h(t('tools.g.calc')) ?></h4>
@@ -360,6 +361,24 @@ page_head('Overview', '', $right, [
       <button type="submit" class="primary"><?= h(t('btn.ping')) ?></button>
     </form>
     <div id="ping-out" class="out"></div>
+  </div>
+
+  <div class="card tool" data-pane="tools-agent" hidden>
+    <div class="tool-head"><h2><?= h(t('tools.agent')) ?></h2><p class="muted small"><?= h(t('tools.d.agent')) ?></p></div>
+    <?php if (!$isAdmin): ?>
+    <p class="small">You must be logged in to test from the machines. <a href="admin.php">Log in</a> and come back here.</p>
+    <?php else: ?>
+    <form class="form" id="nt-form">
+      <label class="grow">From<select id="nt-from" required><option value="">Loading …</option></select></label>
+      <label class="grow">To – IP or hostname<input id="nt-target" class="mono" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="253" required></label>
+      <label>Test<select id="nt-kind" class="w-md"><option value="ping">Ping</option><option value="trace">Traceroute</option></select></label>
+      <label id="nt-count-l">Packets<select id="nt-count" class="w-sm"><option>5</option><option selected>10</option><option>20</option><option>50</option></select></label>
+      <button type="submit" class="primary" id="nt-run">Run</button>
+    </form>
+    <p class="muted small" id="nt-note" aria-live="polite"></p>
+    <div id="nt-out" class="out"></div>
+    <div id="nt-old"></div>
+    <?php endif; ?>
   </div>
 
   <div class="card tool" data-pane="tools-dns" hidden>

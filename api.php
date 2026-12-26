@@ -207,6 +207,32 @@ if ($api === 'mon_ack') {
     out(['status' => 'ok', 'acked' => $n]);
 }
 
+// Ping og traceroute fra en maskin med agent (agent_diag.php). Krever admin, siden testene går inn i nettene maskinene står i.
+if ($api === 'diag') {
+    admin_session_start();
+    if (empty($_SESSION['admin'])) fail(401, 'Admin login required');
+    require_once __DIR__ . '/agent_pull.php'; require_once __DIR__ . '/sec_core.php';
+    $id = (string)($_GET['id'] ?? '');
+    if ($method === 'POST') {
+        $in = json_decode((string)file_get_contents('php://input'), true) ?: [];
+        if (!hash_equals($_SESSION['csrf'] ?? '', (string)($in['csrf'] ?? ''))) fail(403, 'Invalid CSRF token');
+        $id = (string)($in['id'] ?? ''); $who = sec_who(); session_write_close();
+        try { $tid = diag_order($id, (string)($in['kind'] ?? ''), (string)($in['target'] ?? ''), (int)($in['count'] ?? 10), $who); } catch (RuntimeException $e) { fail(400, $e->getMessage()); }
+        if (agent_is_pull(agents_conf()['agents'][$id])) pull_trigger();
+        out(['status' => 'ok', 'test' => $tid]);
+    }
+    session_write_close();   // siden spør hvert andre sekund; ikke hold igjen andre kall
+    if ($id === '') out(['agents' => diag_agents()]);
+    $a = agents_conf()['agents'][$id] ?? null; if (!$a) fail(404, 'Unknown machine');
+    // Portalen må selv hente resultatet når det er den som kobler til
+    if (agent_is_pull($a) && array_filter(diag_get($id)['l'], 'diag_busy')) {
+        set_time_limit(60); $lk = fopen(data_file('agents/' . $id . '.diag.lock'), 'c');
+        if ($lk && flock($lk, LOCK_EX | LOCK_NB)) { try { pull_collect($id); } catch (Throwable) { } }
+    }
+    $d = diag_get($id);
+    out(['live' => $d['live'] > time(), 'pull' => agent_is_pull($a), 'win' => ($a['os_family'] ?? '') === 'windows', 'tests' => array_map('diag_view', $d['l'])]);
+}
+
 if ($api === 'sl_calendar') {   // Starlink-kalender: utfall og hindringer per time, siste 30/90 dager
     require __DIR__ . '/fortigate.php';
     $id = (string)($_GET['id'] ?? '');
@@ -453,36 +479,10 @@ if ($api === 'tools') {
         exec(sprintf('ping -n -c %d -i 0.2 -W 1 -w %d %s 2>&1', $count, $deadline, escapeshellarg($target)), $out);
         $raw = implode("\n", $out);
 
-        $replies = [];
-        foreach ($out as $line) {
-            if (preg_match('/icmp_seq=(\d+).*time=([\d.]+)\s*ms/', $line, $m)) $replies[(int)$m[1]] = (float)$m[2];
-        }
-        if (!preg_match('/(\d+) packets transmitted, (\d+) (?:packets )?received/', $raw, $m)) {
-            fail(502, trim($raw) ?: 'Ping failed');
-        }
-        $sent = (int)$m[1];
-        $recv = (int)$m[2];
-
-        $seq = [];
-        for ($i = 1; $i <= $sent; $i++) $seq[] = $replies[$i] ?? null;
-        $times = array_values($replies);
-        $jitter = 0;
-        if (count($times) > 1) {
-            $diffs = [];
-            for ($i = 1; $i < count($times); $i++) $diffs[] = abs($times[$i] - $times[$i - 1]);
-            $jitter = array_sum($diffs) / count($diffs);
-        }
-        echo json_encode([
-            'sent'     => $sent,
-            'received' => $recv,
-            'loss'     => $sent ? round(100 * ($sent - $recv) / $sent, 1) : 100,
-            'min'      => $times ? min($times) : null,
-            'avg'      => $times ? round(array_sum($times) / count($times), 2) : null,
-            'max'      => $times ? max($times) : null,
-            'jitter'   => round($jitter, 2),
-            'seq'      => $seq,
-            'raw'      => $raw,
-        ]);
+        require_once __DIR__ . '/agent_diag.php';
+        $p = ping_parse($raw);
+        if (!$p || !$p['done']) fail(502, trim($raw) ?: 'Ping failed');
+        echo json_encode($p + ['raw' => $raw]);
         exit;
     }
 

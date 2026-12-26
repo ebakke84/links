@@ -286,6 +286,7 @@ function label_groups(): array {
             'tools.diff'       => 'Config-diff',
             'tools.d.scan'     => 'Open TCP ports on a host or network',
             'tools.d.ping'     => 'Response time, packet loss and jitter',
+            'tools.d.agent'    => 'Test the network from a machine with an agent',
             'tools.d.dns'      => 'Look up A, MX, TXT, PTR …',
             'tools.d.vlsm'     => 'Subnets, splitting and addresses',
             'tools.d.agg'      => 'Which network an IP is in, and summarisation',
@@ -307,6 +308,7 @@ function label_groups(): array {
         'Tools' => [
             'tools.scan'       => 'Port scanner',
             'tools.ping'       => 'Ping',
+            'tools.agent'      => 'Ping & traceroute via agent',
             'tools.dns'        => 'DNS lookup',
             'tools.mail'       => 'E-mail check',
             'tools.ssl'        => 'SSL check',

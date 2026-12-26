@@ -376,7 +376,7 @@ table.list.compact td, table.list.compact th { padding:6px 10px; }
 .chip { font-size:12px; padding:2px 8px; border-radius:7px; background:var(--grb); color:var(--gr); font-variant-numeric:tabular-nums; }
 .chip.open { background:var(--upb); color:var(--up); font-weight:600; }
 /* Ping */
-canvas#ping-chart { width:100%; height:62px; display:block; margin-top:10px; }
+canvas.ping-chart { width:100%; height:62px; display:block; margin-top:10px; }
 details summary { cursor:pointer; color:var(--mut); font-size:12.5px; margin-top:8px; }
 /* E-postsjekk */
 .checks { margin:8px 0 4px; }
@@ -2227,3 +2227,13 @@ a.wt-r:hover { background:var(--hov); text-decoration:none; } .wt-r.sel { backgr
   .wt-ch svg { height:160px; } .wt-read { margin-left:0; width:100%; }
   .wt-det thead { display:none; } .wt-det tr { display:block; padding:9px 0; } .wt-det tr + tr { border-top:1px solid var(--line); } .card > table.list.admin.wt-det td { display:inline; padding:0 8px 0 0; border:0; } .card > table.list.admin.wt-det td:first-child { padding-left:18px; } .card > table.list.admin.wt-det td:nth-last-child(3) { display:block; padding:3px 18px; } .card > table.list.admin.wt-det td:nth-last-child(2) { padding-left:18px; } .wt-det td.num::after { content:" times"; color:var(--mut); }
 }
+
+/* Tools → Ping & traceroute via agent */
+.nt-hops { list-style:none; margin:10px 0; padding:0; }
+.nt-hops li { display:grid; grid-template-columns:26px minmax(0, 1fr) auto; gap:2px 10px; align-items:baseline; padding:7px 0; border-top:1px solid var(--line); }
+.nt-hops li:first-child { border-top:0; } .nt-hops .nr { color:var(--mut); text-align:right; font-variant-numeric:tabular-nums; }
+.nt-hops .ad { min-width:0; overflow-wrap:anywhere; } .nt-hops small { margin-left:10px; font-size:12px; white-space:normal; } .nt-hops b { font-weight:600; font-variant-numeric:tabular-nums; }
+.nt-hops svg { grid-column:2 / -1; width:100%; height:3px; border-radius:2px; background:var(--grb); } .nt-hops rect { fill:var(--blue); } .nt-hops .q { color:var(--mut); } .nt-hops .q svg { display:none; }
+#nt-out h3 { margin:0 0 10px; overflow-wrap:anywhere; } #nt-note:empty { display:none; }
+.nt-prev { margin-top:14px; } .nt-prev button { display:flex; flex-wrap:wrap; gap:2px 12px; justify-content:space-between; width:100%; text-align:left; padding:8px; height:auto; }
+.nt-prev button > span { overflow-wrap:anywhere; }

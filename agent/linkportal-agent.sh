@@ -21,12 +21,13 @@
 #   linkportal-agent --actions on|off  let the portal install security updates and restart this machine (off by default)
 #   linkportal-agent --web show|block|allow  what is read from the web server logs; block stops the portal from turning it on
 #   linkportal-agent --web-log NAME=/path    read one more access log (combined format); NAME= removes it
+#   linkportal-agent --tests block|allow     block stops the portal from running ping and traceroute from this machine
 # For servers that cannot reach the portal, the portal can connect to the agent instead: choose it under Add agent and run
 # the install file from there (--install --pull). The agent then listens on one TCP port and never calls the portal.
 set -uo pipefail
 umask 077
 
-readonly AGENT_VERSION=17
+readonly AGENT_VERSION=18
 readonly CONF=/etc/linkportal-agent.conf
 readonly CAFILE=/etc/linkportal-agent-ca.crt   # portalens egen CA (--tls selfsigned) – brukes bare av agenten
 readonly SIGNPEM=/etc/linkportal-agent-sign.pem # offentlig nøkkel som oppdateringer må være signert med (festet)
@@ -45,7 +46,7 @@ readonly PULL_SOCKET=/etc/systemd/system/linkportal-agent-listen.socket
 readonly PULL_SERVICE=/etc/systemd/system/linkportal-agent-listen@.service
 
 URL="" KEY="" TOKEN="" INSECURE=0 ALLOW_HTTP=0 CA="" SIGN_FP="" MODE=run
-PULL=0 PULL_ID="" PORT="" ALLOW="" SECRET="" SIGN_PEM="" ACTIONS=0 WEB_CONF="" DO=()
+PULL=0 PULL_ID="" PORT="" ALLOW="" SECRET="" SIGN_PEM="" ACTIONS=0 WEB_CONF="" DIAG_CONF="" DO=()
 
 die()  { echo "linkportal-agent: $*" >&2; [[ -d ${STATE:-/nonexistent} ]] && printf '%s %s\n' "$(date +%s)" "$*" > "$STATE/last-error" 2>/dev/null; exit 1; }
 info() { echo "linkportal-agent: $*"; }
@@ -75,6 +76,8 @@ while (($#)); do
         --actions)   MODE=actions; DO=("${2-}"); shift ;;
         --web)       MODE=web; DO=("${2-}"); shift ;;
         --web-log)   MODE=weblog; DO=("${2-}"); shift ;;
+        --tests)     MODE=tests; DO=("${2-}"); shift ;;
+        --do-tests)  MODE=dotests ;;           # startes av agenten selv (diag_start)
         --do)        MODE=do; DO=("${2-}" "${3-}" "${4-}"); (($# > 3)) || die "--do is only used by the agent itself"; shift 3 ;;   # startes av agenten selv (take_action)
         --url)       URL=${2-}; shift ;;
         --key)       KEY=${2-}; shift ;;
@@ -87,7 +90,7 @@ while (($#)); do
         --port)      PORT=${2-}; shift ;;
         --allow)     ALLOW=${2-}; shift ;;
         --sign-pem)  SIGN_PEM=${2-}; shift ;;
-        -h|--help)   sed -n '2,27p' "$0" 2>/dev/null; exit 0 ;;
+        -h|--help)   sed -n '2,28p' "$0" 2>/dev/null; exit 0 ;;
         *) die "unknown option: $1" ;;
     esac
     shift
@@ -132,7 +135,7 @@ load_conf() {
     [[ -r $CONF ]] || die "missing $CONF – run with --install"
     local k v
     while IFS='=' read -r k v; do
-        case $k in URL) URL=$v ;; TOKEN) TOKEN=$v ;; INSECURE) INSECURE=$v ;; ALLOW_HTTP) ALLOW_HTTP=$v ;; ACTIONS) ACTIONS=$v ;; WEB) WEB_CONF=$v ;;
+        case $k in URL) URL=$v ;; TOKEN) TOKEN=$v ;; INSECURE) INSECURE=$v ;; ALLOW_HTTP) ALLOW_HTTP=$v ;; ACTIONS) ACTIONS=$v ;; WEB) WEB_CONF=$v ;; DIAG) DIAG_CONF=$v ;;
             PULL) PULL=$v ;; ID) PULL_ID=$v ;; PORT) PORT=$v ;; ALLOW) ALLOW=$v ;; SECRET) SECRET=$v ;; esac
     done < "$CONF"
     if [[ $PULL == 1 ]]; then
@@ -435,7 +438,7 @@ health() {
     fi
     if grep -qs '^MODE=reboot' /run/systemd/shutdown/scheduled; then sed -n 's/^USEC=\([0-9]*\)[0-9]\{6\}$/reboot_at=\1/p' /run/systemd/shutdown/scheduled; fi
     if actions_on; then echo "actions=1"; else echo "actions=0"; fi
-    echo "web=$(web_state)"
+    echo "web=$(web_state)"; echo "diag=$(diag_state)"
     if [[ -s $STATE/action ]]; then echo "act=$(head -c 400 "$STATE/action" | tr -d '\r\n')"; fi
     return 0
 }
@@ -804,6 +807,113 @@ do_web_log() {
     info "$([[ -n $p ]] && echo "$p is read as $n" || echo "$n is removed")"
 }
 
+# ---------------------------------------------------------------------------
+#  Nettverkstester fra portalen: ping og traceroute herfra
+# ---------------------------------------------------------------------------
+# Bare disse to testene, mot én adresse eller ett navn. Endrer ingenting på maskinen. «linkportal-agent --tests block» slår dem av
+# for godt herfra. Krever HTTPS med sjekket sertifikat, som handlingene.
+# Den første testen venter på minuttets spørring. Da starter en økt som henter neste test etter få sekunder, til det har vært stille i fem minutter.
+readonly DIAG=$STATE/diag DIAG_SECS=300
+diag_state() { # block | unsafe | on
+    if [[ $DIAG_CONF == block ]]; then echo block
+    elif [[ ! $(transport) =~ ^(https|https-pinned|portal)$ ]]; then echo unsafe
+    else echo on; fi
+}
+# diag_take ID ping|trace ANTALL MÅL UTLØPER – sjekk og legg klar til økten
+diag_take() {
+    [[ $# == 5 && $1 =~ ^[a-f0-9]{16}$ && $2 =~ ^(ping|trace)$ && $3 =~ ^[0-9]{1,2}$ && ${#4} -le 253 && $4 =~ ^[A-Za-z0-9:][A-Za-z0-9._:-]*$ && $5 =~ ^[0-9]{10}$ ]] || { info "ignored an unknown test from the portal"; return 1; }
+    [[ $(diag_state) == on ]] || { info "refused a network test from the portal: tests are blocked on this machine"; return 1; }
+    grep -qsx "$1" "$DIAG/done" && return 1
+    mkdir -p "$DIAG"; echo "$*" > "$DIAG/order.new"; mv "$DIAG/order.new" "$DIAG/order"
+}
+diag_start() { # start økten hvis den ikke alt går. Egen enhet, så den ikke stoppes sammen med dette minuttets kjøring
+    if ( exec 8> "$DIAG/lock"; flock -n 8 ); then
+        if ! { sysd && systemd-run --quiet --no-block --collect --unit="linkportal-agent-tests-$RANDOM" -p RuntimeMaxSec=1h "$BIN" --do-tests >/dev/null 2>&1; }; then
+            setsid nohup "$BIN" --do-tests >/dev/null 2>&1 9>&- < /dev/null &
+        fi
+    fi
+    return 0
+}
+# Send hvordan det går: diag_send ID running|done|failed FIL. «-» = ingenting nytt, spør bare om neste test
+diag_send() {
+    local f; f=$(mktemp)
+    if ((PULL)); then
+        [[ $1 == - ]] && { rm -f "$f"; return 0; }
+        { echo "@diag $1 $2 $(( $(date +%s) + DIAG_SECS ))"; head -c 16000 "$3" | tr -d '\000\r' | sed 's/^@/ @/'; echo; echo "@enddiag"; } > "$f"
+        mv "$f" "$DIAG/pub"; seal_status quick
+        return 0
+    fi
+    { echo "$1 ${2-}"; [[ -n ${3-} ]] && head -c 16000 "$3" | tr -d '\000\r'; } > "$f"
+    http_post "$URL/agent.php?a=diag" "$f" "Authorization: Bearer $TOKEN"; rm -f "$f"
+    [[ $HTTP_CODE == 200 ]] || return 1
+    local ln; ln=$(sed -n 's/^diag=//p' <<<"$HTTP_BODY" | head -1)
+    # shellcheck disable=SC2086
+    if [[ $ln =~ ^[a-f0-9]{16}\ [A-Za-z0-9._:\ -]+$ ]]; then diag_take $ln; fi
+    return 0
+}
+diag_trace() {
+    if have traceroute; then
+        # -I (ICMP) som i Windows: slipper oftere gjennom brannmurer enn UDP
+        if traceroute --version 2>&1 | grep -qi inetutils; then T 90 traceroute -I -q 3 -w 2 -m 30 "$1"; else T 90 traceroute -I -n -q 3 -w 2 -m 30 "$1"; fi
+        return
+    fi
+    if have tracepath; then T 90 tracepath -n -m 30 "$1"; return; fi
+    # Uten traceroute: ping med økende TTL viser veien, men ikke svartiden til hvert ledd
+    local i o a dst="" quiet=0
+    for ((i = 1; i <= 30; i++)); do
+        o=$(T 5 ping -n -c 1 -W 1 -t "$i" "$1" 2>&1)
+        if [[ -z $dst ]]; then
+            dst=$(sed -n '1s/^PING [^(]*(\([^)]*\)).*/\1/p' <<<"$o"); [[ -n $dst ]] || { echo "$o"; return 1; }
+            echo "traceroute to $1 ($dst), 30 hops max"
+        fi
+        if [[ $o =~ bytes\ from\ ([0-9a-fA-F.:]+):\ .*time=([0-9.]+) ]]; then echo " $i  ${BASH_REMATCH[1]}  ${BASH_REMATCH[2]} ms"; return 0; fi
+        a=$(sed -n 's/^From \([0-9a-fA-F.:]*[0-9a-fA-F]\):\{0,1\} icmp_seq.*/\1/p' <<<"$o" | head -1)
+        if [[ -z $a ]]; then echo " $i  *"; (( ++quiet >= 6 )) && { echo "(stopped after 6 hops without an answer)"; return 0; }
+        elif [[ $o == *[Uu]nreachable* ]]; then echo " $i  $a  !H"; return 0
+        else quiet=0; echo " $i  $a"; fi
+    done
+}
+diag_run() { # ID TEST ANTALL MÅL UTLØPER
+    local out=$DIAG/out pid sz=-1 now st=done
+    : > "$out"; { tail -n 200 "$DIAG/done" 2>/dev/null; echo "$1"; } > "$DIAG/done.new"; mv "$DIAG/done.new" "$DIAG/done"
+    if (( $(date +%s) > $5 )); then echo "The request was too old when it reached the machine. Is its clock right?" > "$out"; diag_send "$1" failed "$out"; return 0; fi
+    if [[ $2 == ping ]] && ! have ping; then echo "ping is not installed on this machine" > "$out"; diag_send "$1" failed "$out"; return 0; fi
+    info "network test from the portal: $2 $4"
+    if [[ $2 == ping ]]; then T $(( $3 + 15 )) ping -n -c "$3" -i 0.5 -W 2 "$4" > "$out" 2>&1 < /dev/null &
+    else diag_trace "$4" > "$out" 2>&1 < /dev/null & fi
+    pid=$!; diag_send "$1" running "$out"
+    while kill -0 "$pid" 2>/dev/null; do
+        sleep 1; now=$(stat -c %s "$out")
+        if (( now != sz )) && kill -0 "$pid" 2>/dev/null; then sz=$now; diag_send "$1" running "$out"; fi
+    done
+    wait "$pid" || { grep -qE 'transmitted|^ *[0-9]+[:?]* ' "$out" || st=failed; }
+    [[ -s $out ]] || { st=failed; echo "The test gave no answer" > "$out"; }
+    # Resultatet må fram: prøv noen ganger
+    for now in 1 2 3; do diag_send "$1" "$st" "$out" && break; sleep 3; done
+    return 0
+}
+diag_session() {
+    load_conf; mkdir -p "$DIAG"; exec 8> "$DIAG/lock"; flock -n 8 || return 0
+    local end=$(( $(date +%s) + DIAG_SECS )) o bad=0
+    while (( $(date +%s) < end )); do
+        [[ -s $DIAG/order ]] || {
+            if ((PULL)); then [[ $(head -c 60 "$PULL_DIR/spool/update" 2>/dev/null | tr -d '\0') =~ ^LPC1\ [a-f0-9]{16}\ (ping|trace)\  ]] && pull_update
+            elif diag_send -; then bad=0; elif (( ++bad > 5 )); then break; fi; }
+        if [[ -s $DIAG/order ]]; then
+            read -r o < "$DIAG/order"; rm -f "$DIAG/order"
+            # shellcheck disable=SC2086
+            grep -qsx "${o%% *}" "$DIAG/done" || diag_run $o 8>&-
+            end=$(( $(date +%s) + DIAG_SECS ))
+        else sleep $(( PULL ? 1 : 3 )); fi
+    done
+}
+do_tests() {
+    load_conf
+    [[ $1 == block || $1 == allow ]] || die "use --tests block or --tests allow"
+    local t; t=$(mktemp "$CONF.XXXXXX"); chmod 600 "$t"; { grep -v '^DIAG=' "$CONF"; [[ $1 == block ]] && echo "DIAG=block"; } > "$t"; mv "$t" "$CONF"
+    if [[ $1 == block ]]; then rm -rf "$DIAG"; info "blocked: the portal cannot run ping and traceroute from this machine"; else info "allowed: the portal can run ping and traceroute from this machine"; fi
+}
+
 # Hvert minutt: send rapport hvis det er gått en time, eller hvis noen har trykket «Sjekk nå» i portalen
 do_poll() {
     load_conf
@@ -832,6 +942,9 @@ do_poll() {
     local ln; ln=$(sed -n 's/^action=//p' <<<"$HTTP_BODY" | head -1)
     # shellcheck disable=SC2086
     if [[ $ln =~ ^[a-f0-9]{16}\ [a-z]+\ [a-z0-9:-]+\ [0-9]{10}$ ]]; then take_action $ln; fi
+    ln=$(sed -n 's/^diag=//p' <<<"$HTTP_BODY" | head -1)
+    # shellcheck disable=SC2086
+    if [[ $ln =~ ^[a-f0-9]{16}\ [A-Za-z0-9._:\ -]+$ ]] && diag_take $ln; then diag_start; fi
     if grep -qx 'run=1' <<<"$HTTP_BODY"; then info "the portal asked for a new check"; FRESH=1 do_run; return; fi
     self_update "$HTTP_BODY"
 }
@@ -1003,13 +1116,17 @@ seal() {
     # -iter 1: passordet er en tilfeldig 256-bits nøkkel, så det er ikke noe å gjette på
     gzip -c "$2" | openssl enc -aes-256-cbc -salt -pbkdf2 -iter 1 -md sha256 -pass "file:$d/p" -out "$d/c" \
         && { echo "$head $(printf '%s %s' "$head" "$(pull_sha "$d/c")" | pull_hmac "$d/k")"; cat "$d/c"; } > "$d/o" \
-        && install -m 0640 -o root -g "$PULL_USER" "$d/o" "$PULL_DIR/out/.$1.new" && mv "$PULL_DIR/out/.$1.new" "$PULL_DIR/out/$1" && ok=0
+        && install -m 0640 -o root -g "$PULL_USER" "$d/o" "$PULL_DIR/out/.$1.$BASHPID" && mv "$PULL_DIR/out/.$1.$BASHPID" "$PULL_DIR/out/$1" && ok=0
     rm -rf "$d"
     return $ok
 }
 last_run() { if [[ -f $STATE/last-run ]]; then stat -c %Y "$STATE/last-run"; else echo 0; fi; }
-seal_status() {
-    local f x; f=$(mktemp); heartbeat "$(last_run)" > "$f"
+seal_status() { # quick: under en nettverkstest, med livstegnet fra siste minutt
+    local f x; f=$(mktemp)
+    if [[ ${1-} == quick && -s $DIAG/hb && -n $(find "$DIAG/hb" -mmin -1 2>/dev/null) ]]; then cat "$DIAG/hb" > "$f"
+    else heartbeat "$(last_run)" > "$f"; if [[ -d $DIAG ]]; then cp "$f" "$DIAG/hb.$BASHPID"; mv "$DIAG/hb.$BASHPID" "$DIAG/hb"; fi; fi
+    if [[ -s $DIAG/pub && -n $(find "$DIAG/pub" -mmin -10 2>/dev/null) ]]; then cat "$DIAG/pub" >> "$f"; fi
+    if [[ ${1-} == quick ]]; then seal status "$f"; rm -f "$f"; return 0; fi
     # Sammendragene av webtrafikken ligger klare i ti minutter; portalen hopper over dem den alt har
     if [[ $(web_state) == on ]]; then for x in $(ls -r "$WEB/q" 2>/dev/null); do (( $(stat -c %s "$f") + $(stat -c %s "$WEB/q/$x") > 6000000 )) || cat "$WEB/q/$x" >> "$f"; done; fi
     seal status "$f"; rm -f "$f"
@@ -1047,7 +1164,7 @@ pull_update() {
     [[ -f $in && ! -L $in ]] || return 1
     local d v=0 ls lg lp mac line="" why="" re='^LPU1 ([0-9]{1,6}) linux ([0-9]{1,7}) ([0-9]{1,5}) ([0-9]{1,5}) ([a-f0-9]{64})$'
     d=$(mktemp -d); timeout 20 head -c 2097152 "$in" > "$d/m"; rm -f "$in"
-    IFS= read -r line < <(head -c 300 "$d/m" | tr -d '\0')
+    IFS= read -r line < <(head -c 400 "$d/m" | tr -d '\0')
     # En handling i stedet for en oppdatering: LPC1 id handling verdi utløper mac
     if [[ $line =~ ^LPC1\ ([a-f0-9]{16})\ ([a-z]+)\ ([a-z0-9:-]+)\ ([0-9]{10})\ ([a-f0-9]{64})$ ]]; then
         local a1=${BASH_REMATCH[1]} a2=${BASH_REMATCH[2]} a3=${BASH_REMATCH[3]} a4=${BASH_REMATCH[4]} a5=${BASH_REMATCH[5]}
@@ -1055,6 +1172,13 @@ pull_update() {
         if [[ $(printf '%s' "${line% *}" | pull_hmac "$d/k") == "$a5" ]]; then
             if [[ "$a2 $a3" =~ ^web\ (on|off)$ ]]; then (( $(date +%s) <= a4 )) && web_set "$a3"; else take_action "$a1" "$a2" "$a3" "$a4"; fi
         else info "refused an action: wrong key"; fi
+        rm -rf "$d"; return 1
+    fi
+    # En nettverkstest: LPC1 id ping|trace antall mål utløper mac
+    if [[ $line =~ ^LPC1\ ([a-f0-9]{16})\ (ping|trace)\ ([0-9]{1,2})\ ([A-Za-z0-9._:-]{1,253})\ ([0-9]{10})\ ([a-f0-9]{64})$ ]]; then
+        local b=("${BASH_REMATCH[@]}"); pull_pads "$(pull_key act)" "$d/k"
+        if [[ $(printf '%s' "${line% *}" | pull_hmac "$d/k") != "${b[6]}" ]]; then info "refused a network test: wrong key"
+        elif diag_take "${b[@]:1:5}"; then diag_start; fi
         rm -rf "$d"; return 1
     fi
     if [[ ! $line =~ $re ]]; then why="unknown format"
@@ -1222,7 +1346,7 @@ do_install_pull() {
     fi
     install -m 0750 -o root -g root "$0" "$BIN"
     ACTIONS=$(sed -n 's/^ACTIONS=\([01]\)$/\1/p' "$CONF" 2>/dev/null)   # beholdes ved reinstallasjon
-    local keep; keep=$(grep -E '^WEB(LOG)?=' "$CONF" 2>/dev/null)
+    local keep; keep=$(grep -E '^(WEB(LOG)?|DIAG)=' "$CONF" 2>/dev/null)
     printf 'PULL=1\nID=%s\nPORT=%s\nALLOW=%s\nSECRET=%s\nACTIONS=%s\n' "$PULL_ID" "$PORT" "$ALLOW" "$SECRET" "${ACTIONS:-0}" > "$CONF"; [[ -z $keep ]] || echo "$keep" >> "$CONF"
     chmod 600 "$CONF"; rm -f "$CAFILE"
     mkdir -p "$STATE"; rm -f "$STATE/last-run" "$STATE/last-error"
@@ -1320,7 +1444,7 @@ do_install() {
     verify_signed "$tmp" "$URL/agent/linkportal-agent.sh" || { rm -f "$tmp"; die "the downloaded agent is not signed with the pinned key – not installed"; }
     install -m 0750 -o root -g root "$tmp" "$BIN"; rm -f "$tmp"
     ACTIONS=$(sed -n 's/^ACTIONS=\([01]\)$/\1/p' "$CONF" 2>/dev/null)   # beholdes ved reinstallasjon
-    local keep; keep=$(grep -E '^WEB(LOG)?=' "$CONF" 2>/dev/null)
+    local keep; keep=$(grep -E '^(WEB(LOG)?|DIAG)=' "$CONF" 2>/dev/null)
     printf 'URL=%s\nTOKEN=%s\nINSECURE=%s\nALLOW_HTTP=%s\nACTIONS=%s\n' "$URL" "$TOKEN" "$INSECURE" "$ALLOW_HTTP" "${ACTIONS:-0}" > "$CONF"; [[ -z $keep ]] || echo "$keep" >> "$CONF"
     chmod 600 "$CONF"
     remove_listener   # hvis portalen koblet til agenten før
@@ -1347,6 +1471,7 @@ do_status() {
     echo "Signing      : $( [[ -s $SIGNPEM ]] && echo "pinned key $(sign_fp "$SIGNPEM" || echo ?)" || echo "no key pinned – updates are not signature-checked")"
     echo "Actions      : $(actions_on && echo "on – the portal can install security updates and restart this machine" || echo "off – the portal can only read")"
     echo "Web traffic  : $(web_state)$( [[ -s $WEB/sites ]] && echo ", $(wc -l < "$WEB/sites") logs (see --web show)")"
+    echo "Tests        : $( [[ $(diag_state) == on ]] && echo "the portal can run ping and traceroute from here" || echo "off ($(diag_state))")"
     if have systemctl && [[ -d /run/systemd/system ]]; then
         echo "Timer        : $(systemctl is-enabled linkportal-agent.timer 2>&1) / $(systemctl is-active linkportal-agent.timer 2>&1)"
         echo "Next         : $(systemctl show linkportal-agent.timer -p NextElapseUSecRealtime --value 2>/dev/null)"
@@ -1373,6 +1498,8 @@ case $MODE in
     status)    do_status ;;
     actions)   do_actions "${DO[0]}" ;;
     do)        do_action "${DO[@]}" ;;
+    tests)     do_tests "${DO[0]}" ;;
+    dotests)   diag_session ;;
     web)       do_web "${DO[0]}" ;;
     weblog)    do_web_log "${DO[0]}" ;;
     install)   do_install ;;

@@ -10,11 +10,12 @@ require_once __DIR__ . '/agent_auto.php';
 require_once __DIR__ . '/agent_health.php';
 require_once __DIR__ . '/agent_docker.php';
 require_once __DIR__ . '/webtraffic.php';
+require_once __DIR__ . '/agent_diag.php';
 require_once __DIR__ . '/agent_changes.php';
 require_once __DIR__ . '/agent_actions.php';
 
 const AGENT_VERSION_MIN   = 1;
-const AGENT_LATEST        = 17;                // agentene oppdaterer seg selv når portalen har en nyere versjon
+const AGENT_LATEST        = 18;                // agentene oppdaterer seg selv når portalen har en nyere versjon
 const AGENT_ONLINE_SEC    = 3 * 3600;          // rapporterer hver time – borte etter 3 t uten rapport (agenter før v2)
 const AGENT_CONTACT_SEC   = 10 * 60;           // spør hvert minutt – borte etter 10 min uten kontakt
 const AGENT_MAX_REPORT    = 8 * 1024 * 1024;
@@ -116,15 +117,16 @@ function agents_request_check(array $ids): void {
 /** Lagre siste kontakt i en egen liten fil per agent (ingen lås på agents.json hvert minutt) */
 /** Lagre livstegnet, og ev. sammendrag av webtrafikken. Returnerer ID-ene til sammendragene som er tatt hånd om. */
 function agent_contact_save(array $a, string $raw, string $ip): array {
-    $id = (string)$a['id']; [$raw, $web] = wt_split($raw); $done = [];
+    $id = (string)$a['id']; [$raw, $web] = wt_split($raw); [$raw, $diag] = diag_split($raw); $done = [];
     $in = [];
-    foreach (explode("\n", substr($raw, 0, 8192)) as $l) if (preg_match('/^(version|boot|last_run|error|transport|sign|actions|act|reboot_at|web)=(.*)$/', trim($l), $m)) $in[$m[1]] = str_cut($m[2], 330);
+    foreach (explode("\n", substr($raw, 0, 8192)) as $l) if (preg_match('/^(version|boot|last_run|error|transport|sign|actions|act|reboot_at|web|diag)=(.*)$/', trim($l), $m)) $in[$m[1]] = str_cut($m[2], 330);
     $old = agent_contact($id);
     $c = ['t' => time(), 'ip' => $ip, 'version' => (int)($in['version'] ?? 0), 'boot' => (int)($in['boot'] ?? 0),
           'last_run' => (int)($in['last_run'] ?? 0), 'error' => (string)($in['error'] ?? ''), 'transport' => (string)($in['transport'] ?? ''),
           'sign' => preg_match('/^(pinned [A-F0-9]{64}|none)$/', (string)($in['sign'] ?? '')) ? (string)$in['sign'] : '',
           'actions' => ($in['actions'] ?? '') === '1', 'reboot_at' => (int)($in['reboot_at'] ?? 0),
-          'web' => in_array($in['web'] ?? '', ['on', 'off', 'block', 'unsafe'], true) ? $in['web'] : ''];
+          'web' => in_array($in['web'] ?? '', ['on', 'off', 'block', 'unsafe'], true) ? $in['web'] : '',
+          'diag' => in_array($in['diag'] ?? '', ['on', 'block', 'unsafe'], true) ? $in['diag'] : ''];
     if ($h = health_parse(substr($raw, 0, 8192))) $c['h'] = $h;
     $name = agent_display($a);
     if ($old && $c['boot'] && $old['boot'] && abs($c['boot'] - $old['boot']) > 120) lplog('agent', 'info', "$name has restarted", ['id' => $id]);
@@ -136,6 +138,7 @@ function agent_contact_save(array $a, string $raw, string $ip): array {
         if ($h) health_sample($id, $h);
         chg_add($id, chg_contact($old, $c));
         if (isset($in['act'])) act_ack($a, $in['act']);
+        if ($diag) diag_result($id, ...$diag);
     } catch (Throwable $e) { lplog_throttled("ops:$id", 3600, 'agent', 'err', "Health data from $name could not be saved: " . $e->getMessage()); }
     if (wt_want($a)) foreach ($web as [$bid, $txt]) {
         try { wt_store($a, $bid, $txt); $done[] = $bid; }
@@ -216,7 +219,7 @@ function agent_delete(string $id): void {
     agents_update(function ($d) use ($id) { unset($d['agents'][$id]); return $d; });
     @unlink(data_file(agent_file($id)));
     @unlink(data_file('agents/' . $id . '.sum.json'));
-    foreach (['.contact.json', '.pull.json', '.pull.lock', '.hist.json', '.calc.json', '.changes.json', '.action.json'] as $x) @unlink(data_file('agents/' . $id . $x));
+    foreach (['.contact.json', '.pull.json', '.pull.lock', '.hist.json', '.calc.json', '.changes.json', '.action.json', '.diag.json', '.diag.lock'] as $x) @unlink(data_file('agents/' . $id . $x));
     try { wt_forget($id); } catch (Throwable $e) { lplog('agent', 'warn', 'Web traffic data could not be deleted: ' . $e->getMessage()); }
     unaccept_prefix('agt:' . $id . ':');
     require_once __DIR__ . '/sec_core.php';

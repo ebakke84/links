@@ -2,6 +2,14 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.38.0 – 2026-12-26
+
+- **Ping and traceroute via an agent** (`NetOps & Tools → Ping & traceroute via agent`): choose a machine, enter an IP address or hostname and run the test from there. Shows packet loss, response time and jitter, or every hop with response time and network owner. Requires login.
+- The first test waits for the agent’s next check-in: up to a minute on Linux and two on Windows. After that the machine stays connected for five minutes, so the next tests start within seconds.
+- The last 15 tests from each machine are kept, and who ran them is in the system log.
+- The tests change nothing on the machine, so they do not need `--actions on`. The agent accepts only these two tests, to one address, over HTTPS with a verified certificate or when the portal connects to it. `sudo linkportal-agent --tests block` turns them off on a machine for good.
+- All agents get version 18.
+
 ## 1.37.0 – 2026-12-26
 
 - **Web traffic** (`Security & EOL → Web traffic`): shows whether the websites on your machines are in use, failing, stopped or possibly under attack. The agent finds and reads the logs of nginx, Apache and IIS every minute. Off by default, turned on per machine at the bottom of the page.

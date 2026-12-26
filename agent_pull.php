@@ -208,6 +208,7 @@ function pull_collect(string $id): string {
         if ($have && $offer > $have && ($st['upd'] !== $offer || $st['upd_at'] < $now - PULL_UPD_RETRY)) $body = pull_update_body($a, $offer);
         $upd = $body !== '';
         if (!$upd) $body = act_pull_body($id, $a['pull']['secret']);   // en bestilt handling
+        if ($body === '' && $st['ok']) $body = diag_pull_body($id, $c, $a['pull']['secret']);
         if ($body === '' && $st['ok']) $body = wt_pull_body($a, $c);
         $err = '';
         try {

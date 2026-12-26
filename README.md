@@ -46,6 +46,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `agent_health.php`, `agent_docker.php`, `agent_changes.php`, `agent_actions.php`, `views/agent-ops.php` | Helse og varsler, containere, endringslogg og handlinger for maskinene med agent |
 | `webtraffic.php`, `views/sec-traffic.php` | Security → Web traffic: trafikk, status, angrepstegn og drill-ned for nettsidene på maskinene med agent (egen database `web.db`) |
 | `geoip.php`, `vendor/world.json` | Land og nettverk for IP-adresser fra DB-IP Lite, slått opp lokalt, og verdenskartet (Natural Earth, public domain) |
+| `agent_diag.php` | Ping og traceroute fra en maskin med agent (NetOps & Tools) |
 | `agent_auto.php` | Tolker innstillingene for automatiske oppdateringer fra agentene |
 | `agent_pull.php`, `bin/agent-pull.php` | Agenter portalen kobler til selv, hvert minutt (systemd: `linkportal-agent-pull.timer`, og `.path` ved «Check now» og «Test connection») |
 | `agent.php`, `agents.php`, `vuln.php` | Mottak fra agentene, behandling av rapporter (OSV.dev) og felles funksjoner for funn |
@@ -565,6 +566,17 @@ powershell -ExecutionPolicy Bypass -File "C:\ProgramData\LinkPortalAgent\linkpor
 - Hver bestilling varer i 15 minutter og kan bare brukes én gang. Den logges i systemloggen og under *What changed*.
 - På Debian/Ubuntu beholdes egne konfigurasjonsfiler, og ingen pakker fjernes. Loggen ligger i `/var/lib/linkportal-agent/action.log`. Maskinen startes ikke på nytt etter installasjonen.
 - **Alle som kan logge inn i Security, kan da bruke knappene.** Slå på signerte agentoppdateringer også: uten signering kan en portal på avveie uansett sende ny agentkode til maskinene.
+
+### Ping og traceroute fra en agent
+
+**NetOps & Tools → Ping & traceroute via agent** kjører testen fra maskinen du velger, for eksempel for å se om en server på et kundenett når en adresse. Krever innlogging og agent v18. Lenken *Ping & traceroute* på siden til en agent åpner verktøyet med maskinen valgt.
+
+- **Ventetid:** den første testen venter til agenten spør portalen, altså inntil ett minutt på Linux og to på Windows. Deretter er maskinen tilkoblet i fem minutter etter siste test, og nye tester starter etter få sekunder. For agenter portalen kobler til, tar den første inntil halvannet minutt.
+- **Traceroute** bruker ICMP. På Linux brukes `traceroute` hvis det er installert, ellers `tracepath`, ellers ping med økende TTL (da vises veien, men ikke svartiden til hvert ledd). Windows trenger ingenting ekstra.
+- Et ledd uten svar er vanlig og betyr sjelden feil. Eieren av nettet vises når landdatabasen er lastet ned (se [Webtrafikk](#webtrafikk-web-traffic)).
+- De 15 siste testene per maskin beholdes. Hvem som kjørte hva, står i systemloggen.
+
+**Sikkerhet:** testene endrer ingenting, så de krever ikke `--actions on`. Men den som er logget inn, kan se hva maskinene når på sine nett. Agenten godtar bare ping og traceroute mot én adresse eller ett navn, aldri kommandoer eller egne valg, og nekter over HTTP eller uten sjekket sertifikat. Slå det av for godt på en maskin med `sudo linkportal-agent --tests block` (`--tests allow` angrer; Windows: `-Tests block`).
 
 ### Webtrafikk (Web traffic)
 

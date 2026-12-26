@@ -619,6 +619,42 @@ test('web traffic: the Linux agent reads real logs, and the portal takes the res
     agent_delete($id);
 });
 
+echo "Ping and traceroute from the agents\n";
+test('network tests: ordering, delivery, results and limits', function () {
+    $id = 'd00000000001'; $o = 'd00000000002'; agents_update(function ($d) use ($id, $o) { foreach ([$id, $o] as $i) $d['agents'][$i] = ['hostname' => "h$i", 'token' => $i, 'created' => 1, 'last_seen' => time()]; return $d; });
+    $a = agents_conf()['agents'][$id] + ['id' => $id]; $hb = fn(int $v, string $s) => agent_contact_save($a, "version=$v\nboot=5\ndiag=$s\n", '');
+    $no = function (callable $f, string $has) { try { $f(); } catch (RuntimeException $e) { eq(true, str_contains($e->getMessage(), $has), $e->getMessage()); return; } throw new LogicException("accepted: $has"); };
+    $go = fn(string $t = '10.0.0.1', string $k = 'ping') => diag_order($id, $k, $t, 5, 'me');
+    $hb(17, ''); $no($go, 'v18'); $hb(18, 'block'); $no($go, 'blocked'); $hb(18, 'unsafe'); $no($go, 'HTTPS'); $hb(18, 'on');
+    foreach (['-f', '', 'a b', 'a;id', '$(id)', "a\nb", 'https://a.no', 'a..b', '10.0.0', '1.2.3.4/24', str_repeat('a', 254)] as $t) $no(fn() => $go($t), 'Enter an IP'); $no(fn() => $go('a.no', 'shell'), 'Unknown test');
+    eq('', diag_line($id)); $t = $go('fe80::1'); $no($go, 'already running'); $l = diag_line($id); eq(1, preg_match("/^$t ping 5 fe80::1 \d{10}$/", $l)); eq($l, diag_line($id), 'offered until the machine answers'); eq('', diag_line($o));
+    eq('ok', diag_talk(['id' => $o], "$t done\nfake")); eq('sent', diag_get($id)['l'][0]['state'], 'another machine cannot answer');
+    eq('ok', diag_talk($a, "$t running\npart")); eq(['running', 'part'], [diag_get($id)['l'][0]['state'], diag_get($id)['l'][0]['txt']]); eq('ok', diag_talk($a, "$t done\nall\x00\x1b[31m")); diag_talk($a, "$t done\nlater"); eq('all[31m', diag_get($id)['l'][0]['txt'], 'cleaned, and closed when it is done');
+    eq(true, diag_get($id)['live'] > time()); $t = $go('a.no', 'trace'); eq("diag=$t trace 10 a.no", substr(diag_talk($a, "-\n"), 0, 34), 'the next one comes at once');
+    eq('failed', diag_get($id, time() + DIAG_TTL + 1)['l'][0]['state']); diag_talk($a, "$t running\n"); eq('running', diag_get($id, time() + DIAG_TTL - 200)['l'][0]['state']); eq('failed', diag_get($id, time() + DIAG_RUN + 1)['l'][0]['state']);
+    [$r, $x] = diag_split("version=18\nweb=on\n@diag $t done 1798300000\n 1  10.0.0.1\nversion=99\n@enddiag\n"); eq(["version=18\nweb=on\n", [$t, 'done', " 1  10.0.0.1\nversion=99", 1798300000]], [$r, $x]); eq(['x', null], diag_split('x'));
+    agent_contact_save($a, "version=18\ndiag=on\n@diag $t done " . (time() + 300) . "\nversion=99\n@enddiag\n@web 1-1\nS\n@end\n", ''); eq([18, 'done'], [agent_contact($id)['version'], diag_get($id)['l'][0]['state']]);
+    eq('', diag_pull_body($id, agent_contact($id), 's')); $t = $go(); eq('', diag_pull_body($id, ['version' => 17, 'diag' => ''], 's')); eq(1, preg_match("/^(LPC1 $t ping 5 10\.0\.0\.1 \d{10}) ([a-f0-9]{64})\n$/", diag_pull_body($id, agent_contact($id), 's'), $m)); eq(hash_hmac('sha256', $m[1], pull_key('s', 'act')), $m[2]);
+    for ($i = 0; $i < 20; $i++) { diag_talk($a, diag_get($id)['l'][0]['id'] . " done\nx"); $go(); } eq(DIAG_KEEP, count(diag_get($id)['l'])); agent_delete($id); agent_delete($o); eq(false, is_file(data_file(diag_file($id))));
+});
+test('network tests: reads ping, traceroute and tracepath', function () {
+    $p = ping_parse("PING a (1.2.3.4) 56(84) bytes of data.\n64 bytes from 1.2.3.4: icmp_seq=1 ttl=60 time=10.0 ms\n64 bytes from 1.2.3.4: icmp_seq=3 ttl=60 time=14.0 ms\n\n--- a ping statistics ---\n4 packets transmitted, 2 received, 50% packet loss, time 3ms");
+    eq([4, 2, 50.0, 10.0, 12.0, 14.0, 4.0, [10.0, null, 14.0, null], true], array_values($p)); $p = ping_parse("PING a\n32 bytes from 1.2.3.4: icmp_seq=1 ttl=60 time=1.5 ms\n"); eq([1, 1, false], [$p['sent'], $p['received'], $p['done']]); eq(null, ping_parse('ping: a: Name or service not known'));
+    $t = trace_parse("traceroute to dns.google (8.8.8.8), 30 hops max, 60 byte packets\n 1  10.0.0.1  0.512 ms  0.490 ms  0.480 ms\n 2  * * *\n 3  192.0.2.1  5.1 ms 192.0.2.2  6.2 ms *\n 4  8.8.8.8  9.0 ms  9.1 ms  9.2 ms");
+    eq(['8.8.8.8', true, 4], [$t['dst'], $t['reached'], count($t['hops'])]); eq(['n' => 3, 'ip' => ['192.0.2.1', '192.0.2.2'], 'ms' => [5.1, 6.2], 'lost' => 1, 'note' => ''], $t['hops'][2]); eq(3, $t['hops'][1]['lost']);
+    $t = trace_parse("traceroute to a (10.9.9.9), 30 hops max\n 1  10.0.0.1  1 ms\n 2  10.0.0.2  2.0 ms !H"); eq([false, 'Host unreachable'], [$t['reached'], $t['hops'][1]['note']]);
+    $t = trace_parse(" 1?: [LOCALHOST]                      pmtu 1500\n 1:  10.0.0.1                                0.5ms \n 1:  10.0.0.1                                0.4ms \n 2:  no reply\n 3:  8.8.8.8                                 9.5ms asymm  5 reached\n     Resume: pmtu 1500 hops 3 back 5 ");
+    eq([true, [1, 2, 3], [0.5, 0.4], [9.5]], [$t['reached'], array_column($t['hops'], 'n'), $t['hops'][0]['ms'], $t['hops'][2]['ms']]); eq(false, trace_parse('')['reached']);
+});
+test('network tests: the Linux agent only takes ping and traceroute to one address', function () use ($root) {
+    if (trim((string)shell_exec('command -v bash')) === '') { echo "        (skipped: no bash)\n"; return; }
+    $sh = file_get_contents("$root/agent/linkportal-agent.sh"); eq(1, preg_match('/\ndiag_state\(\) \{.*?\n\}\n/s', $sh, $s)); eq(1, preg_match('/\ndiag_take\(\) \{.*?\n\}\n/s', $sh, $k)); $w = sys_get_temp_dir() . '/lp-diag-' . bin2hex(random_bytes(4)); mkdir($w, 0700); $i = str_repeat('a', 16);
+    $run = function (string $args, string $conf = '', string $tr = 'https') use ($s, $k, $w): string { file_put_contents("$w/t", "set -uo pipefail\ninfo() { :; }\ntransport() { echo $tr; }\nDIAG=$w/d DIAG_CONF='$conf'\n{$s[0]}{$k[0]}rm -f \$DIAG/order\ndiag_take $args\ncat \$DIAG/order 2>/dev/null\n"); return trim((string)shell_exec('bash ' . escapeshellarg("$w/t") . ' 2>&1')); };
+    eq("$i ping 5 a-b_c.no 1798300000", $run("$i ping 5 a-b_c.no 1798300000")); eq("$i trace 10 ::1 1798300000", $run("$i trace 10 ::1 1798300000"));
+    foreach (["$i ping 5 -f 1798300000", "$i ping 5 '\$(id)' 1798300000", "$i ping 5 'a;b' 1798300000", "$i ping 5 '../x' 1798300000", "$i reboot 5 a 1798300000", "$i ping 500 a 1798300000", "$i ping 5 a 1798300000 -f", 'x ping 5 a 1798300000'] as $x) eq('', $run($x), $x);
+    eq('', $run("$i ping 5 a 1798300000", 'block')); eq('', $run("$i ping 5 a 1798300000", '', 'http')); file_put_contents("$w/d/done", "$i\n"); eq('', $run("$i ping 5 a 1798300000"), 'never twice'); exec('rm -rf ' . escapeshellarg($w));
+});
+
 echo "Rules for the pages\n";
 test('no inline style, inline script or foreign CDN (strict CSP)', function () use ($root) {
     foreach (array_merge(glob("$root/*.php"), glob("$root/views/*.php"), ["$root/app.js"]) as $f) {

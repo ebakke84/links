@@ -22,6 +22,7 @@
   Other options:  -Run (send now)   -Poll (what the task runs)   -Print (show the report)   -Uninstall
                   -Actions on|off (let the portal install security updates and restart this machine; off by default)
                   -Web show|block|allow (what is read from the IIS logs; block stops the portal from turning it on)
+                  -Tests block|allow (block stops the portal from running ping and traceroute from this machine)
 #>
 [CmdletBinding()]
 param(
@@ -45,11 +46,13 @@ param(
     [string]$SignKeyFile = '',
     [string]$Actions = '',
     [string]$Web = '',
+    [string]$Tests = '',
+    [switch]$DoTests,
     [string]$Do = ''
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = 17
+$AgentVersion = 18
 $Dir      = Join-Path $env:ProgramData 'LinkPortalAgent'
 $ConfFile = Join-Path $Dir 'agent.conf'
 $Script   = Join-Path $Dir 'linkportal-agent.ps1'
@@ -563,6 +566,7 @@ function Get-Health($c) {
         if ($at -gt [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) { $l += "reboot_at=$at" } else { Remove-Item -Path $RebootFile -Force -ErrorAction SilentlyContinue }
     }
     $l += 'web=' + (Get-WebState $c)
+    $l += 'diag=' + (Get-DiagState $c)
     $l += 'actions=' + $(if (Test-Actions $c) { 1 } else { 0 })
     if (Test-Path $ActFile) { $l += 'act=' + ((Get-Content -Path $ActFile -Raw -Encoding UTF8) -replace '[\r\n]+', ' ').Trim() }
     return $l
@@ -878,6 +882,146 @@ function Set-Web([string]$v) {
     if ($v -eq 'block') { Remove-Item -Path $WebDir -Recurse -Force -ErrorAction SilentlyContinue; Write-Log 'blocked: the portal cannot turn on web traffic for this machine' } else { Write-Log 'allowed: web traffic can be turned on in the portal' }
 }
 
+# ---------------------------------------------------------------------------
+#  Nettverkstester fra portalen: ping og traceroute herfra
+# ---------------------------------------------------------------------------
+# Bare disse to testene, mot en adresse eller et navn. Endrer ingenting på maskinen. -Tests block slår dem av for godt herfra.
+# Den første testen venter på den vanlige spørringen (hvert 2. minutt). Da starter en økt som henter neste test etter få
+# sekunder, til det har vært stille i fem minutter. .NET brukes i stedet for ping.exe, så teksten er lik på alle språk.
+$DiagDir   = Join-Path $Dir 'tests'
+$DiagOrder = Join-Path $DiagDir 'order'
+$DiagDone  = Join-Path $DiagDir 'done'
+$DiagPub   = Join-Path $DiagDir 'pub'
+$DiagTask  = 'Link Portal Agent tests'
+$DiagSecs  = 300
+$DiagRx    = '^([a-f0-9]{16}) (ping|trace) ([0-9]{1,2}) ([A-Za-z0-9:][A-Za-z0-9._:-]{0,252}) ([0-9]{10})$'
+
+function Get-DiagState($c) {
+    if ($c['DIAG'] -eq 'block') { return 'block' }
+    if ((Get-Transport $c) -notin 'https', 'https-pinned', 'portal') { return 'unsafe' }
+    return 'on'
+}
+# Sjekk bestillingen og legg den klar til økten
+function Add-DiagOrder($c, [string]$line) {
+    if ($line -cnotmatch $DiagRx) { Write-Log 'ignored an unknown test from the portal'; return $false }
+    $id = $Matches[1]
+    if ((Get-DiagState $c) -ne 'on') { Write-Log 'refused a network test from the portal: tests are blocked on this machine'; return $false }
+    if ((Test-Path $DiagDone) -and (@(Get-Content -Path $DiagDone) -contains $id)) { return $false }
+    New-Item -ItemType Directory -Path $DiagDir -Force | Out-Null
+    Set-Content -Path "$DiagOrder.new" -Value $line -Encoding ASCII; Move-Item -Path "$DiagOrder.new" -Destination $DiagOrder -Force
+    return $true
+}
+function Start-DiagSession {
+    try { if ([string](Get-ScheduledTask -TaskName $DiagTask -ErrorAction Stop).State -eq 'Running') { return } } catch { }
+    $action    = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -DoTests' -f $Script)
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    $settings  = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName $DiagTask -Action $action -Principal $principal -Settings $settings -Description 'Runs ping and traceroute ordered in Link Portal' -Force | Out-Null
+    Start-ScheduledTask -TaskName $DiagTask
+}
+# Send hvordan det går. Tom ID = ingenting nytt, spør bare om neste test
+function Send-Diag($c, [string]$id, [string]$state, [string]$text) {
+    if ($text.Length -gt 16000) { $text = $text.Substring(0, 16000) }
+    if ($c['PULL'] -eq '1') {
+        if (-not $id) { return $true }
+        [IO.File]::WriteAllText($DiagPub, ("@diag {0} {1} {2}`n{3}`n@enddiag`n" -f $id, $state, ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + $DiagSecs), ($text -replace '(?m)^@', ' @')))
+        if (-not $script:DiagHb -or $script:DiagHbAt.Elapsed.TotalSeconds -gt 60) { $script:DiagHb = Get-Heartbeat $c (Get-LastRun); $script:DiagHbAt = [Diagnostics.Stopwatch]::StartNew() }
+        Write-Seal $c 'status' ($script:DiagHb + (Get-DiagPub))
+        return $true
+    }
+    $r = Invoke-Post ($c['URL'] + '/agent.php?a=diag') $(if ($id) { "$id $state`n$text" } else { "-`n" }) @{ Authorization = 'Bearer ' + $c['TOKEN'] }
+    if ($r.Code -ne 200) { return $false }
+    if ($r.Body -cmatch '(?m)^diag=([a-f0-9]{16} [A-Za-z0-9._: -]+?)\s*$') { [void](Add-DiagOrder $c $Matches[1]) }
+    return $true
+}
+function Get-DiagPub { if ((Test-Path $DiagPub) -and (Get-Item $DiagPub).LastWriteTimeUtc -gt [DateTime]::UtcNow.AddMinutes(-10)) { return [IO.File]::ReadAllText($DiagPub) }; return '' }
+
+function Format-Ms([double]$v) { return $v.ToString('0.0', [Globalization.CultureInfo]::InvariantCulture) }
+# Kjør testen. $say får teksten så langt
+function Invoke-DiagTest([string]$kind, [int]$n, [string]$target, [scriptblock]$say) {
+    $sb = New-Object Text.StringBuilder; $shown = [Diagnostics.Stopwatch]::StartNew(); $all = [Diagnostics.Stopwatch]::StartNew()
+    $ip = $null
+    if (-not [Net.IPAddress]::TryParse($target, [ref]$ip)) {
+        try { $l = @([Net.Dns]::GetHostAddresses($target)) } catch { throw "${target}: the name cannot be looked up from this machine" }
+        $ip = @($l | Where-Object { $_.AddressFamily -eq 'InterNetwork' }) + $l | Select-Object -First 1
+        if (-not $ip) { throw "${target}: the name has no address" }
+    }
+    $p = New-Object Net.NetworkInformation.Ping; $buf = New-Object byte[] 32; $sw = New-Object Diagnostics.Stopwatch
+    try { [void]$p.Send('127.0.0.1', 500, $buf) } catch { }   # oppvarming, ellers blir den første tiden for høy
+    try {
+        if ($kind -eq 'ping') {
+            [void]$sb.Append("PING $target ($ip) 32 bytes of data.`n"); $ok = 0
+            for ($i = 1; $i -le $n; $i++) {
+                $st = ''; $r = $null; $sw.Restart()
+                try { $r = $p.Send($ip, 2000, $buf); $st = [string]$r.Status } catch { $st = $(if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }) }
+                $sw.Stop(); $ms = $sw.Elapsed.TotalMilliseconds
+                if ($r -and $st -eq 'Success') { $ok++; [void]$sb.Append(('32 bytes from {0}: icmp_seq={1}{2} time={3} ms' -f $r.Address, $i, $(if ($r.Options) { " ttl=$($r.Options.Ttl)" }), (Format-Ms $ms)) + "`n") }
+                else { [void]$sb.Append("no answer to icmp_seq=$i ($st)`n") }
+                if ($shown.Elapsed.TotalSeconds -ge 1.5) { & $say $sb.ToString(); $shown.Restart() }
+                if ($i -lt $n -and $ms -lt 500) { Start-Sleep -Milliseconds ([int](500 - $ms)) }
+            }
+            [void]$sb.Append("`n$n packets transmitted, $ok received`n")
+        } else {
+            [void]$sb.Append("traceroute to $target ($ip), 30 hops max`n"); $quiet = 0
+            for ($ttl = 1; $ttl -le 30; $ttl++) {
+                $line = ' {0,2} ' -f $ttl; $adr = ''; $end = $false; $note = ''
+                $o = New-Object Net.NetworkInformation.PingOptions($ttl, $true)
+                for ($k = 0; $k -lt 3; $k++) {
+                    $r = $null; $sw.Restart(); try { $r = $p.Send($ip, 1500, $buf, $o) } catch { }; $sw.Stop()
+                    $st = $(if ($r) { [string]$r.Status } else { 'Error' })
+                    if ($st -in 'TtlExpired', 'TimeExceeded', 'Success') {
+                        if ([string]$r.Address -ne $adr) { $adr = [string]$r.Address; $line += " $adr " }
+                        $line += " $(Format-Ms $sw.Elapsed.TotalMilliseconds) ms"; if ($st -eq 'Success') { $end = $true }
+                    } elseif ($st -like '*Unreachable' -or $st -like '*Prohibited') {
+                        if ($r.Address -and [string]$r.Address -ne $adr) { $adr = [string]$r.Address; $line += " $adr " }
+                        $note = $(if ($st -like '*Prohibited') { ' !X' } elseif ($st -like '*Network*') { ' !N' } else { ' !H' }); break
+                    } else { $line += ' *'; if ($k -eq 1 -and -not $adr -and $quiet -ge 1) { break } }   # raskere forbi en rekke tause ledd
+                }
+                [void]$sb.Append($line + $note + "`n")
+                if ($end -or $note) { break }
+                if ($adr) { $quiet = 0 } else { $quiet++ }
+                if ($quiet -ge 6) { [void]$sb.Append("(stopped after 6 hops without an answer)`n"); break }
+                if ($all.Elapsed.TotalSeconds -gt 90) { [void]$sb.Append("(stopped after 90 seconds)`n"); break }
+                if ($shown.Elapsed.TotalSeconds -ge 1.5) { & $say $sb.ToString(); $shown.Restart() }
+            }
+        }
+    } finally { $p.Dispose() }
+    return $sb.ToString()
+}
+function Invoke-DiagSession {
+    $c = Read-Conf; $script:InsecureMode = $c['INSECURE'] -eq '1'; if ($script:InsecureMode) { Set-Insecure }
+    New-Item -ItemType Directory -Path $DiagDir -Force | Out-Null
+    $end = [DateTime]::UtcNow.AddSeconds($DiagSecs); $bad = 0; $spool = Join-Path $PullDir 'spool\update'
+    while ([DateTime]::UtcNow -lt $end) {
+        if (-not (Test-Path $DiagOrder)) {
+            if ($c['PULL'] -eq '1') {
+                try { if ((Test-Path $spool -PathType Leaf) -and (Get-Item $spool).Length -lt 500 -and [IO.File]::ReadAllText($spool) -cmatch '^LPC1 [a-f0-9]{16} (ping|trace) ') { [void](Update-FromPortal $c) } } catch { }
+            } elseif (Send-Diag $c '' '' '') { $bad = 0 } elseif (++$bad -gt 5) { break }
+        }
+        if (-not (Test-Path $DiagOrder)) { Start-Sleep -Seconds $(if ($c['PULL'] -eq '1') { 1 } else { 3 }); continue }
+        $o = ([IO.File]::ReadAllText($DiagOrder)).Trim(); Remove-Item -Path $DiagOrder -Force
+        $seen = @(); if (Test-Path $DiagDone) { $seen = @(Get-Content -Path $DiagDone) }
+        if ($o -cnotmatch $DiagRx -or $seen -contains $Matches[1]) { continue }
+        $id = $Matches[1]; $kind = $Matches[2]; $n = [int]$Matches[3]; $target = $Matches[4]; $exp = [long]$Matches[5]
+        Set-Content -Path $DiagDone -Encoding ASCII -Value (@($seen | Select-Object -Last 200) + $id)
+        $state = 'done'
+        try {
+            if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -gt $exp) { throw 'The request was too old when it reached the machine. Is its clock right?' }
+            Write-Log "network test from the portal: $kind $target"
+            [void](Send-Diag $c $id 'running' '')
+            $text = Invoke-DiagTest $kind $n $target { param($t) [void](Send-Diag $c $id 'running' $t) }
+        } catch { $state = 'failed'; $text = $_.Exception.Message }
+        for ($i = 0; $i -lt 3; $i++) { if (Send-Diag $c $id $state $text) { break }; Start-Sleep -Seconds 3 }   # resultatet må fram
+        $end = [DateTime]::UtcNow.AddSeconds($DiagSecs)
+    }
+}
+function Set-Tests([string]$v) {
+    if ($v -notin 'block', 'allow') { throw 'use -Tests block or -Tests allow' }
+    $l = @(Get-Content -Path $ConfFile -Encoding UTF8 | Where-Object { $_ -notlike 'DIAG=*' }); if ($v -eq 'block') { $l += 'DIAG=block' }
+    Set-Content -Path $ConfFile -Encoding UTF8 -Value $l
+    if ($v -eq 'block') { Remove-Item -Path $DiagDir -Recurse -Force -ErrorAction SilentlyContinue; Write-Log 'blocked: the portal cannot run ping and traceroute from this machine' } else { Write-Log 'allowed: the portal can run ping and traceroute from this machine' }
+}
+
 # Hvert 2. minutt: full rapport hvis det er gått en time, eller hvis noen har trykket «Sjekk nå»
 function Invoke-Poll {
     $c = Read-Conf
@@ -896,6 +1040,7 @@ function Invoke-Poll {
     if ($web -and $r.Body -cmatch '(?m)^web_ok=([0-9]+-[0-9]+)\s*$' -and $web.StartsWith("@web $($Matches[1])`n")) { Complete-WebBatch }
     if ($r.Body -cmatch '(?m)^web=([01])\s*$') { Set-WebState $c $(if ($Matches[1] -eq '1') { 'on' } else { 'off' }) }
     if ($r.Body -cmatch '(?m)^action=([a-f0-9]{16}) ([a-z]+) ([a-z0-9:-]+) ([0-9]{10})\s*$') { Start-Action $c $Matches[1] $Matches[2] $Matches[3] ([long]$Matches[4]) }
+    if ($r.Body -cmatch '(?m)^diag=([a-f0-9]{16} [A-Za-z0-9._: -]+?)\s*$') { if (Add-DiagOrder $c $Matches[1]) { Start-DiagSession } }
     if ($r.Body -match '(?m)^run=1\s*$') { Write-Log 'the portal asked for a new check'; Invoke-Run; return }
     Update-Self $c $r.Body
 }
@@ -966,8 +1111,8 @@ function Write-Seal($c, [string]$name, [string]$text) {
     $o = New-Object IO.MemoryStream
     $hb = [Text.Encoding]::ASCII.GetBytes("$head $mac`n"); $o.Write($hb, 0, $hb.Length); $o.Write($blob, 0, $blob.Length)
     $to = Join-Path $PullDir "out\$name"
-    [IO.File]::WriteAllBytes("$to.new", $o.ToArray())
-    Move-Item -Path "$to.new" -Destination $to -Force
+    [IO.File]::WriteAllBytes("$to.$PID", $o.ToArray())   # en nettverkstest kan skrive samtidig
+    Move-Item -Path "$to.$PID" -Destination $to -Force
 }
 
 function Invoke-PullPoll($c) {
@@ -977,7 +1122,7 @@ function Invoke-PullPoll($c) {
     } catch { Set-Content -Path $ErrFile -Encoding UTF8 -Value ('{0} the listener could not be started: {1}' -f [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(), $_.Exception.Message) }
     $last = Get-LastRun
     try { Add-WebQueue $c } catch { Write-Log "web traffic: $($_.Exception.Message)" }
-    Write-Seal $c 'status' ((Get-Heartbeat $c $last) + (Get-WebQueue $c))
+    Write-Seal $c 'status' ((Get-Heartbeat $c $last) + (Get-DiagPub) + (Get-WebQueue $c))
     $age = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $last
     $go = $age -ge $Interval
     $flag = Join-Path $PullDir 'spool\run'
@@ -986,7 +1131,7 @@ function Invoke-PullPoll($c) {
         Remove-Item -Path $flag -Force -ErrorAction SilentlyContinue
         Write-Log 'the portal asked for a new check'; $go = $true
     }
-    if ($go) { Invoke-Run; Write-Seal $c 'status' ((Get-Heartbeat $c (Get-LastRun)) + (Get-WebQueue $c)) }
+    if ($go) { Invoke-Run; Write-Seal $c 'status' ((Get-Heartbeat $c (Get-LastRun)) + (Get-DiagPub) + (Get-WebQueue $c)) }
 }
 
 # Oppdatering portalen har levert til lytteren. Alt sjekkes på nytt her, med en nøkkel lytteren ikke har. $true = installert
@@ -998,7 +1143,7 @@ function Update-FromPortal($c) {
         if ((Get-Item $in).Length -gt 2097152) { throw 'unknown format' }
         [byte[]]$all = [IO.File]::ReadAllBytes($in)
         $nl = [Array]::IndexOf($all, [byte]10)
-        if ($nl -lt 1 -or $nl -gt 300) { throw 'unknown format' }
+        if ($nl -lt 1 -or $nl -gt 400) { throw 'unknown format' }
         $line = [Text.Encoding]::ASCII.GetString($all, 0, $nl)
         # En handling i stedet for en oppdatering: LPC1 id handling verdi utløper mac
         if ($line -cmatch '^LPC1 ([a-f0-9]{16}) ([a-z]+) ([a-z0-9:-]+) ([0-9]{10}) ([a-f0-9]{64})$') {
@@ -1006,6 +1151,13 @@ function Update-FromPortal($c) {
             if ((Get-Hex (Get-Mac (Get-PullKey $c 'act') ([Text.Encoding]::ASCII.GetBytes($line.Substring(0, $line.LastIndexOf(' ')))))) -cne $a[4]) { Write-Log 'refused an action: wrong key'; return $false }
             if ("$($a[1]) $($a[2])" -cmatch '^web (on|off)$') { if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -le [long]$a[3]) { Set-WebState $c $a[2] }; return $false }
             Start-Action $c $a[0] $a[1] $a[2] ([long]$a[3])
+            return $false
+        }
+        # En nettverkstest: LPC1 id ping|trace antall mål utløper mac
+        if ($line -cmatch '^LPC1 ([a-f0-9]{16} (ping|trace) [0-9]{1,2} [A-Za-z0-9._:-]{1,253} [0-9]{10}) ([a-f0-9]{64})$') {
+            $q = $Matches[1]; $m = $Matches[3]
+            if ((Get-Hex (Get-Mac (Get-PullKey $c 'act') ([Text.Encoding]::ASCII.GetBytes("LPC1 $q")))) -cne $m) { Write-Log 'refused a network test: wrong key'; return $false }
+            if (Add-DiagOrder $c $q) { Start-DiagSession }
             return $false
         }
         if ($line -cnotmatch '^LPU1 ([0-9]{1,6}) windows ([0-9]{1,7}) ([0-9]{1,5}) ([0-9]{1,5}) ([a-f0-9]{64})$') { throw 'unknown format' }
@@ -1082,8 +1234,8 @@ function Invoke-InstallPull {
     if ((Test-Path $ConfFile) -and -not (Select-String -Path $ConfFile -Pattern '^PULL=1' -Quiet)) { Write-Log 'the agent that contacted the portal from this machine is replaced (delete the old one in Security -> Agents)' }
     if ($SignKeyFile) { $xml = Get-Content -Path $SignKeyFile -Raw; [void](Get-SignFp $xml); Set-Content -Path $SignXml -Value $xml -Encoding UTF8 }
     if ($PSCommandPath -and ((Resolve-Path $PSCommandPath).Path -ne $Script)) { Copy-Item -Path $PSCommandPath -Destination $Script -Force }
-    $c['ACTIONS'] = Get-OldActions; $c['WEB'] = Get-OldWeb
-    Set-Content -Path $ConfFile -Encoding UTF8 -Value @('PULL', 'ID', 'PORT', 'ALLOW', 'SECRET', 'ACTIONS', 'WEB' | ForEach-Object { "$_=" + $c[$_] })
+    $c['ACTIONS'] = Get-OldActions; $c['WEB'] = Get-OldWeb; $c['DIAG'] = Get-OldTests
+    Set-Content -Path $ConfFile -Encoding UTF8 -Value @('PULL', 'ID', 'PORT', 'ALLOW', 'SECRET', 'ACTIONS', 'WEB', 'DIAG' | ForEach-Object { "$_=" + $c[$_] })
     Remove-Item -Path $LastRun, $ErrFile -Force -ErrorAction SilentlyContinue
     Set-Listener $c
     Write-Seal $c 'status' (Get-Heartbeat $c 0)
@@ -1224,6 +1376,7 @@ function Register-AgentTask {
     Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($every, $boot) -Principal $principal -Settings $settings -Description 'Sends security status to Link Portal (full report every hour, "Check now" within 2 min)' -Force | Out-Null
 }
 
+function Get-OldTests { if ((Test-Path $ConfFile) -and (Select-String -Path $ConfFile -Pattern '^DIAG=block' -Quiet)) { return 'block' }; return '' }
 function Get-OldWeb { if ((Test-Path $ConfFile) -and (Select-String -Path $ConfFile -Pattern '^WEB=block' -Quiet)) { return 'block' }; return '' }
 # Valget om handlinger beholdes ved reinstallasjon
 function Get-OldActions { if ((Test-Path $ConfFile) -and (Select-String -Path $ConfFile -Pattern '^ACTIONS=1' -Quiet)) { return '1' }; return '0' }
@@ -1255,7 +1408,7 @@ function Invoke-Install {
     if ($token -notmatch '^[a-f0-9]{64}$') { throw 'got no token from the portal' }
 
     if ($PSCommandPath -and ((Resolve-Path $PSCommandPath).Path -ne $Script)) { Copy-Item -Path $PSCommandPath -Destination $Script -Force }
-    Set-Content -Path $ConfFile -Encoding UTF8 -Value @("URL=$base", "TOKEN=$token", ('INSECURE=' + $(if ($Insecure) { 1 } else { 0 })), ('CA_SHA256=' + $CaSha256.ToUpper()), ('ACTIONS=' + (Get-OldActions)), ('WEB=' + (Get-OldWeb)))
+    Set-Content -Path $ConfFile -Encoding UTF8 -Value @("URL=$base", "TOKEN=$token", ('INSECURE=' + $(if ($Insecure) { 1 } else { 0 })), ('CA_SHA256=' + $CaSha256.ToUpper()), ('ACTIONS=' + (Get-OldActions)), ('WEB=' + (Get-OldWeb)), ('DIAG=' + (Get-OldTests)))
 
     Remove-Listener   # hvis portalen koblet til agenten før
     Register-AgentTask
@@ -1267,6 +1420,7 @@ function Invoke-Install {
 function Invoke-Uninstall {
     try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop } catch { }
     try { Unregister-ScheduledTask -TaskName $ActTask -Confirm:$false -ErrorAction Stop } catch { }
+    try { Unregister-ScheduledTask -TaskName $DiagTask -Confirm:$false -ErrorAction Stop } catch { }
     Remove-Listener
     if (Test-Path $Dir) { Remove-Item -Path $Dir -Recurse -Force }
     Write-Host 'linkportal-agent: removed (delete it in Security -> Agents too)'
@@ -1279,6 +1433,8 @@ try {
     elseif ($Poll)      { Invoke-Poll }
     elseif ($Actions)   { Set-Actions $Actions }
     elseif ($Web)       { Set-Web $Web }
+    elseif ($Tests)     { Set-Tests $Tests }
+    elseif ($DoTests)   { Invoke-DiagSession }
     elseif ($Do)        { Invoke-Action $Do }
     elseif ($Setup)     { $c = Read-Conf; if ($c['PULL'] -eq '1') { Set-Listener $c }; Register-AgentTask; Write-Log 'scheduled task updated' }
     else                { Invoke-Run }
