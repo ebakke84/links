@@ -17,12 +17,13 @@
 #   linkportal-agent --poll       (the timer) send if an hour has passed or the portal asks for it
 #   linkportal-agent --print      show the report without sending
 #   linkportal-agent --uninstall  remove the agent
+#   linkportal-agent --actions on|off  let the portal install security updates and restart this machine (off by default)
 # For servers that cannot reach the portal, the portal can connect to the agent instead: choose it under Add agent and run
 # the install file from there (--install --pull). The agent then listens on one TCP port and never calls the portal.
 set -uo pipefail
 umask 077
 
-readonly AGENT_VERSION=14
+readonly AGENT_VERSION=16
 readonly CONF=/etc/linkportal-agent.conf
 readonly CAFILE=/etc/linkportal-agent-ca.crt   # portalens egen CA (--tls selfsigned) – brukes bare av agenten
 readonly SIGNPEM=/etc/linkportal-agent-sign.pem # offentlig nøkkel som oppdateringer må være signert med (festet)
@@ -41,7 +42,7 @@ readonly PULL_SOCKET=/etc/systemd/system/linkportal-agent-listen.socket
 readonly PULL_SERVICE=/etc/systemd/system/linkportal-agent-listen@.service
 
 URL="" KEY="" TOKEN="" INSECURE=0 ALLOW_HTTP=0 CA="" SIGN_FP="" MODE=run
-PULL=0 PULL_ID="" PORT="" ALLOW="" SECRET="" SIGN_PEM=""
+PULL=0 PULL_ID="" PORT="" ALLOW="" SECRET="" SIGN_PEM="" ACTIONS=0 DO=()
 
 die()  { echo "linkportal-agent: $*" >&2; [[ -d ${STATE:-/nonexistent} ]] && printf '%s %s\n' "$(date +%s)" "$*" > "$STATE/last-error" 2>/dev/null; exit 1; }
 info() { echo "linkportal-agent: $*"; }
@@ -68,6 +69,8 @@ while (($#)); do
         --setup)     MODE=setup ;;
         --print)     MODE=print ;;
         --status)    MODE=status ;;
+        --actions)   MODE=actions; DO=("${2-}"); shift ;;
+        --do)        MODE=do; DO=("${2-}" "${3-}" "${4-}"); (($# > 3)) || die "--do is only used by the agent itself"; shift 3 ;;   # startes av agenten selv (take_action)
         --url)       URL=${2-}; shift ;;
         --key)       KEY=${2-}; shift ;;
         --insecure)  INSECURE=1 ;;
@@ -79,7 +82,7 @@ while (($#)); do
         --port)      PORT=${2-}; shift ;;
         --allow)     ALLOW=${2-}; shift ;;
         --sign-pem)  SIGN_PEM=${2-}; shift ;;
-        -h|--help)   sed -n '2,23p' "$0" 2>/dev/null; exit 0 ;;
+        -h|--help)   sed -n '2,24p' "$0" 2>/dev/null; exit 0 ;;
         *) die "unknown option: $1" ;;
     esac
     shift
@@ -124,7 +127,7 @@ load_conf() {
     [[ -r $CONF ]] || die "missing $CONF – run with --install"
     local k v
     while IFS='=' read -r k v; do
-        case $k in URL) URL=$v ;; TOKEN) TOKEN=$v ;; INSECURE) INSECURE=$v ;; ALLOW_HTTP) ALLOW_HTTP=$v ;;
+        case $k in URL) URL=$v ;; TOKEN) TOKEN=$v ;; INSECURE) INSECURE=$v ;; ALLOW_HTTP) ALLOW_HTTP=$v ;; ACTIONS) ACTIONS=$v ;;
             PULL) PULL=$v ;; ID) PULL_ID=$v ;; PORT) PORT=$v ;; ALLOW) ALLOW=$v ;; SECRET) SECRET=$v ;; esac
     done < "$CONF"
     if [[ $PULL == 1 ]]; then
@@ -170,7 +173,8 @@ collect_meta() {
     fi
     local stamp=/var/lib/apt/periodic/update-success-stamp
     [[ -f $stamp ]] && echo "lists_updated=$(stat -c %Y "$stamp")"
-    [[ -f /var/log/apt/history.log ]] && echo "last_upgrade=$(stat -c %Y /var/log/apt/history.log)"
+    if [[ -f /var/log/apt/history.log ]]; then echo "last_upgrade=$(stat -c %Y /var/log/apt/history.log)"
+    elif ! have dpkg-query && have rpm; then echo "last_upgrade=$(T 60 rpm -qa --qf '%{INSTALLTIME}\n' 2>/dev/null | sort -n | tail -1)"; fi
 }
 
 collect_packages() {
@@ -183,6 +187,17 @@ collect_packages() {
     fi
 }
 
+# Ventende oppdateringer i apt: navn, nå, ny, sikkerhet(0/1)
+apt_pending() {
+    LC_ALL=C T 120 apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null | awk '
+        /^Inst / {
+            name=$2; cur=""; rest=$0
+            if ($3 ~ /^\[/) { cur=$3; gsub(/[\[\]]/, "", cur) }
+            i=index(rest, "("); paren=substr(rest, i+1); split(paren, p, " ")
+            new=p[1]; sec=(paren ~ /-security|Debian-Security|security\./) ? 1 : 0
+            print name "\t" cur "\t" new "\t" sec "\t\t\t"
+        }'
+}
 collect_updates() {
     echo "@updates"
     if have apt-get; then
@@ -194,14 +209,7 @@ collect_updates() {
             step "apt-get update"
             T 120 apt-get update -qq -o DPkg::Lock::Timeout=10 >/dev/null 2>&1 && touch "$stamp" 2>/dev/null
         fi
-        LC_ALL=C T 120 apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null | awk '
-            /^Inst / {
-                name=$2; cur=""; rest=$0
-                if ($3 ~ /^\[/) { cur=$3; gsub(/[\[\]]/, "", cur) }
-                i=index(rest, "("); paren=substr(rest, i+1); split(paren, p, " ")
-                new=p[1]; sec=(paren ~ /-security|Debian-Security|security\./) ? 1 : 0
-                print name "\t" cur "\t" new "\t" sec "\t\t\t"
-            }'
+        apt_pending
     elif have dnf || have yum; then
         local pm ref=(); pm=$(have dnf && echo dnf || echo yum)
         [[ ${FRESH:-0} == 1 && $pm == dnf ]] && ref=(--refresh)   # «Check now»: hent ferske metadata
@@ -243,6 +251,112 @@ collect_users() {
     done < <(T 20 getent passwd)
 }
 
+# Automatiske oppdateringer: innstillingene slik systemet selv leser dem, når det sist kjørte, og hva som ble installert.
+# Setter AUTO_ST (pass|fail) og AUTO_WHY, som herdingssjekken bruker.
+AUTO_ST="" AUTO_WHY=""
+av() { local v; v=$(clean "${2-}"); [[ -n $v ]] || return 0; printf '%s\t%s\n' "$1" "${v:0:200}"; }
+apt_val()  { sed -nE "s/^$1 \"(.*)\";\$/\1/Ip" <<<"$AUTO_CFG" | tail -1; }
+apt_list() { sed -nE "s/^$1::[^ ]* \"(.*)\";\$/\1/Ip" <<<"$AUTO_CFG" | grep . | head -40; }
+ini_val()  { # ini_val FIL SEKSJON NØKKEL
+    awk -v s="[$2]" -v k="$3" '/^[ \t]*\[/ {gsub(/[ \t\r]/, ""); on = ($0 == s); next}
+        on && /^[ \t]*[^#; \t]/ {i = index($0, "="); if (!i) next; n = substr($0, 1, i - 1); gsub(/[ \t]/, "", n); if (n == k) {v = substr($0, i + 1); gsub(/^[ \t]+|[ \t\r]+$/, "", v)}} END {print v}' "$1" 2>/dev/null
+}
+sysd() { have systemctl && [[ -d /run/systemd/system ]]; }
+# Når en timer sist gikk og går neste gang, og om tjenesten den starter feilet
+timer_info() {
+    sysd || return 0
+    local t; av timer "$1"
+    av timer_enabled "$(T 5 systemctl is-enabled "$1" 2>/dev/null)"; av timer_active "$(T 5 systemctl is-active "$1" 2>/dev/null)"
+    t=$(T 5 systemctl show "$1" -p NextElapseUSecRealtime --value 2>/dev/null); [[ -n $t && $t != n/a ]] && av next "$(date -d "$t" +%s 2>/dev/null)"
+    [[ -f /var/lib/systemd/timers/stamp-$1 ]] && av triggered "$(stat -c %Y "/var/lib/systemd/timers/stamp-$1")"
+    t=$(T 5 systemctl show "${1%.timer}.service" -p Result --value 2>/dev/null); [[ -n $t && $t != success ]] && av error "${1%.timer}.service: $t"
+    return 0
+}
+timer_on() { ! sysd || { out_has '^(enabled|static)' systemctl is-enabled "$1" && out_has '^active' systemctl is-active "$1"; }; }
+
+collect_auto() {
+    echo "@auto"
+    if have apt-config; then auto_apt
+    elif have dnf || have yum; then auto_dnf
+    else av tool unknown; fi
+    # Omstart som alt er bestilt (shutdown -r KLOKKESLETT, som unattended-upgrades bruker)
+    if grep -qs '^MODE=reboot' /run/systemd/shutdown/scheduled; then av reboot_at "$(sed -n 's/^USEC=\([0-9]*\)[0-9]\{6\}$/\1/p' /run/systemd/shutdown/scheduled)"; fi
+}
+
+auto_apt() {
+    local AUTO_CFG inst=0 on every x id=${OS_ID^} U=Unattended-Upgrade
+    AUTO_CFG=$(T 10 apt-config dump 2>/dev/null)
+    av tool unattended-upgrades
+    [[ -x /usr/bin/unattended-upgrade ]] && inst=1
+    on=$(apt_val APT::Periodic::Enable); every=$(apt_val APT::Periodic::Unattended-Upgrade)
+    av installed $inst; av enable "${on:-1}"; av every "${every:-0}"; av lists_every "$(apt_val APT::Periodic::Update-Package-Lists)"
+    while IFS= read -r x; do   # samme utskifting som unattended-upgrades gjør
+        x=${x//'${distro_id}'/$id}; x=${x//'${distro_codename}'/${VERSION_CODENAME:-}}; av origin "$x"
+    done < <(apt_list $U::Allowed-Origins; apt_list $U::Origins-Pattern)
+    while IFS= read -r x; do av exclude "$x"; done < <(apt_list $U::Package-Blacklist)
+    while IFS= read -r x; do av only "$x"; done < <(apt_list $U::Package-Whitelist); av only_strict "$(apt_val $U::Package-Whitelist-Strict)"
+    av reboot "$(apt_val $U::Automatic-Reboot)"; av reboot_time "$(apt_val $U::Automatic-Reboot-Time)"; av reboot_users "$(apt_val $U::Automatic-Reboot-WithUsers)"
+    av on_shutdown "$(apt_val $U::InstallOnShutdown)"; av remove_kernels "$(apt_val $U::Remove-Unused-Kernel-Packages)"; av remove_deps "$(apt_val $U::Remove-Unused-Dependencies)"
+    av mail "$(apt_val $U::Mail)"; av mail_when "$(apt_val $U::MailReport)"
+    timer_info apt-daily-upgrade.timer
+
+    # Siste fullførte kjøring, og feil i den siste kjøringen
+    local log=/var/log/unattended-upgrades/unattended-upgrades.log s=/var/lib/apt/periodic/unattended-upgrades-stamp
+    [[ -f $s ]] && av last_run "$(stat -c %Y "$s")"
+    [[ -f $log ]] && av error "$(tail -n 400 "$log" | awk '/ INFO Starting unattended/ {e = ""} / ERROR / {if (e == "") e = $0} END {print e}' | sed -E 's/^([0-9-]+ [0-9:]+),[0-9]+ ERROR /\1 /')"
+    # Hva som faktisk er installert automatisk, samlet per dag (apt lager én transaksjon per pakke)
+    if ((inst)); then
+        local d n p
+        { zcat -f /var/log/apt/history.log.1.gz; cat /var/log/apt/history.log; } 2>/dev/null | awk '
+            /^Start-Date: / {day = $2; tm = $3; mine = 0}
+            /^Commandline: / {mine = ($0 ~ /^Commandline: ([^ ]*python3? )?([^ ]*\/)?unattended-upgrade( |$)/)}
+            mine && /^(Upgrade|Install): / {
+                sub(/^[A-Za-z]+: /, ""); gsub(/\([^)]*\)/, ""); k = split($0, a, ",")
+                for (i = 1; i <= k; i++) {gsub(/[ \t]/, "", a[i]); sub(/:.*/, "", a[i]); if (a[i] != "" && !((day, a[i]) in seen)) {seen[day, a[i]] = 1; if (!(day in c)) o[++m] = day; c[day]++; t[day] = tm; l[day] = l[day] (l[day] == "" ? "" : ", ") a[i]}}
+            }
+            END {for (i = m; i > 0 && i > m - 10; i--) print o[i] " " t[o[i]] "\t" c[o[i]] "\t" substr(l[o[i]], 1, 290)}' \
+        | while IFS=$'\t' read -r d n p; do printf 'done\t%s\t%s\tunattended-upgrades\t%s\n' "$(date -d "$d" +%s 2>/dev/null)" "$n" "$p"; done
+    fi
+
+    AUTO_ST=fail
+    if ((!inst)); then AUTO_WHY="unattended-upgrades is not installed"
+    elif [[ ${on:-1} =~ ^0+$ ]]; then AUTO_WHY="turned off with APT::Periodic::Enable \"0\""
+    elif [[ ${every:-0} =~ ^0+[smhd]?$ ]]; then AUTO_WHY="unattended-upgrades is not enabled"
+    elif ! timer_on apt-daily-upgrade.timer; then AUTO_WHY="apt-daily-upgrade.timer is not running"
+    elif [[ -z $(apt_list $U::Allowed-Origins; apt_list $U::Origins-Pattern) ]]; then AUTO_WHY="no package sources are allowed"
+    else AUTO_ST=pass AUTO_WHY="unattended-upgrades"; fi
+}
+
+auto_dnf() {
+    local tool="" conf="" unit="" u apply
+    if have dnf5 && [[ -e /usr/lib/systemd/system/dnf5-automatic.timer || -e /usr/lib/systemd/system/dnf-automatic.timer ]]; then tool=dnf5-automatic
+    elif [[ -e /usr/bin/dnf-automatic || -e /etc/dnf/automatic.conf ]]; then tool=dnf-automatic
+    elif [[ -e /etc/yum/yum-cron.conf ]]; then tool=yum-cron conf=/etc/yum/yum-cron.conf; fi
+    if [[ -z $tool ]]; then av tool dnf-automatic; av installed 0; AUTO_ST=fail AUTO_WHY="dnf-automatic is not installed"; return 0; fi
+    av tool "$tool"; av installed 1
+    if [[ -z $conf ]]; then for u in /etc/dnf/automatic.conf /etc/dnf/dnf5-plugins/automatic.conf /usr/share/dnf5/dnf5-plugins/automatic.conf; do [[ -f $u ]] && { conf=$u; break; }; done; fi
+    apply=$(ini_val "$conf" commands apply_updates)
+    # Egne timere overstyrer innstillingen (dnf-automatic-install installerer alltid, de to andre aldri)
+    if sysd; then
+        for u in dnf-automatic-install.timer dnf5-automatic.timer dnf-automatic.timer dnf-automatic-download.timer dnf-automatic-notifyonly.timer yum-cron.service; do
+            out_has '^enabled' systemctl is-enabled "$u" && { unit=$u; break; }
+        done
+    fi
+    case $unit in dnf-automatic-install.timer) apply=yes ;; dnf-automatic-download.timer|dnf-automatic-notifyonly.timer) apply=no ;; esac
+    av apply "${apply:-no}"; av download "$(ini_val "$conf" commands download_updates)"
+    u=$(ini_val "$conf" commands upgrade_type); [[ -n $u ]] || u=$(ini_val "$conf" commands update_cmd)
+    av type "${u:-default}"; av reboot "$(ini_val "$conf" commands reboot)"
+    av exclude "$(ini_val "$conf" base exclude)"; av exclude "$(ini_val "$conf" base excludepkgs)"
+    for u in /etc/dnf/dnf.conf /etc/yum.conf; do [[ -f $u && ! -L $u ]] && { av exclude "$(ini_val "$u" main exclude)"; av exclude "$(ini_val "$u" main excludepkgs)"; }; done
+    [[ $(ini_val "$conf" emitters emit_via) == *email* ]] && av mail "$(ini_val "$conf" email email_to)"
+    if [[ $unit == *.timer ]]; then timer_info "$unit"
+    elif [[ -n $unit ]]; then av timer "$unit"; av timer_enabled enabled; av timer_active "$(T 5 systemctl is-active "$unit" 2>/dev/null)"; fi
+    AUTO_ST=fail
+    if [[ -z $unit ]]; then AUTO_WHY="$tool is installed, but no timer is enabled"
+    elif [[ ! $apply =~ ^(yes|true|1|on)$ ]]; then AUTO_WHY="$tool only downloads or notifies (apply_updates = no)"
+    else AUTO_ST=pass AUTO_WHY=$tool; fi
+}
+
 check() { printf '%s\t%s\t%s\n' "$1" "$2" "$(clean "${3-}")"; }
 
 collect_checks() {
@@ -271,13 +385,7 @@ collect_checks() {
     fi
 
     # Automatiske sikkerhetsoppdateringer
-    if have apt-config; then
-        if [[ -e /usr/bin/unattended-upgrade ]] && out_has '^APT::Periodic::Unattended-Upgrade "(1|always)";' apt-config dump; then check auto_updates pass "unattended-upgrades"
-        else check auto_updates fail "unattended-upgrades is not enabled"; fi
-    elif have systemctl; then
-        if out_has '^enabled' systemctl is-enabled dnf-automatic.timer dnf-automatic-install.timer; then check auto_updates pass "dnf-automatic"
-        else check auto_updates fail "dnf-automatic is not enabled"; fi
-    fi
+    if [[ -n $AUTO_ST ]]; then check auto_updates "$AUTO_ST" "$AUTO_WHY"; fi   # satt av collect_auto
 
     # Kontoer
     local x
@@ -295,6 +403,52 @@ collect_checks() {
     # Diskkryptering (bare til info)
     if have lsblk && out_has '^crypt$' lsblk -rno TYPE; then check disk_encryption pass "LUKS"
     else check disk_encryption info "no encrypted disks"; fi
+}
+
+# Drift: følger med i livstegnet hvert minutt, så portalen kan varsle uten å vente på neste rapport
+health() {
+    echo "load=$(awk '{print $1","$2}' /proc/loadavg),$(nproc 2>/dev/null || echo 1)"
+    awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {a=$2} /^SwapTotal:/ {s=$2} /^SwapFree:/ {f=$2}
+        END {if (t > 0) printf "mem=%d,%d,%d\n", (t-a)*100/t, t/1024, (s > 0 ? (s-f)*100/s : 0)}' /proc/meminfo
+    # Lokale disker (nettverksdisker kan henge). Samme enhet montert flere steder tas med én gang.
+    { T 5 df -PkTl 2>/dev/null; echo "@inodes"; T 5 df -Pil 2>/dev/null; } | awk '
+        /^@inodes/ {ino=1; next}
+        /^Filesystem/ {next}
+        !ino {m=$7; for (i=8; i<=NF; i++) m=m " " $i
+            if (m != "/" && $2 ~ /^(tmpfs|devtmpfs|squashfs|overlay|efivarfs|iso9660|udf|ramfs|fuse.*|nsfs|autofs)$/) next
+            if (m ~ /^\/(proc|sys|dev|run|snap)\// || m ~ /[|]/ || $4+$5 <= 0 || ($1 in dev)) next
+            dev[$1]=1; o[++n]=m; size[m]=$4+$5; used[m]=$4; next}
+        {m=$6; for (i=7; i<=NF; i++) m=m " " $i; p=$5; sub(/%/, "", p); inode[m]=(p ~ /^[0-9]+$/ ? p : 0)}
+        END {for (i=1; i<=n && i<=12; i++) print "disk=" o[i] "|" size[o[i]] "|" used[o[i]] "|" (inode[o[i]]+0)}'
+    if sysd; then echo "failed=$(T 5 systemctl list-units --state=failed --plain --no-legend --no-pager 2>/dev/null | awk '{print $1}' | head -15 | paste -sd, -)"; fi
+    if [[ -S /var/run/docker.sock ]] && have docker; then
+        T 8 docker ps -a --format '{{.Names}}|{{.State}}|{{.Status}}' 2>/dev/null | awk -F'|' '
+            {n++; if ($2 == "running") r++; why = ""
+             if ($2 == "restarting" || $2 == "dead") why = $2; else if ($3 ~ /\(unhealthy\)/) why = "unhealthy"
+             if (why != "" && b++ < 15) print "cbad=" $1 "|" why}
+            END {print "ctr=" (r+0) "," (n+0)}'
+    fi
+    if grep -qs '^MODE=reboot' /run/systemd/shutdown/scheduled; then sed -n 's/^USEC=\([0-9]*\)[0-9]\{6\}$/reboot_at=\1/p' /run/systemd/shutdown/scheduled; fi
+    if actions_on; then echo "actions=1"; else echo "actions=0"; fi
+    if [[ -s $STATE/action ]]; then echo "act=$(head -c 400 "$STATE/action" | tr -d '\r\n')"; fi
+    return 0
+}
+
+# Containere (docker). Aldri miljøvariabler, etiketter eller kommandoer – der ligger det ofte passord.
+collect_containers() {
+    [[ -S /var/run/docker.sock ]] && have docker || return 0
+    echo "@containers"
+    local ids d; ids=$(T 15 docker ps -aq 2>/dev/null | head -200); [[ -n $ids ]] || return 0
+    d=$(mktemp -d)
+    T 15 docker ps -a --format '{{.Names}}	{{.Ports}}' > "$d/ports" 2>/dev/null
+    # shellcheck disable=SC2086
+    T 30 docker inspect --type container --format '{{.Image}}	{{.Name}}	{{.Config.Image}}	{{.State.Status}}	{{if .State.Health}}{{.State.Health.Status}}{{end}}	{{.RestartCount}}	{{.HostConfig.RestartPolicy.Name}}	{{.State.ExitCode}}	{{.State.StartedAt}}	{{.State.FinishedAt}}	{{index .Config.Labels "com.docker.compose.project"}}	{{index .Config.Labels "org.opencontainers.image.version"}}' $ids > "$d/c" 2>/dev/null
+    cut -f1 "$d/c" | sort -u | while read -r i; do T 10 docker image inspect --format '{{.Id}}	{{join .RepoDigests ","}}	{{.Created}}	{{.Os}}/{{.Architecture}}' "$i" 2>/dev/null; done > "$d/i"
+    awk -F'\t' -v OFS='\t' '
+        FILENAME == ARGV[1] {ports[$1] = $2; next}
+        FILENAME == ARGV[2] {dig[$1] = $2; made[$1] = $3; next}
+        {n = $2; sub(/^\//, "", n); gsub(/<no value>/, ""); print n, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, substr($1, 8, 12), dig[$1], made[$1], substr(ports[n], 1, 190)}' "$d/ports" "$d/i" "$d/c"
+    rm -rf "$d"
 }
 
 # Agentens egen logg (journalen til tjenesten, siste 80 linjer), så den kan leses i Security → Agents.
@@ -316,7 +470,9 @@ build_report() {
     step "packages";     collect_packages
     step "updates (apt/dnf – may take a couple of minutes)"; collect_updates
     step "ports";        collect_ports
+    step "containers";   collect_containers
     step "users";        collect_users
+    step "automatic updates"; collect_auto
     step "hardening";    collect_checks
     collect_log
 }
@@ -375,6 +531,7 @@ heartbeat() { # livstegn: versjon, oppstart, siste rapport, siste feil
     if [[ -s $STATE/last-error ]]; then echo "error=$(head -c 300 "$STATE/last-error" | tr -d '\r\n')"; fi
     echo "transport=$(transport)"
     if [[ -s $SIGNPEM ]]; then echo "sign=pinned $(sign_fp "$SIGNPEM")"; else echo "sign=none"; fi
+    health
 }
 
 # Hvert minutt: send rapport hvis det er gått en time, eller hvis noen har trykket «Sjekk nå» i portalen
@@ -397,8 +554,84 @@ do_poll() {
         printf '%s %s\n' "$(date +%s)" "contact with the portal failed (HTTP $HTTP_CODE)${HTTP_BODY:+: ${HTTP_BODY:0:200}}" > "$STATE/last-error"
         return 0
     fi
+    local ln; ln=$(sed -n 's/^action=//p' <<<"$HTTP_BODY" | head -1)
+    # shellcheck disable=SC2086
+    if [[ $ln =~ ^[a-f0-9]{16}\ [a-z]+\ [a-z0-9:-]+\ [0-9]{10}$ ]]; then take_action $ln; fi
     if grep -qx 'run=1' <<<"$HTTP_BODY"; then info "the portal asked for a new check"; FRESH=1 do_run; return; fi
     self_update "$HTTP_BODY"
+}
+
+# ---------------------------------------------------------------------------
+#  Handlinger fra portalen (av som standard)
+# ---------------------------------------------------------------------------
+# Slås på her på maskinen med «linkportal-agent --actions on». Portalen kan ikke slå det på selv.
+# Bare disse faste handlingene finnes, og ingenting fra portalen blir noen gang kjørt som en kommando:
+#   security          installer ventende sikkerhetsoppdateringer
+#   reboot now|TT:MM  start på nytt (maskinens egen tid)
+#   cancel            avbryt en bestilt omstart
+# Godtas bare over HTTPS med sjekket sertifikat, eller når portalen kobler til (da er handlingen signert med agentens nøkkel).
+actions_on() { [[ $ACTIONS == 1 ]] && [[ $(transport) =~ ^(https|https-pinned|portal)$ ]]; }
+do_actions() {
+    load_conf
+    case $1 in on|off) ;; *) die "use --actions on or --actions off" ;; esac
+    if [[ $1 == on && ! $(transport) =~ ^(https|https-pinned|portal)$ ]]; then
+        die "actions need HTTPS with a verified certificate (now: $(transport)) – reinstall with the command under Add agent"
+    fi
+    local t; t=$(mktemp "$CONF.XXXXXX"); chmod 600 "$t"
+    { grep -v '^ACTIONS=' "$CONF"; echo "ACTIONS=$([[ $1 == on ]] && echo 1 || echo 0)"; } > "$t" && mv "$t" "$CONF"
+    if [[ $1 == on ]]; then info "actions are on: the portal can install security updates and restart this machine. Turn off with: sudo linkportal-agent --actions off"
+    else info "actions are off: the portal can only read from this machine"; fi
+}
+act_state() { mkdir -p "$STATE"; printf '%s %s %s %s\n' "$1" "$2" "$(date +%s)" "$(clean "${3-}" | cut -c1-280)" > "$STATE/action.new" && mv "$STATE/action.new" "$STATE/action"; }
+# take_action ID HANDLING VERDI UTLØPER – sjekk, husk ID-en (så samme bestilling aldri kjøres to ganger) og start
+take_action() {
+    local id=$1 kind=$2 arg=$3 exp=$4 done=$STATE/actions-done
+    [[ $id =~ ^[a-f0-9]{16}$ && $exp =~ ^[0-9]{10}$ && "$kind $arg" =~ ^(security\ -|cancel\ -|reboot\ (now|([01][0-9]|2[0-3]):[0-5][0-9]))$ ]] || { info "ignored an unknown action from the portal"; return 0; }
+    actions_on || { info "refused an action from the portal: actions are off on this machine"; return 0; }
+    grep -qsx "$id" "$done" && return 0
+    if have systemctl && systemctl is-active --quiet linkportal-agent-action.service 2>/dev/null; then return 0; fi   # én om gangen; portalen spør igjen
+    { tail -n 200 "$done" 2>/dev/null; echo "$id"; } > "$done.new" && mv "$done.new" "$done"
+    if (( $(date +%s) > exp )); then act_state "$id" failed "the request was too old when it reached the machine (is the clock right?)"; return 0; fi
+    info "action from the portal: $kind $arg"
+    act_state "$id" running "started"
+    # Egen enhet, så den ikke stoppes sammen med dette minuttets kjøring
+    if ! { sysd && systemd-run --quiet --no-block --collect --unit=linkportal-agent-action -p RuntimeMaxSec=3h "$BIN" --do "$id" "$kind" "$arg" >/dev/null 2>&1; }; then
+        setsid nohup "$BIN" --do "$id" "$kind" "$arg" >/dev/null 2>&1 9>&- < /dev/null &
+    fi
+}
+# Kjøres av take_action i egen enhet
+do_action() {
+    load_conf
+    local id=$1 kind=$2 arg=$3 log=$STATE/action.log rc=0 n=0
+    case $kind in
+        security)
+            local pk=()
+            if have apt-get; then
+                export DEBIAN_FRONTEND=noninteractive
+                timeout 300 apt-get update -qq -o DPkg::Lock::Timeout=120 > "$log" 2>&1
+                mapfile -t pk < <(apt_pending | awk -F'\t' '$4 == 1 {print $1}' | grep -E '^[a-z0-9][a-z0-9+.:-]*$')
+                n=${#pk[@]}
+                # Eksisterende konfigurasjonsfiler beholdes, og ingenting fjernes
+                if ((n)); then timeout 7200 apt-get -y -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --no-remove install --only-upgrade -- "${pk[@]}" >> "$log" 2>&1 < /dev/null; rc=$?; fi
+            elif have dnf; then n=-1; timeout 7200 dnf -y --refresh upgrade --security > "$log" 2>&1 < /dev/null; rc=$?
+            elif have yum; then n=-1; timeout 7200 yum -y update --security > "$log" 2>&1 < /dev/null; rc=$?
+            else act_state "$id" failed "no supported package manager"; return 0; fi
+            chmod 600 "$log"
+            if ((rc)); then act_state "$id" failed "$(grep -E '^(E|Error|Feil):' "$log" | head -1 | cut -c1-200 | grep . || echo "the package manager ended with status $rc") – see $log"
+            else
+                local r=""; if [[ -f /var/run/reboot-required ]] || { have needs-restarting && ! T 30 needs-restarting -r >/dev/null 2>&1; }; then r=" – restart needed"; fi
+                if ((n == 0)); then act_state "$id" ok "no security updates were waiting$r"
+                elif ((n < 0)); then act_state "$id" ok "security updates installed$r"
+                else act_state "$id" ok "$n security updates installed$r"; fi
+            fi ;;
+        reboot)
+            local m; m=$(shutdown -r "$([[ $arg == now ]] && echo +1 || echo "$arg")" "Link Portal" 2>&1) && act_state "$id" ok "$([[ $arg == now ]] && echo "restarts in one minute" || echo "restart booked for $arg")" || act_state "$id" failed "$m" ;;
+        cancel)
+            shutdown -c >/dev/null 2>&1; act_state "$id" ok "the booked restart was cancelled" ;;
+    esac
+    info "action $kind: $(cut -d' ' -f2,4- "$STATE/action")"
+    [[ $kind == security ]] && FRESH=1 do_run
+    return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -528,6 +761,13 @@ pull_update() {
     local d v=0 ls lg lp mac line="" why="" re='^LPU1 ([0-9]{1,6}) linux ([0-9]{1,7}) ([0-9]{1,5}) ([0-9]{1,5}) ([a-f0-9]{64})$'
     d=$(mktemp -d); timeout 20 head -c 2097152 "$in" > "$d/m"; rm -f "$in"
     IFS= read -r line < <(head -c 300 "$d/m" | tr -d '\0')
+    # En handling i stedet for en oppdatering: LPC1 id handling verdi utløper mac
+    if [[ $line =~ ^LPC1\ ([a-f0-9]{16})\ ([a-z]+)\ ([a-z0-9:-]+)\ ([0-9]{10})\ ([a-f0-9]{64})$ ]]; then
+        local a1=${BASH_REMATCH[1]} a2=${BASH_REMATCH[2]} a3=${BASH_REMATCH[3]} a4=${BASH_REMATCH[4]} a5=${BASH_REMATCH[5]}
+        pull_pads "$(pull_key act)" "$d/k"
+        if [[ $(printf '%s' "${line% *}" | pull_hmac "$d/k") == "$a5" ]]; then take_action "$a1" "$a2" "$a3" "$a4"; else info "refused an action: wrong key"; fi
+        rm -rf "$d"; return 1
+    fi
     if [[ ! $line =~ $re ]]; then why="unknown format"
     else
         v=$((10#${BASH_REMATCH[1]})) ls=${BASH_REMATCH[2]} lg=${BASH_REMATCH[3]} lp=${BASH_REMATCH[4]} mac=${BASH_REMATCH[5]}
@@ -692,7 +932,8 @@ do_install_pull() {
         install -m 0644 -o root -g root "$SIGN_PEM" "$SIGNPEM"
     fi
     install -m 0750 -o root -g root "$0" "$BIN"
-    printf 'PULL=1\nID=%s\nPORT=%s\nALLOW=%s\nSECRET=%s\n' "$PULL_ID" "$PORT" "$ALLOW" "$SECRET" > "$CONF"
+    ACTIONS=$(sed -n 's/^ACTIONS=\([01]\)$/\1/p' "$CONF" 2>/dev/null)   # beholdes ved reinstallasjon
+    printf 'PULL=1\nID=%s\nPORT=%s\nALLOW=%s\nSECRET=%s\nACTIONS=%s\n' "$PULL_ID" "$PORT" "$ALLOW" "$SECRET" "${ACTIONS:-0}" > "$CONF"
     chmod 600 "$CONF"; rm -f "$CAFILE"
     mkdir -p "$STATE"; rm -f "$STATE/last-run" "$STATE/last-error"
     local u; u=$(setup_units) || exit 1
@@ -788,7 +1029,8 @@ do_install() {
     head -1 "$tmp" | grep -q bash || die "the downloaded agent does not look right"
     verify_signed "$tmp" "$URL/agent/linkportal-agent.sh" || { rm -f "$tmp"; die "the downloaded agent is not signed with the pinned key – not installed"; }
     install -m 0750 -o root -g root "$tmp" "$BIN"; rm -f "$tmp"
-    printf 'URL=%s\nTOKEN=%s\nINSECURE=%s\nALLOW_HTTP=%s\n' "$URL" "$TOKEN" "$INSECURE" "$ALLOW_HTTP" > "$CONF"
+    ACTIONS=$(sed -n 's/^ACTIONS=\([01]\)$/\1/p' "$CONF" 2>/dev/null)   # beholdes ved reinstallasjon
+    printf 'URL=%s\nTOKEN=%s\nINSECURE=%s\nALLOW_HTTP=%s\nACTIONS=%s\n' "$URL" "$TOKEN" "$INSECURE" "$ALLOW_HTTP" "${ACTIONS:-0}" > "$CONF"
     chmod 600 "$CONF"
     remove_listener   # hvis portalen koblet til agenten før
     info "installed: $BIN, $CONF and $(setup_units)"
@@ -812,6 +1054,7 @@ do_status() {
     if ((PULL)); then echo "Agent        : v$AGENT_VERSION, the portal connects to TCP port $PORT${ALLOW:+ (only from $ALLOW)}"
     else echo "Agent        : v$AGENT_VERSION, portal $URL ($(transport))"; fi
     echo "Signing      : $( [[ -s $SIGNPEM ]] && echo "pinned key $(sign_fp "$SIGNPEM" || echo ?)" || echo "no key pinned – updates are not signature-checked")"
+    echo "Actions      : $(actions_on && echo "on – the portal can install security updates and restart this machine" || echo "off – the portal can only read")"
     if have systemctl && [[ -d /run/systemd/system ]]; then
         echo "Timer        : $(systemctl is-enabled linkportal-agent.timer 2>&1) / $(systemctl is-active linkportal-agent.timer 2>&1)"
         echo "Next         : $(systemctl show linkportal-agent.timer -p NextElapseUSecRealtime --value 2>/dev/null)"
@@ -836,6 +1079,8 @@ do_status() {
 
 case $MODE in
     status)    do_status ;;
+    actions)   do_actions "${DO[0]}" ;;
+    do)        do_action "${DO[@]}" ;;
     install)   do_install ;;
     uninstall) do_uninstall ;;
     print)     build_report ;;

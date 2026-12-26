@@ -6,9 +6,14 @@
 //   - herdingssjekker, OS uten støtte, ventende omstart
 declare(strict_types=1);
 require_once __DIR__ . '/vuln.php';
+require_once __DIR__ . '/agent_auto.php';
+require_once __DIR__ . '/agent_health.php';
+require_once __DIR__ . '/agent_docker.php';
+require_once __DIR__ . '/agent_changes.php';
+require_once __DIR__ . '/agent_actions.php';
 
 const AGENT_VERSION_MIN   = 1;
-const AGENT_LATEST        = 14;                // agentene oppdaterer seg selv når portalen har en nyere versjon
+const AGENT_LATEST        = 16;                // agentene oppdaterer seg selv når portalen har en nyere versjon
 const AGENT_ONLINE_SEC    = 3 * 3600;          // rapporterer hver time – borte etter 3 t uten rapport (agenter før v2)
 const AGENT_CONTACT_SEC   = 10 * 60;           // spør hvert minutt – borte etter 10 min uten kontakt
 const AGENT_MAX_REPORT    = 8 * 1024 * 1024;
@@ -22,7 +27,7 @@ const AGENT_CHECKS = [
                             'Linux: enable ufw/nftables. Windows: enable Windows Firewall for all profiles.'],
     'ssh_root'          => ['SSH allows root login with a password', 'high', 'Set “PermitRootLogin prohibit-password” or “no” in sshd_config.'],
     'ssh_password'      => ['SSH allows password login', 'medium', 'Use keys and set “PasswordAuthentication no”.'],
-    'auto_updates'      => ['Automatic security updates are off', 'low', 'Install and enable unattended-upgrades (Debian/Ubuntu) or dnf-automatic.'],
+    'auto_updates'      => ['Automatic security updates are off', 'low', 'Debian/Ubuntu: install unattended-upgrades, run “dpkg-reconfigure unattended-upgrades”, and check that APT::Periodic::Enable is not 0. RHEL: enable dnf-automatic.timer with apply_updates = yes.'],
     'uid0'              => ['Several accounts with full root access (UID 0)', 'critical', 'Only “root” should have UID 0. Remove or change the other accounts.'],
     'empty_password'    => ['Accounts without a password', 'critical', 'Set a password or lock the accounts (passwd -l).'],
     'insecure_services' => ['Insecure services listening (telnet, FTP, rsh)', 'high', 'Turn off the services and use SSH/SFTP.'],
@@ -111,16 +116,24 @@ function agents_request_check(array $ids): void {
 function agent_contact_save(array $a, string $raw, string $ip): void {
     $id = (string)$a['id'];
     $in = [];
-    foreach (explode("\n", substr($raw, 0, 2048)) as $l) if (preg_match('/^(version|boot|last_run|error|transport|sign)=(.*)$/', trim($l), $m)) $in[$m[1]] = str_cut($m[2], 300);
+    foreach (explode("\n", substr($raw, 0, 8192)) as $l) if (preg_match('/^(version|boot|last_run|error|transport|sign|actions|act|reboot_at)=(.*)$/', trim($l), $m)) $in[$m[1]] = str_cut($m[2], 330);
     $old = agent_contact($id);
     $c = ['t' => time(), 'ip' => $ip, 'version' => (int)($in['version'] ?? 0), 'boot' => (int)($in['boot'] ?? 0),
           'last_run' => (int)($in['last_run'] ?? 0), 'error' => (string)($in['error'] ?? ''), 'transport' => (string)($in['transport'] ?? ''),
-          'sign' => preg_match('/^(pinned [A-F0-9]{64}|none)$/', (string)($in['sign'] ?? '')) ? (string)$in['sign'] : ''];
+          'sign' => preg_match('/^(pinned [A-F0-9]{64}|none)$/', (string)($in['sign'] ?? '')) ? (string)$in['sign'] : '',
+          'actions' => ($in['actions'] ?? '') === '1', 'reboot_at' => (int)($in['reboot_at'] ?? 0)];
+    if ($h = health_parse(substr($raw, 0, 8192))) $c['h'] = $h;
     $name = agent_display($a);
     if ($old && $c['boot'] && $old['boot'] && abs($c['boot'] - $old['boot']) > 120) lplog('agent', 'info', "$name has restarted", ['id' => $id]);
     if ($old && $old['t'] < time() - AGENT_CONTACT_SEC) lplog('agent', 'ok', "$name is in contact again after " . round((time() - $old['t']) / 60) . ' min', ['id' => $id]);
     if ($c['error'] !== '' && $c['error'] !== ($old['error'] ?? '')) lplog('agent', 'warn', "$name reported an error: " . preg_replace('/^\d+ /', '', $c['error']), ['id' => $id]);
-    @file_put_contents(data_file('agents/' . $id . '.contact.json'), json_encode($c, JSON_UNESCAPED_UNICODE), LOCK_EX);
+    @file_put_contents(data_file('agents/' . $id . '.contact.json'), json_encode($c, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE), LOCK_EX);
+    // Historikk, endringer og svar på handlinger skal aldri kunne stoppe livstegnet
+    try {
+        if ($h) health_sample($id, $h);
+        chg_add($id, chg_contact($old, $c));
+        if (isset($in['act'])) act_ack($a, $in['act']);
+    } catch (Throwable $e) { lplog_throttled("ops:$id", 3600, 'agent', 'err', "Health data from $name could not be saved: " . $e->getMessage()); }
 }
 function agent_contact(string $id): ?array {
     if (!preg_match('/^[a-f0-9]{12}$/', $id)) return null;
@@ -195,7 +208,7 @@ function agent_delete(string $id): void {
     agents_update(function ($d) use ($id) { unset($d['agents'][$id]); return $d; });
     @unlink(data_file(agent_file($id)));
     @unlink(data_file('agents/' . $id . '.sum.json'));
-    foreach (['.contact.json', '.pull.json', '.pull.lock'] as $x) @unlink(data_file('agents/' . $id . $x));
+    foreach (['.contact.json', '.pull.json', '.pull.lock', '.hist.json', '.calc.json', '.changes.json', '.action.json'] as $x) @unlink(data_file('agents/' . $id . $x));
     unaccept_prefix('agt:' . $id . ':');
     require_once __DIR__ . '/sec_core.php';
     sec_forget('agent', $id);
@@ -218,19 +231,22 @@ function agent_display(array $a): string { return ($a['name'] ?? '') !== '' ? $a
 //    @ports       proto \t adresse \t port \t prosess
 //    @users       navn \t admin(0/1) \t aktiv(0/1) \t detaljer
 //    @checks      id \t pass|fail|info|na \t detaljer
+//    @containers  navn \t image \t tilstand \t helse \t … (fra v16, aldri miljøvariabler)
 //    @log         tidspunkt \t melding   (agentens egen logg, siste linjer – fra v11)
 // =====================================================================
 function agent_parse_report(string $raw): array {
     $raw = str_replace("\r", '', $raw);
     if (!str_starts_with($raw, 'LPAGENT ')) throw new RuntimeException('Unknown report format', 400);
-    $limits = ['packages' => 30000, 'updates' => 3000, 'ports' => 3000, 'users' => 2000, 'checks' => 200, 'meta' => 200, 'log' => 120];
+    $limits = ['packages' => 30000, 'updates' => 3000, 'ports' => 3000, 'users' => 2000, 'checks' => 200, 'meta' => 200, 'log' => 120, 'auto' => 200, 'containers' => 200];
     $cols = ['packages' => ['name', 'version', 'source', 'source_version', 'extra'],
              'updates'  => ['id', 'current', 'new', 'security', 'severity', 'title', 'cves'],
              'ports'    => ['proto', 'address', 'port', 'process'],
              'users'    => ['name', 'admin', 'enabled', 'detail'],
              'checks'   => ['id', 'status', 'detail'],
-             'log'      => ['ts', 'msg']];
-    $r = ['meta' => [], 'packages' => [], 'updates' => [], 'ports' => [], 'users' => [], 'checks' => [], 'log' => []];
+             'log'      => ['ts', 'msg'],
+             'auto'     => ['key', 'value', 'count', 'by', 'title'],
+             'containers' => ['name', 'image', 'state', 'health', 'restarts', 'policy', 'exit', 'started', 'finished', 'project', 'version', 'imgid', 'digests', 'made', 'ports']];
+    $r = ['meta' => [], 'packages' => [], 'updates' => [], 'ports' => [], 'users' => [], 'checks' => [], 'log' => [], 'auto' => [], 'containers' => []];
     $sec = null;
     foreach (explode("\n", $raw) as $i => $line) {
         if ($i === 0) { $r['format'] = (int)substr($line, 8); continue; }
@@ -245,7 +261,7 @@ function agent_parse_report(string $raw): array {
         $f = explode("\t", $line);
         $row = [];
         if ($sec === 'log') $f = [$f[0], implode(' ', array_slice($f, 1))];   // tab i meldingen
-        foreach ($cols[$sec] as $j => $c) $row[$c] = str_cut(trim((string)($f[$j] ?? '')), in_array($c, ['title', 'detail', 'msg'], true) ? 300 : 200);
+        foreach ($cols[$sec] as $j => $c) $row[$c] = str_cut(trim((string)($f[$j] ?? '')), in_array($c, ['title', 'detail', 'msg', 'digests'], true) ? 300 : 200);
         if ($sec === 'log') {   // kontrolltegn ut, og skjul noe som ligner en hemmelighet også her (eldre/egne agenter)
             $row['msg'] = (string)preg_replace(['/[\x00-\x08\x0b-\x1f\x7f]/', '/((?:token|key|secret|pass(?:word)?)[=:] ?|bearer )[^ &"]+/i'], ['', '$1***'], $row['msg']);
         }
@@ -263,6 +279,8 @@ function agent_store_report(array $agent, array $rep, string $ip): void {
     $old = agent_data($id) ?? [];
     $data = array_merge($old, ['report' => $rep, 'received' => time(), 'ip' => $ip, 'processing' => true]);
     agent_save_data($id, $data);
+    try { chg_add($id, isset($old['report']['meta']) ? chg_diff($old['report'], $rep) : [['os', 'First report from the agent']]); }
+    catch (Throwable $e) { lplog_throttled("chg:$id", 3600, 'agent', 'err', 'Changes could not be saved: ' . $e->getMessage(), ['id' => $id]); }
     agents_update(function ($d) use ($id, $rep, $ip, $agent) {
         if (!isset($d['agents'][$id])) return $d;
         $m = $rep['meta'];
@@ -642,6 +660,7 @@ function agent_process(string $id): void {
     write_json('agents/' . $id . '.sum.json', [
         'f' => array_map(fn($f) => [$f['key'], $f['severity']], array_values($find)),
         'updates_security' => $secUpd, 'updates_total' => $allUpd, 'eol' => $eol,
+        'auto' => ($au = agent_auto($r)) ? array_intersect_key($au, array_flip(['state', 'label', 'why', 'what', 'reboot_short', 'last'])) : null,
         'os_name' => $m['os_name'] ?? '', 'reboot' => ($m['reboot_required'] ?? '0') === '1',
     ]);
     $ag = agents_conf()['agents'][$id] ?? ['hostname' => $id];

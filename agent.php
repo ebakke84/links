@@ -40,7 +40,7 @@ try {
         $agent = preg_match('/^Bearer\s+([a-f0-9]{64})$/i', trim($auth), $m) ? agent_by_token(strtolower($m[1])) : null;
         if (!$agent) { lplog_throttled("agent401:$ip", 3600, 'agent', 'warn', "Unknown or revoked agent from $ip"); agent_out(401, 'error=unknown or revoked agent – enrol again'); }
         agent_contact_save($agent, $raw, $ip);
-        agent_out(200, 'run=' . (agent_check_pending($agent) ? 1 : 0) . "\nlatest=" . agent_latest_offered());
+        agent_out(200, 'run=' . (agent_check_pending($agent) ? 1 : 0) . "\nlatest=" . agent_latest_offered() . (($al = act_line((string)$agent['id'])) !== '' ? "\naction=$al" : ''));
     }
 
     if ($a === 'report') {

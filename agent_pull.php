@@ -206,12 +206,14 @@ function pull_collect(string $id): string {
         // Oppdatering: når agenten har svart med denne nøkkelen og kjører en eldre versjon enn den portalen tilbyr
         $offer = agent_latest_offered(); $have = $st['ok'] ? (int)($c['version'] ?? 0) : 0; $body = '';
         if ($have && $offer > $have && ($st['upd'] !== $offer || $st['upd_at'] < $now - PULL_UPD_RETRY)) $body = pull_update_body($a, $offer);
+        $upd = $body !== '';
+        if (!$upd) $body = act_pull_body($id, $a['pull']['secret']);   // en bestilt handling
         $err = '';
         try {
             $r = pull_talk($a, $run, (int)$st['have'], $body);
             $st['ok'] = $now;
             if ($run) { $st['run'] = $req; $st['run_at'] = $now; }
-            if ($body !== '') { $st['upd'] = $offer; $st['upd_at'] = $now; }
+            if ($upd) { $st['upd'] = $offer; $st['upd_at'] = $now; }
             if ($r['status']) {
                 if ($r['status'][0] !== $st['st_ts']) { $st['st_ts'] = $r['status'][0]; $st['st_at'] = $now; }
                 if ($st['st_at'] > $now - PULL_STALE) agent_contact_save($a, $r['status'][1], '');

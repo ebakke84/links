@@ -2,6 +2,23 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.36.0 – 2026-12-25
+
+- **Server health** (`Security & EOL → Agents → a machine → Health`): disks, inodes, memory, load or CPU, failed services and containers with problems, measured every minute, with curves for the last 7 days. The portal works out when a disk will be full at the current pace. You are notified when a problem has lasted 5 minutes and when it is solved, and it shows under *Needs a look* on the Overview. Warnings you already know about can be ignored per machine.
+- **Containers** (`Agents → Containers`): every Docker container on all machines, with state, restarts, ports and image. Once a day the portal asks the public registries whether the same tag has a newer version. Environment variables and labels are never collected.
+- **What changed** (`Agents → What changed`, and on each machine): a timeline of packages, open ports, users, containers, services, restarts, hardening and system, made by comparing every report with the one before.
+- **Actions:** install security updates, restart now or at a chosen time, and cancel a booked restart. Off by default, and can only be turned on locally on each machine (`sudo linkportal-agent --actions on`). The agent accepts only these fixed actions, and only over HTTPS with a verified certificate or when the portal connects to the agent. Everything is logged.
+- **Fix:** the *Hardening* and *Users* cards were wider than the screen on phones.
+- All agents get version 16.
+
+## 1.35.0 – 2026-12-25
+
+- **Automatic updates on each agent** (`Security & EOL → Agents → a machine → Automatic updates`): whether the machine patches itself, what it installs (security only, everything, other sources), when, what is left out, and whether it reboots by itself and at what time. The machine list has a new column with the same in short.
+- Shows whether it really happens: the last completed run, the last error, a restart that is already scheduled, and what was installed the last ten days with updates. All the settings the agent read are listed at the bottom.
+- Covers unattended-upgrades (Debian/Ubuntu), dnf-automatic and yum-cron (RHEL family), and Windows Update with settings from group policy, Intune (MDM), WSUS and the machine itself. The portal only reads the settings and changes nothing.
+- The hardening check *Automatic security updates* is stricter. It used to say OK when `APT::Periodic::Enable` was 0, when the timer was stopped, or when dnf-automatic only downloaded. Some machines may therefore get a new finding (low).
+- All agents get version 15.
+
 ## 1.34.0 – 2026-12-25
 
 - **The portal can connect to the agent** (`Security & EOL → Agents → Add agent → The portal connects to the agent`): for servers that cannot reach the portal. The agent listens on one TCP port, the firewall where the server is forwards the port to it (NAT), and the portal connects every minute. Everything works as for other agents: reports, *Check now*, the agent log, online status and signed updates. You download one install file per server, so the server needs no contact with the portal.

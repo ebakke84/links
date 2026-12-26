@@ -1,5 +1,6 @@
 <?php
 // Sikkerhet › Agenter (inkluderes fra security.php)
+    require_once __DIR__ . '/agent-ops.php';
     $base = (($_SERVER['HTTPS'] ?? '') === 'on' || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https' ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? 'portal');
     $ago = function (?int $ts): string {
         if (!$ts) return 'never';
@@ -107,6 +108,8 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
 </div>
 <?php endif; ?>
 <?php if (!$pull || $d): // ikke satt opp ennå: ingenting å vise under ?>
+<nav class="seg subnav ops-jump" aria-label="On this page"><a href="#health">Health</a><a href="#actions">Actions</a><a href="#funn">Findings</a><a href="#auto">Updates</a><?php if (!empty($rp['containers'])): ?><a href="#containers">Containers</a><?php endif; ?><a href="#changes">What changed</a></nav>
+<?php ops_health_card($ag, $contact); ops_actions_card($ag, $contact, $d); ?>
 
 <div class="sev-tiles">
   <?php foreach (VULN_SEVERITIES as $s): ?>
@@ -161,6 +164,44 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
 </div>
 
 <?= accepted_section($acc, 'agents', $hid) ?>
+
+<?php ops_changes_card($ag); ops_containers_card($ag, $rp); ?>
+<?php $au = agent_auto($rp); $isW = ($ag['os_family'] ?? '') === 'windows'; if ($d): ?>
+<div class="card" id="auto">
+  <h2>Automatic updates <?php if ($au): ?><span class="tag <?= AUTO_TAG[$au['state']] ?>"><?= h($au['label']) ?></span><?php endif; ?> <?= help($isW
+    ? 'What Windows Update is set to do on this machine, read from policy, MDM and the machine’s own settings. Another tool (RMM, for example) can also install updates without it showing here as a setting, but what it installs through Windows Update shows in the list. Antivirus definitions are left out.'
+    : 'What the machine is set to do by itself, as the system reads the settings. The list shows what was actually installed by the automatic job, not what you upgraded by hand. The portal only reads this and changes nothing.') ?></h2>
+  <?php if (!$au): ?><p class="muted small">Needs agent v15. The agent updates itself, and the settings come with the next report.</p>
+  <?php else: ?>
+  <?php foreach ($au['why'] as $w): ?><p class="flash <?= $au['state'] === 'unknown' ? '' : 'warn' ?> small"><?= h($w) ?></p><?php endforeach; ?>
+  <?php foreach ($au['notes'] as $w): ?><p class="muted small"><?= h($w) ?></p><?php endforeach; ?>
+  <dl class="agent-meta auto-meta">
+    <div><dt>What is <?= in_array($au['state'], ['on', 'warn'], true) ? 'installed' : 'set up' ?></dt><dd><?= h($au['what'] ?: '–') ?><?php if ($isW): foreach ($au['what_list'] as $x): ?><br><span class="small muted"><?= h($x) ?></span><?php endforeach; endif; ?></dd></div>
+    <div><dt>When</dt><dd><?= h($au['when'] ?: '–') ?><?php if ($au['next'] && in_array($au['state'], ['on', 'warn', 'notify'], true)): ?><br><span class="small muted">next run <?= h(date('d.m H:i', $au['next'])) ?></span><?php endif; ?></dd></div>
+    <div><dt>Automatic reboot</dt><dd><?= h($au['reboot_text'] ?: '–') ?><?php if ($au['reboot_at'] > time()): ?><br><span class="tag warn">restarts <?= h(date('d.m H:i', $au['reboot_at'])) ?></span><?php elseif (($m['reboot_required'] ?? '0') === '1'): ?><br><span class="tag warn">reboot pending</span><?php endif; ?></dd></div>
+    <div><dt><?= $isW ? 'Last installed' : 'Last completed run' ?></dt><dd><?= $au['last'] ? h(date('d.m.Y H:i', $au['last'])) : '–' ?></dd></div>
+    <?php if ($au['exclude']): ?><div><dt>Never updated automatically</dt><dd class="mono small"><?= h(implode(', ', $au['exclude'])) ?></dd></div><?php endif; ?>
+    <?php if ($au['only']): ?><div><dt><?= $au['only_strict'] ? 'Only these packages' : 'Whitelist (not strict)' ?></dt><dd class="mono small"><?= h(implode(', ', $au['only'])) ?></dd></div><?php endif; ?>
+    <?php if ($au['mail'] !== ''): ?><div><dt>Reports by e-mail to</dt><dd><?= h($au['mail']) ?></dd></div><?php endif; ?>
+  </dl>
+  <h3><?= $isW ? 'Installed through Windows Update' : 'Installed automatically' ?></h3>
+  <?php if (!$au['done']): ?>
+  <p class="muted small"><?= in_array($au['tool'], ['dnf-automatic', 'dnf5-automatic', 'yum-cron'], true) ? 'The agent cannot tell automatic installations from manual ones on this system. “Last updated” at the top shows when a package was last installed.' : ($isW ? 'Nothing in the history.' : 'Nothing in the apt history for this month and the last.') ?></p>
+  <?php else: ?>
+  <table class="list admin auto-log"><tbody>
+    <?php foreach ($au['done'] as $x): $bad = !$x['ok']; ?>
+    <tr><td class="nowrap small"><?= $x['ts'] ? h(date('d.m.Y', $x['ts'])) : '–' ?></td>
+      <td class="nowrap small"><?= $bad ? '<span class="tag gone">failed</span>' : $x['n'] . ($isW ? ' update' : ' package') . ($x['n'] === 1 ? '' : 's') ?><?= $isW && $x['by'] !== '' ? '<br><span class="muted">' . h($x['by']) . '</span>' : '' ?></td>
+      <td class="small muted"><?= h($x['text']) ?></td></tr>
+    <?php endforeach; ?>
+  </tbody></table>
+  <?php endif; ?>
+  <details class="auto-raw"><summary>All settings the agent read</summary>
+    <table class="list admin"><tbody><?php foreach ($au['raw'] as [$k, $x]): ?><tr><td class="mono small"><?= h($k) ?></td><td class="mono small"><?= h(preg_match('/^(last_|next$|triggered|reboot_at)/', $k) && ctype_digit($x) ? date('d.m.Y H:i', (int)$x) : $x) ?></td></tr><?php endforeach; ?></tbody></table>
+  </details>
+  <?php endif; ?>
+</div>
+<?php endif; ?>
 
 <div class="agent-grid">
   <div class="card">
@@ -260,12 +301,18 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
   <form method="post" data-confirm="Delete <?= h(agent_display($ag)) ?> and all its data?"><?= csrf_field() ?><input type="hidden" name="a" value="agent_delete"><input type="hidden" name="t" value="agents"><?= $hid ?><button class="btn danger">Delete the agent</button></form>
 </div>
 
+<?php elseif (in_array($_GET['v'] ?? '', ['containers', 'changes'], true)): $vv = $_GET['v']; ?>
+<nav class="seg subnav"><a href="?t=agents">Machines</a><a href="?t=agents&amp;v=containers"<?= $vv === 'containers' ? ' class="on"' : '' ?>>Containers</a><a href="?t=agents&amp;v=changes"<?= $vv === 'changes' ? ' class="on"' : '' ?>>What changed</a></nav>
+<?php $vv === 'containers' ? ops_containers_page() : ops_changes_page(); ?>
+
 <?php else:
-    $list = agents_list();
+    $list = agents_list(); $hp = []; foreach (health_active() as [$hi, $hx]) $hp[$hi][] = $hx;
     $sum = agents_summary() ?? ['total' => 0, 'offline' => 0, 'security_updates' => 0, 'counts' => array_fill_keys(VULN_SEVERITIES, 0)];
     $key = agents_enroll_key();
     $adding = isset($_GET['add']) || !$list;
     $allowNow = agents_conf()['allow']; ?>
+<?php if ($list): ?><nav class="seg subnav"><a href="?t=agents" class="on">Machines</a><a href="?t=agents&amp;v=containers">Containers</a><a href="?t=agents&amp;v=changes">What changed</a></nav>
+<?php endif; ?>
 <?php if ($list): ?>
 <div class="sev-tiles">
   <?php foreach (VULN_SEVERITIES as $s): ?><div class="sev-tile sev-<?= $s ?>"><b><?= (int)$sum['counts'][$s] ?></b><span><?= VULN_SEV_NO[$s] ?></span></div><?php endforeach; ?>
@@ -280,17 +327,19 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
     <?php if (!$adding): ?><a class="btn primary small" href="?t=agents&amp;add=1"><svg class="i"><use href="#i-plus"/></svg> Add agent</a><?php endif; ?>
   </div>
   <table class="list admin agents tt" data-filter="Filter machines: name, OS, IP …">
-    <thead><tr><th>Machine</th><th>OS</th><th>IP</th><th>Last contact</th><th>Findings</th><th>Updates</th></tr></thead>
+    <thead><tr><th>Machine</th><th>OS</th><th>IP</th><th>Last contact</th><th>Findings</th><th>Updates</th><th>Automatic updates</th></tr></thead>
     <tbody>
     <?php foreach ($list as $ag): $dd = $ag['data'] ?? []; ?>
       <tr>
         <td><a href="?t=agents&amp;id=<?= h($ag['id']) ?>" class="agent-link"><span class="dot <?= $ag['online'] ? 'up' : (agent_is_pull($ag) && !$ag['contact'] ? 'warn' : 'down') ?>"></span><strong><?= h(agent_display($ag)) ?></strong></a>
-          <?php if (($ag['name'] ?? '') !== ''): ?><span class="muted small mono"> <?= h($ag['hostname']) ?></span><?php endif; ?><?php if (agent_is_pull($ag)): ?> <span class="tag" title="The portal connects to <?= h($ag['pull']['host'] . ' port ' . $ag['pull']['port']) ?>">portal connects</span><?php endif; ?></td>
+          <?php if (($ag['name'] ?? '') !== ''): ?><span class="muted small mono"> <?= h($ag['hostname']) ?></span><?php endif; ?><?php if (agent_is_pull($ag)): ?> <span class="tag" title="The portal connects to <?= h($ag['pull']['host'] . ' port ' . $ag['pull']['port']) ?>">portal connects</span><?php endif; ?><?php foreach (array_slice(array_filter($hp[$ag['id']] ?? [], fn($x) => !isset($ag['mute'][$x['k']])), 0, 3) as $x): ?><br><a class="small ops-lp <?= $x['l'] ?>" href="?t=agents&amp;id=<?= h($ag['id']) ?>#health"><?= h($x['txt']) ?></a><?php endforeach; ?></td>
         <td class="small"><?= h(($dd['os_name'] ?? '') ?: ($ag['os'] ?? '')) ?><?= !empty($dd['eol']) && $dd['eol']['ts'] < time() ? ' <span class="tag gone">unsupported</span>' : '' ?></td>
         <td class="mono small"><?php $tp = AGENT_TRANSPORT[$ag['transport'] ?? ''] ?? null; if ($tp && $tp[0] !== 'ok'): ?><span class="tag <?= $tp[0] ?>" title="<?= h($tp[2]) ?>"><?= h($tp[1]) ?></span> <?php endif; ?><?= h($ag['ip'] ?? '') ?><?php foreach (sec_assets() as $asx) if (($asx['agent_id'] ?? '') === $ag['id']) { if (!empty($asx['links']['net'])) echo ' <span class="src-b b-net" title="Also seen in the network scan">scan</span>'; break; } ?></td>
         <td data-v="<?= (int)$ag['contact'] ?>" class="small<?= $ag['online'] || (agent_is_pull($ag) && !$ag['contact']) ? '' : ' bad' ?>" title="Last report: <?= h($ago($ag['last_seen'] ?? 0)) ?>"><?= agent_is_pull($ag) && !$ag['contact'] ? 'not connected yet' : h($ago($ag['contact'])) ?><?= agent_check_pending($ag) ? ' <span class="tag warn">checking …</span>' : '' ?></td>
         <td class="nowrap" data-v="<?= array_sum(array_map(fn($s) => (int)$ag['counts'][$s] * [1, 100, 10000, 1000000][sev_rank($s) - 1], VULN_SEVERITIES)) ?>"><?php $any = false; foreach (VULN_SEVERITIES as $s): if (!$ag['counts'][$s]) continue; $any = true; ?><span class="vc-pill sev-<?= $s ?>"><b><?= (int)$ag['counts'][$s] ?></b> <?= VULN_SEV_NO[$s] ?></span> <?php endforeach; ?><?= $any ? '' : (agent_is_pull($ag) && !$ag['last_seen'] ? '–' : '<span class="vc-pill ok">None</span>') ?></td>
         <td class="small" data-v="<?= (int)($dd['updates_security'] ?? 0) * 100000 + (int)($dd['updates_total'] ?? 0) ?>"><?= (int)($dd['updates_security'] ?? 0) ?> sec. / <?= (int)($dd['updates_total'] ?? 0) ?><?= !empty($dd['reboot']) ? ' <span class="tag warn">reboot</span>' : '' ?></td>
+        <?php $au = $dd['auto'] ?? null; ?>
+        <td class="small" data-v="<?= $au ? ['off' => 1, 'notify' => 2, 'warn' => 3, 'unknown' => 4, 'on' => 5][$au['state']] : 0 ?>"><?php if ($au): ?><a href="?t=agents&amp;id=<?= h($ag['id']) ?>#auto" class="tag <?= AUTO_TAG[$au['state']] ?>" title="<?= h(implode(' ', $au['why']) ?: $au['what']) ?>"><?= h($au['state'] === 'notify' ? 'Manual' : $au['label']) ?></a><?= $au['reboot_short'] !== '' ? ' <span class="muted">' . h($au['reboot_short']) . '</span>' : '' ?><?php else: ?><span class="muted">–</span><?php endif; ?></td>
       </tr>
     <?php endforeach; ?>
     </tbody>
