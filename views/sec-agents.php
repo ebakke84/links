@@ -108,7 +108,7 @@ if ($asx): ?><a class="small" href="?t=enheter&amp;a=<?= h($asx['id']) ?>">Devic
 </div>
 <?php endif; ?>
 <?php if (!$pull || $d): // ikke satt opp ennå: ingenting å vise under ?>
-<nav class="seg subnav ops-jump" aria-label="On this page"><a href="#health">Health</a><a href="#actions">Actions</a><a href="#funn">Findings</a><a href="#auto">Updates</a><?php if (!empty($rp['containers'])): ?><a href="#containers">Containers</a><?php endif; ?><a href="#changes">What changed</a></nav>
+<nav class="seg subnav ops-jump" aria-label="On this page"><a href="#health">Health</a><a href="#actions">Actions</a><a href="#funn">Findings</a><a href="#auto">Updates</a><?php if (!empty($rp['containers'])): ?><a href="#containers">Containers</a><?php endif; ?><a href="#changes">What changed</a><?php if (wt_want($ag)): ?><a href="?t=traffic">Web traffic</a><?php endif; ?></nav>
 <?php ops_health_card($ag, $contact); ops_actions_card($ag, $contact, $d); ?>
 
 <div class="sev-tiles">

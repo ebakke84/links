@@ -518,6 +518,7 @@ const LOG_ACTIONS = [
     'meraki_save' => 'Meraki account saved', 'meraki_delete' => 'Meraki account removed', 'meraki_test' => 'Meraki account tested', 'meraki_settings' => 'Meraki settings saved',
     'vendor_save' => 'Vendor vulnerability settings saved', 'vendor_now' => 'Vendor vulnerabilities checked manually', 'mail_save' => 'E-mail settings saved', 'mail_test' => 'Test e-mail sent',
     'web_save' => 'Web services to check saved', 'web_now' => 'Web services checked manually', 'web_srv' => 'Server type saved',
+    'wt_set' => 'Web traffic turned on/off', 'wt_forget' => 'Web traffic numbers deleted', 'wt_save' => 'Web traffic settings saved', 'wt_geo' => 'Country database updated',
     'mon_maint_add' => 'Maintenance window added', 'mon_maint_delete' => 'Maintenance window removed',
     'mon_pick' => 'Services from the network scan added to monitoring', 'mon_settings' => 'Monitoring settings saved', 'mon_run' => 'Monitoring run manually',
 ];

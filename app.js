@@ -212,6 +212,14 @@ function toast(msg, type = 'ok', ms = 2600) {
   setInterval(tick, 4000);
 })();
 
+// Security → Web traffic: tallene for stolpen under pekeren vises over kurven
+document.querySelectorAll('[data-wt-chart]').forEach((c) => {
+  const out = c.querySelector('.wt-read'), base = out?.textContent;
+  c.addEventListener('pointerover', (e) => { const r = e.target.closest?.('.hit'); if (r && out) out.textContent = r.dataset.tip; });
+  c.addEventListener('focusin', (e) => { const r = e.target.querySelector?.('.hit'); if (r && out) out.textContent = r.dataset.tip; });
+  c.addEventListener('pointerleave', () => { if (out) out.textContent = base; });
+});
+
 // Security → Web services: velg alle eksterne, eller ingen
 document.querySelectorAll('[data-web-pick]').forEach((b) => b.addEventListener('click', () => {
   document.querySelectorAll('#web-pick input[type=checkbox]').forEach((c) => {
