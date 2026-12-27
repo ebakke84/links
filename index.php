@@ -86,12 +86,36 @@ page_head('Overview', '', $right, [
     <button type="button" id="dash-reset" class="ghost"><?= h(t('dash.reset')) ?></button>
     <button type="button" id="dash-done" class="primary"><?= icon('check') ?> <?= h(t('dash.done')) ?></button>
   </div>
-  <section id="attention" class="att" aria-label="Problems right now" hidden></section>
-  <div id="quick-launch" class="ql-dock" hidden></div>
+  <div id="front">
+  <section id="attention" class="att ok" data-f="att" aria-label="Status right now"<?= $vuln ? '' : ' hidden' ?>>
+    <div id="att-main"><div class="att-h"><span class="muted">Checking …</span></div></div>
+    <?php if ($vuln):
+      $agt = $vuln['agents']; $net = $vuln['net']; $some = array_sum($vuln['counts']) > 0;
+      $chip = fn(string $href, int $n, string $txt, string $cls = '') => '<a class="as-c ' . $cls . '" href="security.php?' . h($href) . '"><b>' . $n . '</b> ' . h($txt) . '</a>'; ?>
+    <div class="att-sec">
+      <a class="as-go" href="security.php"<?php if ($sec): ?> title="Security score <?= (int)$sec['score']['score'] ?>/100"<?php endif; ?>><?= icon('shield') ?> Security<?php if ($sec): ?> <span class="w-grade grade-<?= h($sec['score']['grade']) ?>"><?= h($sec['score']['grade']) ?></span><?php endif; ?></a>
+      <?php if ((!$net || (!$net['finished'] && !$net['running'])) && !$agt && !$some): ?><span class="muted"><?= h(t('vuln.never')) ?></span><?php else:
+        if ($sec && $sec['kev']) echo $chip('t=funn&kev=1', (int)$sec['kev'], 'actively exploited', 'bad');
+        foreach (VULN_SEVERITIES as $sv) if ($vuln['counts'][$sv]) echo $chip("t=funn&sev=$sv", (int)$vuln['counts'][$sv], strtolower(VULN_SEV_EN[$sv]), "sev-$sv");
+        if (!$some): ?><span class="muted"><?= h(t('vuln.none')) ?></span><?php endif;
+        if ($sec && $sec['overdue']) echo $chip('t=funn&overdue=1', (int)$sec['overdue'], 'overdue');
+        if ($naCounts['eol']) echo $chip('t=funn', (int)$naCounts['eol'], 'end of life');
+        if ($naCounts['fortinet']) echo $chip('t=funn&src=fortinet', (int)$naCounts['fortinet'], 'FortiOS');
+        if ($naCounts['unifi']) echo $chip('t=funn&src=unifi', (int)$naCounts['unifi'], 'UniFi');
+        if ($naCounts['meraki']) echo $chip('t=funn&src=meraki', (int)$naCounts['meraki'], 'Meraki');
+        if ($agt && $agt['offline']) echo $chip('t=agents', (int)$agt['offline'], 'agent' . ($agt['offline'] === 1 ? '' : 's') . ' offline', 'bad');
+        if ($agt && $agt['security_updates']) echo $chip('t=agents', (int)$agt['security_updates'], 'security updates');
+      endif; ?>
+    </div>
+    <?php endif; ?>
+  </section>
+  <div id="front-btn" class="fb-grid" data-f="btn" role="group" aria-label="Quick buttons" hidden></div>
+  <div id="quick-launch" class="ql-dock" data-f="ql" hidden></div>
+  <div data-f="cards">
   <div class="toolbar">
     <span class="tb-right">
       <span id="live-pill" class="live-pill" hidden><span class="lp-dot"></span><span id="live-pill-txt">LIVE</span></span>
-      <button type="button" id="dash-edit" class="edit-only" title="<?= h(t('dash.hint')) ?>"><?= icon('grid') ?> <?= h(t('dash.edit')) ?></button>
+      <button type="button" id="dash-edit" class="small" title="Choose what is on the front page, and in which order"><?= icon('grid') ?> <?= h(t('dash.edit')) ?></button>
     </span>
   </div>
   <div id="groups" class="dash">
@@ -148,52 +172,8 @@ page_head('Overview', '', $right, [
         </div>
       </div>
     </div>
-
-    <?php if ($vuln):
-      $net = $vuln['net']; $agt = $vuln['agents'];
-      $worst = null;
-      foreach (VULN_SEVERITIES as $sv) if ($vuln['counts'][$sv] > 0) { $worst = $sv; break; }
-      $never = (!$net || (!$net['finished'] && !$net['running'])) && !$agt;
-      $tileLink = 'security.php?t=funn'; ?>
-    <div class="w w-vuln<?= $worst ? ' worst-' . $worst : '' ?>" data-w="vuln">
-      <div class="w-head">
-        <span class="w-title"><?= icon('shield') ?> Needs Attention</span>
-        <?php if ($sec): ?><span class="w-grade grade-<?= h($sec['score']['grade']) ?>" title="Security score <?= (int)$sec['score']['score'] ?>/100"><?= h($sec['score']['grade']) ?></span><?php endif; ?>
-        <a class="w-go" href="security.php"><?= h(t('vuln.open')) ?> <?= icon('right') ?></a>
-      </div>
-      <?php if ($never): ?>
-        <p class="vuln-empty muted small"><?= h(t('vuln.never')) ?></p>
-      <?php else: ?>
-      <div class="vuln-tiles">
-        <?php foreach (VULN_SEVERITIES as $sv): ?>
-        <a class="vt sev-<?= $sv ?><?= $vuln['counts'][$sv] ? '' : ' zero' ?>" href="<?= h($tileLink) ?>&amp;sev=<?= $sv ?>"><b><?= (int)$vuln['counts'][$sv] ?></b><span><?= h(VULN_SEV_EN[$sv]) ?></span></a>
-        <?php endforeach; ?>
-      </div>
-      <div class="na-list">
-        <?php if ($naCounts['fortinet']): ?><a class="na-row" href="security.php?t=funn&amp;src=fortinet"><span class="dot warn"></span><span class="na-txt"><b><?= (int)$naCounts['fortinet'] ?></b> FortiOS NVD advisories</span><?= icon('right') ?></a><?php endif; ?>
-        <?php if ($naCounts['unifi']): ?><a class="na-row" href="security.php?t=funn&amp;src=unifi"><span class="dot chg"></span><span class="na-txt"><b><?= (int)$naCounts['unifi'] ?></b> UniFi firmware updates</span><?= icon('right') ?></a><?php endif; ?>
-        <?php if ($naCounts['meraki']): ?><a class="na-row" href="security.php?t=funn&amp;src=meraki"><span class="dot chg"></span><span class="na-txt"><b><?= (int)$naCounts['meraki'] ?></b> Meraki alerts / firmware</span><?= icon('right') ?></a><?php endif; ?>
-        <?php if ($naCounts['eol']): ?><a class="na-row" href="security.php?t=funn"><span class="dot warn"></span><span class="na-txt"><b><?= (int)$naCounts['eol'] ?></b> End-of-life notices</span><?= icon('right') ?></a><?php endif; ?>
-        <?php if ($sec && $sec['kev']): ?><a class="na-row bad" href="security.php?t=funn&amp;kev=1"><span class="dot down"></span><span class="na-txt"><b><?= (int)$sec['kev'] ?></b> CISA KEV actively exploited</span><?= icon('right') ?></a>
-        <?php elseif (!$worst): ?><a class="na-row ok" href="security.php"><span class="dot up"></span><span class="na-txt">0 CISA KEV · All clear</span><?= icon('right') ?></a><?php endif; ?>
-        <?php if ($agt && $agt['offline']): ?><a class="na-row bad" href="security.php?t=agents"><span class="dot down"></span><span class="na-txt"><b><?= (int)$agt['offline'] ?></b> agent<?= $agt['offline'] === 1 ? '' : 's' ?> offline</span><?= icon('right') ?></a><?php endif; ?>
-      </div>
-      <?php endif; ?>
-      <div class="vuln-foot small">
-        <?php if ($net): ?>
-          <a class="vf-src" href="security.php?t=net">
-            <?php if ($net['running']): ?><span class="dot wn pulse"></span><?= h(t('vuln.running')) ?>
-            <?php else: ?>Network: <?= h(scan_fmt_time($net['finished'], true)) ?><?= $net['hosts'] !== null ? ' · ' . (int)$net['hosts'] . ' hosts' : '' ?><?= $net['new'] ? ' · <b>+' . (int)$net['new'] . ' new</b>' : '' ?><?php endif; ?>
-          </a>
-        <?php endif; ?>
-        <?php if ($agt): ?>
-          <a class="vf-src" href="security.php?t=agents">Agents: <?= (int)$agt['total'] ?><?= $agt['security_updates'] ? ' · ' . (int)$agt['security_updates'] . ' updates' : '' ?></a>
-        <?php endif; ?>
-        <?php if ($sec && $sec['overdue']): ?><a class="vf-src" href="security.php?t=funn&amp;overdue=1"><?= (int)$sec['overdue'] ?> overdue</a><?php endif; ?>
-        <?php if ($vuln['accepted']): ?><span class="muted"><?= (int)$vuln['accepted'] ?> accepted</span><?php endif; ?>
-      </div>
-    </div>
-    <?php endif; ?>
+  </div>
+  </div>
   </div>
 </section>
 
@@ -599,5 +579,17 @@ page_head('Overview', '', $right, [
     <button type="button" class="ghost fd-close" id="sh-close" aria-label="Close"><?= icon('x') ?></button>
   </div>
   <div class="fd-body" id="sh-body"><div class="fw-skel"></div></div>
+</dialog>
+<dialog id="front-dlg" class="front-dlg" aria-labelledby="fr-h">
+  <div class="keys-head"><h2 id="fr-h">Customize the front page</h2><button type="button" class="icon ghost" id="fr-close" aria-label="Close"><?= icon('x') ?></button></div>
+  <p class="muted small">Applies to everyone who uses the portal. <span id="fr-saved" aria-live="polite"></span></p>
+  <h3>Sections</h3>
+  <ul class="fr-list" id="fr-sec"></ul>
+  <h3>Quick buttons</h3>
+  <ul class="fr-list" id="fr-btn"></ul>
+  <button type="button" class="small" id="fr-add"><?= icon('plus') ?> Add button</button>
+  <h3>Cards</h3>
+  <ul class="fr-list" id="fr-cards"></ul>
+  <div class="fr-foot"><button type="button" class="small fr-wide" id="fr-drag">Move and resize on the page</button><button type="button" class="small ghost" id="fr-reset">Reset everything</button><button type="button" class="primary" id="fr-done">Done</button></div>
 </dialog>
 <?php page_foot(['vendor/diff.min.js']);

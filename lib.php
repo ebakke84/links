@@ -194,19 +194,29 @@ function settings(bool $reload = false): array {
 function setting(string $k, $default = null) { return settings()[$k] ?? $default; }
 
 /** Forsidens widget-oppsett: rekkefølge, bredde (2–12 av 12 kolonner), høyde (px eller auto), kompakt og skjult. null = standardoppsett. */
+const FRONT_PARTS = ['att', 'btn', 'ql', 'cards'];
+/** Forsiden: items = kortene (null = standard), front = rekkefølgen på delene, hva som er skjult, og hurtigknappene (nøkler fra hurtigsøket). */
 function dash_clean($in): ?array {
-    if (!is_array($in) || !isset($in['items']) || !is_array($in['items'])) return null;
+    if (!is_array($in) || (!is_array($in['items'] ?? null) && !is_array($in['front'] ?? null))) return null;
     $out = []; $seen = [];
-    foreach (array_slice($in['items'], 0, 300) as $it) {
+    foreach (array_slice((array)($in['items'] ?? []), 0, 300) as $it) {
         if (!is_array($it) || !is_string($it['id'] ?? null)) continue;
         $id = str_cut(trim($it['id']), 160);
-        if ($id === '' || isset($seen[$id]) || !preg_match('/^(fgt|unifi|meraki|snmp|grp|status|vuln|vpn)(:|$)/', $id)) continue;
+        if ($id === '' || isset($seen[$id]) || !preg_match('/^(fgt|unifi|meraki|snmp|grp|status|vpn)(:|$)/', $id)) continue;
         $seen[$id] = true;
         $w = (int)($it['w'] ?? 6);
         $hgt = isset($it['hgt']) && $it['hgt'] !== null ? max(80, min(2000, (int)$it['hgt'])) : null;
         $out[] = ['id' => $id, 'w' => $w >= 2 && $w <= 12 ? $w : 6, 'c' => !empty($it['c']), 'h' => !empty($it['h']), 'hgt' => $hgt];
     }
-    return ['items' => $out];
+    $r = ['items' => is_array($in['items'] ?? null) ? $out : null];
+    if (is_array($f = $in['front'] ?? null)) {
+        $parts = fn($l) => array_values(array_unique(array_intersect(array_filter((array)$l, 'is_string'), FRONT_PARTS)));
+        $order = $parts($f['order'] ?? []);
+        $r['front'] = ['order' => array_merge($order, array_values(array_diff(FRONT_PARTS, $order))), 'off' => array_values(array_diff($parts($f['off'] ?? []), ['cards']))];
+        if (is_array($f['btn'] ?? null)) $r['front']['btn'] = array_slice(array_values(array_unique(array_filter($f['btn'],
+            fn($k) => is_string($k) && strlen($k) <= 200 && preg_match('/^(p|s|a|tool|ag|do|fl|mon|web|ln|site):[^\x00-\x1f<>"]*$/', $k)))), 0, 12);
+    }
+    return $r;
 }
 function save_settings(array $changes): void {
     update_json('settings.json', fn($s) => array_merge($s, $changes));
@@ -261,11 +271,8 @@ function label_groups(): array {
             'fgt.sessions'     => 'Sessions',
             'fgt.traffic'      => 'Traffic',
             'fgt.offline'      => 'Not responding to SNMP',
-            'vuln.title'       => 'Vulnerabilities',
             'vuln.none'        => 'No findings',
-            'vuln.running'     => 'Scanning …',
             'vuln.never'       => 'Not scanned yet',
-            'vuln.open'        => 'Open',
             'cmd.placeholder'  => 'Search machines, links, IPs, pages or actions …',
         ],
         'Monitor' => [
@@ -701,6 +708,7 @@ function page_head(string $title, string $nav = '', string $right = '', array $o
     $ver = function_exists('news_latest') ? news_latest() : '';
     $stLvl = $railStatus ? (string)($railStatus['lvl'] ?? 'idle') : '';
     $stDot = ['ok' => 'up', 'warn' => 'warn', 'fail' => 'down', 'run' => 'run pulse'][$stLvl] ?? 'idle';
+    if ($opts['search'] ?? true) $GLOBALS['LP_BNAV'] = ['page' => $page, 'agents' => $railSec, 'on' => !empty($opts['sec_tab']) && $opts['sec_tab'] === 'agents' ? 'agents' : ''];
     ?>
 <!DOCTYPE html>
 <html lang="<?= h($GLOBALS['LP_LANG'] ?? 'no') ?>">
@@ -820,6 +828,18 @@ function page_head(string $title, string $nav = '', string $right = '', array $o
 <?php
 }
 
+/** Bunnmenyen på telefon (skjult på bredere skjermer, der sidemenyen brukes) */
+function bottom_nav(array $o): void {
+    $it = fn(string $k, string $href, string $ic, string $txt, string $dot = '') => '<a class="bn' . ($o['on'] === $k ? ' on" aria-current="page' : '') . '" data-bn="' . $k . '" href="' . h($href) . '">' . icon($ic) . $dot . '<span>' . $txt . '</span></a>'; ?>
+<nav class="bnav" aria-label="Main menu">
+  <?= $it('links', 'index.php#links', 'grid', 'Overview') ?>
+  <?= $it('monitor', 'index.php#monitor/checks', 'pulse', 'Monitor', '<span class="nb-dot dn" id="bn-inc-dot" hidden title="Ongoing incident"></span>') ?>
+  <button type="button" class="bn" id="bn-search"><?= icon('search') ?><span>Search</span></button>
+  <?= $o['agents'] ? $it('agents', 'security.php?t=agents', 'server', 'Servers') : $it('fleet', 'index.php#fleet', 'site', 'Fleet') ?>
+  <button type="button" class="bn" id="bn-more" aria-controls="rail"><?= icon('menu') ?><span>More</span></button>
+</nav>
+<?php }
+
 /** Hurtigsøket (Ctrl+K) og oversikten over hurtigtaster. Innholdet hentes først når søket åpnes (api.php?a=search). */
 function search_dialog(array $o): void {
     $admin = session_status() === PHP_SESSION_ACTIVE ? !empty($_SESSION['admin']) : admin_session_active(); $l = labels();
@@ -862,6 +882,7 @@ function page_foot(array $scripts = []): void { ?>
     </div>
   </div>
 </div>
+<?php if (isset($GLOBALS['LP_BNAV'])) bottom_nav($GLOBALS['LP_BNAV']); ?>
 <div id="toasts" class="toasts" aria-live="polite"></div>
 <?php if (isset($GLOBALS['LP_SEARCH'])) search_dialog($GLOBALS['LP_SEARCH']); ?>
 <?php foreach ($scripts as $s): ?><script src="<?= h($s) ?>?v=<?= asset_v($s) ?>"></script>

@@ -81,6 +81,8 @@ Hele portalen – forsiden (Links, Monitor, Tools), Admin og Security – er **b
 | **Monitor & Map** | Overvåking som kjøres fra serveren hvert minutt: alle lenker, tjenester valgt fra nettverksskannet og egne sjekker. **Live Dependency Topology** tegner et kompakt ovenfra-og-ned-avhengighetstre øverst med **All / Only issues**-bryter slik at den integrerte **Monitor Table** (med søk, filter og **Manage**) alltid er synlig under – klikk på en node eller rad for å åpne detaljvinduet med `Min / Avg / Max`-statistikk, klikkbar og fargekodet `Parent:`-brikke, 1-klikks **Mute 1h** (for innloggede) og **Activity & Events**. Tabellene er gruppert per lenkegruppe (UniFi per site) med status, svartid, oppetidsstolper (24 t / 14 d) og grafer. **Starlink** ligger som eget punkt i venstremenyen (med rammeløs topplinje, tidsvalg og **Recent Outages & Events**-logg) når minst én FortiGate har Starlink, med timeskalender for utfall og hindringer (30/90 d) og en **WAN failover**-tidslinje. **Incidents** samler samtidige og avhengige utfall til én hendelse med rotårsak, tidslinje og MTTR. Se [Overvåking](#overvåking-monitor). |
 | **NetOps & Tools** | Alle verktøyene samlet, med en gruppert meny til venstre og «Finn verktøy …»: **Nettverk** (portskanner for CIDR og område, ping med tap og jitter, DNS) · **Kalkulatorer** (VLSM, IP-oppslag og summering av nett, maske/wildcard/ACL for Cisco og FortiGate, MAC-formatering og produsent) · **E-post og sertifikater** (MX, SPF med telling av oppslag, DMARC, DKIM; SSL for én vert; SSL-oversikt over alle https-lenker) · **Annet** (passord/PSK, og config-diff side om side med markering av endrede ord – kan ignorere FortiOS-støy som header, `set uuid` og `ENC`-hemmeligheter, og kopiere som unified diff). Adressen viser verktøyet (`#tools/vlsm`), så du kan bokmerke det. |
 
+**På telefon** ligger hovedmenyen nederst: *Overview*, *Monitor*, *Search*, *Servers* og *More*, som åpner hele menyen. I Admin velger du side i en nedtrekksliste.
+
 **Utseende og navigasjon (2.0):** «Obsidian Slate» med felles venstre **App-Rail** (med versjonsbrikke, **DNS**-snarvei når PowerDNS er aktivert, og 3-linjers telemetri nederst) og slank topplinje på tvers av **Overview**, **Monitor & Map**, **Starlink**, **NetOps & Tools**, **Security & EOL** og **Admin**. Sidemenyen kan kollapses til ikonfelt på desktop (huskes i nettleseren) og åpnes som skuff på mobil. Klikk på FortiGate-, UniFi- eller Monitor-rader åpner sentrerte detaljvinduer (fullskjerm på mobil). Trykk **TV Mode** oppe til høyre (eller tast `T`, eventuelt `?tv=1` / `#kiosk`) for wallboard-modus i full bredde med diskret klokke, valgfri **Auto-rotate 30s**-karusell (Overview → Monitor → Starlink) og **Exit TV mode** (`Esc`). I **Security & EOL → Overview** står **Security Posture** side om side med **Open Findings Trend (90 days)**, fulgt av **Sources, MTTR & Agents**, **Upcoming EOL**-nedtelling og et samlet to-linjers **Under the hood · System status**-banner nederst (lenket rett til **Admin → Status**). Uinnloggede sider (`Overview` og innloggingen på `Admin`) eksponerer ikke intern status, DNS-snarvei eller agent-telemetri. Alt er ren CSS og SVG/canvas uten inline-stil eller eksterne biblioteker, så den strenge CSP-en gjelder fortsatt, og oppgraderinger fungerer uendret med `git pull && sudo ./install.sh`. Bytt mellom mørk og lys modus med knappen øverst til høyre.
 
 Lagring er beskyttet mot samtidige endringer: har lista blitt endret i en annen fane eller av en annen bruker, avvises lagringen. Lista lastes da på nytt, og ingenting overskrives.
@@ -107,17 +109,23 @@ Kalkulatorene og verktøyene har hver sin undermeny, slik at bare ett verktøy v
 
 ### Tilpasse forsiden
 
+**Customize** på forsiden åpner en liste som virker likt på telefon og PC. Det du velger, gjelder for alle som bruker portalen.
+
+- **Sections:** rekkefølgen på *Status*, *Quick buttons*, *Quick Launch* og *Cards*. De tre første kan også skjules.
+- **Quick buttons:** inntil 12 egne knapper. Ingen vises før du legger til noen. **Add button** åpner hurtigsøket, og der kan du velge en maskin, en handling (*Check now*, *Ping from*), et verktøy, en lenke, utstyr eller en side. Knapper til maskiner og nettsteder vises bare når du er logget inn i Admin.
+- **Cards:** rekkefølge og hva som vises. På PC gir **Move and resize on the page** flere valg, se under.
+
 **Hva** som vises styres med stjerner: lenker med **★ under Links** (Quick Launch), og brannmurer, UniFi/Meraki-sites og Synology/Proxmox med **★ i Fleet**. Lenkegrupper legges ikke lenger på forsiden (tidligere lagrede plasseringer for dem ignoreres). **Hvordan** det ser ut (rekkefølge, bredde, kompakt, skjult) tilpasses slik:
 
-Lås opp (hengelåsen) og trykk **Tilpass**:
+Slik virker **Move and resize on the page** på PC:
 
-- **Flytt:** dra et kort dit du vil ha det, eller bruk pilene ‹ › (fungerer også på mobil).
+- **Flytt:** dra et kort dit du vil ha det, eller bruk pilene ‹ ›.
 - **Størrelse:** dra i håndtaket nede til høyre. Bredden snapper til kolonner (2–12 av 12), høyden er fri, og innholdet scroller hvis kortet blir lavere enn innholdet. Dobbeltklikk på håndtaket eller trykk «↕ auto» for automatisk høyde. Knappene ¼, ⅓, ½, ⅔ og 1/1 gir raske bredder. På smale skjermer legger kortene seg under hverandre med automatisk høyde.
 - **Kompakt:** brannmur- og tjenestekortene kan vises uten graf og grensesnitt.
 - **Skjul:** skjulte kort ligger i linja øverst og kan hentes fram igjen.
-- **Tilbakestill** går tilbake til standardoppsettet.
+- **Reset** setter kortene tilbake til standard. **Reset everything** i lista tar også seksjonene og knappene.
 
-Kortene pakkes som murstein, så korte kort fyller hullene under lange. Brannmur-, tjeneste- og sårbarhetskort på samme rad blir like høye. Oppsettet lagres på serveren (`settings.json`), så det er likt på alle enheter og kommer med i backupen. Nye kunder og brannmurer legges til bakerst.
+Kortene pakkes som murstein, så korte kort fyller hullene under lange. Brannmur-, tjeneste- og site-kort på samme rad blir like høye. Oppsettet lagres på serveren (`settings.json`), så det er likt på alle enheter og kommer med i backupen. Nye kunder og brannmurer legges til bakerst.
 
 ### Lås
 
@@ -868,7 +876,9 @@ Bruker du bare basic auth (ingen `--site-allow`), trenger du ikke `--agent-allow
 
 ### Needs a look
 
-Øverst på forsiden står det som er galt akkurat nå, de fem viktigste først. Er alt i orden, er lista borte.
+Statusboksen øverst på forsiden samler det som er galt akkurat nå, og sikkerheten: karakter, åpne funn, og agenter som er borte eller mangler oppdateringer. Trykk på et tall for å se hva det gjelder.
+
+Øverst på forsiden står det som er galt akkurat nå, de fem viktigste først. Er alt i orden, står det «Nothing needs a look».
 
 - **Med:** pågående hendelser, advarsler fra Monitoring, feil på utstyret (disk, RAID, vifte, ZFS, full lagring, VPN, SD-WAN, HA), kontrollere som ikke svarer, stoppede bakgrunnsjobber, endret sertifikat, og kopi av backupen som har feilet eller er over 3 døgn gammel.
 - **Ikke med:** kvitterte feil (*Known issue*), utstyr i vedlikehold og ventende oppdateringer (de står i Security).
