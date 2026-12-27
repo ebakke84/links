@@ -742,8 +742,7 @@ function page_head(string $title, string $nav = '', string $right = '', array $o
         <button type="button" class="rail-item" data-view="library" title="Links – all links, ★ for Quick Launch"><?= icon('link') ?><span class="rail-txt">Links</span></button>
         <button type="button" class="rail-item" data-view="fleet" title="Fleet – all devices and sites"><?= icon('site') ?><span class="rail-txt">Fleet</span><span class="nb-dot dn" id="rail-fleet-dot" hidden title="Something is down"></span></button>
         <?php if ($railSec): ?><a class="rail-item" href="security.php?t=agents" title="Servers &amp; Agents – health, containers, updates and actions"><?= icon('server') ?><span class="rail-txt">Servers &amp; Agents</span></a><?php endif; ?>
-        <button type="button" class="rail-item" data-view="monitor" data-vsub="checks" title="Monitor &amp; Map"><?= icon('pulse') ?><span class="rail-txt">Monitor &amp; Map</span></button>
-        <button type="button" class="rail-item" data-view="monitor" data-vsub="incidents" title="Incidents"><?= icon('warn') ?><span class="rail-txt">Incidents</span><span class="nb-dot dn" id="rail-inc-dot" hidden title="Ongoing incident"></span></button>
+        <button type="button" class="rail-item" data-view="monitor" data-vsub="checks" title="Monitor &amp; Map"><?= icon('pulse') ?><span class="rail-txt">Monitor &amp; Map</span><span class="nb-dot dn" id="rail-inc-dot" hidden title="Ongoing incident"></span></button>
         <button type="button" class="rail-item" id="rail-starlink" data-view="monitor" data-vsub="starlink" title="Starlink"<?= $railStarlink ? '' : ' hidden' ?>><?= icon('dish') ?><span class="rail-txt">Starlink</span></button>
         <button type="button" class="rail-item" data-view="tools" title="NetOps &amp; Tools"><?= icon('term') ?><span class="rail-txt">NetOps &amp; Tools</span></button>
         <?php else: ?>
@@ -752,7 +751,6 @@ function page_head(string $title, string $nav = '', string $right = '', array $o
         <a class="rail-item" href="index.php#fleet" title="Fleet – all devices and sites"><?= icon('site') ?><span class="rail-txt">Fleet</span></a>
         <?php if ($railSec): ?><a class="rail-item<?= $isAgents ? ' on' : '' ?>" href="security.php?t=agents" title="Servers &amp; Agents – health, containers, updates and actions"><?= icon('server') ?><span class="rail-txt">Servers &amp; Agents</span></a><?php endif; ?>
         <a class="rail-item" href="index.php#monitor/checks" title="Monitor &amp; Map"><?= icon('pulse') ?><span class="rail-txt">Monitor &amp; Map</span></a>
-        <a class="rail-item" href="index.php#monitor/incidents" title="Incidents"><?= icon('warn') ?><span class="rail-txt">Incidents</span></a>
         <?php if ($railStarlink): ?><a class="rail-item" href="index.php#monitor/starlink" title="Starlink"><?= icon('dish') ?><span class="rail-txt">Starlink</span></a><?php endif; ?>
         <a class="rail-item" href="index.php#tools" title="NetOps &amp; Tools"><?= icon('term') ?><span class="rail-txt">NetOps &amp; Tools</span></a>
         <?php endif; ?>
@@ -765,10 +763,7 @@ function page_head(string $title, string $nav = '', string $right = '', array $o
         <?php if ($railDns): ?>
         <a class="rail-item<?= $isDns ? ' on' : '' ?>" href="admin.php?p=dns" title="Internal DNS"><?= icon('globe') ?><span class="rail-txt">DNS</span></a>
         <?php endif; ?>
-        <a class="rail-item<?= $page === 'admin' && !$isStatus && !$isDns ? ' on' : '' ?>" href="<?= $railNews ? 'admin.php?p=news' : 'admin.php' ?>" title="<?= h(t('top.admin')) ?><?= $railNews && $ver !== '' ? ' – new in v' . h($ver) : '' ?>"><?= icon('admin') ?><span class="rail-txt"><?= h(t('top.admin')) ?></span><?php if ($railNews): ?><span class="nb-dot" title="New since last visit"></span><?php endif; ?></a>
-        <?php if ($railStatus !== null): ?>
-        <a class="rail-item<?= $isStatus ? ' on' : '' ?>" href="admin.php?p=status" title="System Status"><?= icon('info') ?><span class="rail-txt">System Status</span><?php if ($stLvl === 'fail' || $stLvl === 'warn'): ?><span class="nb-dot <?= $stLvl === 'fail' ? 'dn' : 'wn' ?>"></span><?php endif; ?></a>
-        <?php endif; ?>
+        <a class="rail-item<?= $page === 'admin' && !$isDns ? ' on' : '' ?>" href="admin.php" title="<?= h(t('top.admin')) ?>"><?= icon('admin') ?><span class="rail-txt"><?= h(t('top.admin')) ?></span><?php if ($stLvl === 'fail' || $stLvl === 'warn'): ?><span class="nb-dot <?= $stLvl === 'fail' ? 'dn' : 'wn' ?>" title="System status needs a look"></span><?php endif; ?></a>
       </div>
     </nav>
     <div class="rail-foot">
@@ -799,7 +794,7 @@ function page_head(string $title, string $nav = '', string $right = '', array $o
       </div>
       <?php endif; ?>
       <div class="rail-meta">
-        <span class="rail-ver mono" title="Link Portal version"><?= $ver !== '' ? 'v' . h($ver) : '' ?></span>
+        <?php if ($ver !== ''): ?><a class="rail-ver mono" href="admin.php?p=news" title="What's new in v<?= h($ver) ?>">v<?= h($ver) ?><?php if ($railNews): ?><span class="nb-dot" title="New since last visit"></span><?php endif; ?></a><?php endif; ?>
         <button type="button" id="rail-compact" class="icon ghost small" title="Collapse sidebar" aria-label="Collapse sidebar"><?= icon('left') ?></button>
       </div>
     </div>

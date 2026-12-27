@@ -487,7 +487,7 @@ if ($a !== '') {
 }
 
 // ---------- Visning ----------
-$p = $_GET['p'] ?? 'labels';
+$p = $_GET['p'] ?? 'settings';
 $sm = status_model();
 $scnt = $sm['count'];
 $railStatus = [
@@ -524,8 +524,7 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
   <div class="adm-grp">
     <span class="adm-glbl">General</span>
     <nav class="seg">
-      <a href="?p=labels" class="<?= $p === 'labels' ? 'on' : '' ?>">Texts</a>
-      <a href="?p=settings" class="<?= $p === 'settings' ? 'on' : '' ?>">Settings</a>
+      <a href="?p=settings" class="<?= in_array($p, ['settings', 'labels'], true) ? 'on' : '' ?>">Settings</a>
       <a href="?p=notify" class="<?= $p === 'notify' ? 'on' : '' ?>">Notifications</a>
       <a href="?p=data" class="<?= $p === 'data' ? 'on' : '' ?>">Data</a>
     </nav>
@@ -546,7 +545,6 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
       <a href="?p=mon" class="<?= $p === 'mon' ? 'on' : '' ?>">Monitoring</a>
       <?php $stb = status_badge(); ?><a href="?p=status" class="<?= $p === 'status' ? 'on' : '' ?>">Status<?= $stb ? ' <span class="nb-dot ' . ($stb === 'fail' ? 'dn' : 'wn') . '" title="' . ($stb === 'fail' ? 'A job or service has failed' : 'Something needs a look') . '"></span>' : '' ?></a>
       <a href="?p=log" class="<?= $p === 'log' ? 'on' : '' ?>">System log</a>
-      <a href="?p=news" class="<?= $p === 'news' ? 'on' : '' ?>">What's new<?= news_unseen() ? ' <span class="nb-dot" title="New since last visit"></span>' : '' ?></a>
     </nav>
   </div>
 </div>
@@ -555,7 +553,7 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     $over = (array)setting('labels', []); ?>
 <form method="post">
   <?= csrf_field() ?><input type="hidden" name="a" value="labels_save"><input type="hidden" name="p" value="labels">
-  <p class="muted small">Texts on the front page menus, buttons and headings. Empty field = the default text (shown in the field). Changed fields are marked.</p>
+  <p class="muted small"><a href="?p=settings">← Back to Settings</a> · Texts on the front page menus, buttons and headings. Empty field = the default text (shown in the field). Changed fields are marked.</p>
   <?php foreach (label_groups() as $group => $items): ?>
   <div class="card">
     <h2><?= h($group) ?></h2>
@@ -574,7 +572,8 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
   <button class="btn danger small">Reset all texts</button>
 </form>
 
-<?php elseif ($p === 'settings'): ?>
+<?php elseif ($p === 'settings'):
+    $customLbl = count(array_filter((array)setting('labels', []), fn($v) => trim((string)$v) !== '')); ?>
 <div class="card">
   <h2>General</h2>
   <form method="post" class="grid c4">
@@ -587,6 +586,11 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     <label class="check"><input type="checkbox" name="live_default" <?= setting('live_default', true) ? 'checked' : '' ?>> Live status on by default</label></div>
     <div class="wide"><button class="btn primary">Save</button></div>
   </form>
+</div>
+<div class="card">
+  <h2>UI texts &amp; labels</h2>
+  <p class="small muted">Customise front-page menu names, buttons and headings<?= $customLbl ? " ($customLbl customised)" : '' ?>.</p>
+  <a class="btn small" href="?p=labels">Edit texts →</a>
 </div>
 <div class="card">
   <h2>Change admin password</h2>
