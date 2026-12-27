@@ -4776,6 +4776,9 @@ function portal(CFG) {
   // Hurtigsøket: bytt visning, og fyll ut felt eller åpne detaljvinduet det ble bedt om
   function cmdGo(d) {
     setView(d.view, d.sub || undefined);
+    // Verktøy med to utgaver på samme side: feltet må være synlig før det fylles ut
+    if (d.fill && d.sub === 'ping') $('ping-mode')?.querySelector('[data-pm="portal"]')?.click();
+    if (d.fill && d.sub === 'ssl') $('ssl-mode')?.querySelector('[data-sm="single"]')?.click();
     if (d.fill && $(d.fill[0])) $(d.fill[0]).value = d.fill[1];
     if (d.from && $('nt-from')) {
       try { localStorage.setItem('lp.ntFrom', d.from); } catch (e) { /* privat vindu */ }
