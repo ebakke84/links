@@ -665,7 +665,7 @@ test('live line: wakes the right agent, keeps asking until it has called, and an
     eq('401 unknown agent', $end($ask(str_repeat('c', 64)))); eq('401 unknown agent', $end($ask("x\r\nX: y"))); eq('404 not found', $end($ask($tok, '', '/admin.php')));
     $a = $ask($tok); $b = $ask($t2); eq(['-', '-', 2], [$end($a), $end($b), $w->count()]); $w->save(); live_data(true); eq([true, true, false], [live_on($i1), live_on($i2), live_on('e00000000003')]);
     agent_wake([$i1, 'finnes-ikke', '../x']); eq(['200 wake', '-'], [$end($a), $end($b)]); eq(true, is_file(data_file("wake/$i1")), 'kept until the agent has called');
-    $a = $ask($tok); eq('-', $end($a), 'not again at once'); touch(data_file("wake/$i1"), time() - 1); eq('200 wake', $end($a), 'a newer wish goes out');
+    $a = $ask($tok); eq('-', $end($a), 'not again at once'); clearstatcache(); touch(data_file("wake/$i1"), (int)filemtime(data_file("wake/$i1")) - 1); eq('200 wake', $end($a), 'another wish goes out');
     if (!is_dir(data_file('agents'))) mkdir(data_file('agents')); file_put_contents(data_file("agents/$i1.contact.json"), '{}'); touch(data_file("agents/$i1.contact.json"), time() + 1); $a = $ask($tok); eq('-', $end($a)); eq(false, is_file(data_file("wake/$i1")));
     $a2 = $ask($tok); eq(['200 idle', '-', 2], [$end($a), $end($a2), $w->count()], 'a new line replaces the old'); fclose($a2); $w->tick(.01); $w->tick(.01); eq(1, $w->count());
     touch(data_file("agents/$i1.contact.json"), time() - 5); agent_wake([$i1]); $w->tick(.01); $a = $ask($tok); eq('200 wake', $end($a), 'waits for the next connection');
