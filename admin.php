@@ -520,6 +520,14 @@ page_head('Admin', '', $right, [
 ]);
 foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></div><?php endforeach; ?>
 
+<label class="adm-pick">Page
+  <select id="adm-pick">
+    <?php $pick = ['General' => ['settings' => 'Settings', 'labels' => 'Texts', 'notify' => 'Notifications', 'data' => 'Data'],
+        'Integrations' => ['fgt' => 'FortiGate', 'unifi' => 'UniFi', 'meraki' => 'Meraki', 'snmp' => 'Synology & Proxmox'] + (dns_enabled() ? ['dns' => 'DNS'] : []),
+        'Operations' => ['mon' => 'Monitoring', 'status' => 'Status' . (status_badge() ? ' – needs a look' : ''), 'log' => 'System log', 'news' => "What's new"]];
+    foreach ($pick as $g => $l): ?><optgroup label="<?= h($g) ?>"><?php foreach ($l as $k => $n): ?><option value="<?= h($k) ?>"<?= $p === $k ? ' selected' : '' ?>><?= h($n) ?></option><?php endforeach; ?></optgroup><?php endforeach; ?>
+  </select>
+</label>
 <div class="adminbar adm-groups">
   <div class="adm-grp">
     <span class="adm-glbl">General</span>

@@ -73,6 +73,9 @@ function toast(msg, type = 'ok', ms = 2600) {
     setTimeout(() => window.dispatchEvent(new Event('resize')), 190);
   });
   railToggle?.addEventListener('click', () => setRailOpen(!document.body.classList.contains('rail-open')));
+  document.getElementById('bn-more')?.addEventListener('click', () => setRailOpen(true));
+  document.getElementById('bn-search')?.addEventListener('click', () => document.getElementById('cmd-open')?.click());
+  document.getElementById('adm-pick')?.addEventListener('change', (e) => { location.href = '?p=' + e.target.value; });
   railClose?.addEventListener('click', () => setRailOpen(false));
   railScrim?.addEventListener('click', () => setRailOpen(false));
   document.getElementById('rail-nav')?.addEventListener('click', (e) => {
@@ -400,6 +403,7 @@ document.querySelectorAll('[data-web-pick]').forEach((b) => b.addEventListener('
 // ---------------------------------------------------------------
 //  Hurtigsøk (Ctrl+K / ⌘K) og hurtigtaster – på alle sider
 // ---------------------------------------------------------------
+let quick = null;          // hurtigsøket: slå opp og kjøre valg fra andre steder (hurtigknappene på forsiden)
 let cmdHost = null;       // forsiden melder seg her (portal()), så søket kan bytte visning uten å laste siden på nytt
 const keySeq = { t: 0 };  // tidspunktet «G» ble trykket: neste tast velger side
 const keysOn = () => { try { return localStorage.getItem('lp.keys') !== '0'; } catch { return true; } };
@@ -416,7 +420,7 @@ const keysOn = () => { try { return localStorage.getItem('lp.keys') !== '0'; } c
   if (kbd && !mac) kbd.textContent = 'Ctrl+K';
 
   let data = { links: [], fleet: [], mon: [], agents: [], web: [] }, got = 0, err = '', busy = null;
-  let hits = [], idx = 0;
+  let hits = [], idx = 0, pick = null;   // pick: søket brukes til å velge noe (hurtigknapper), ikke til å åpne det
 
   // --- Gå til noe. På forsiden byttes visningen direkte; fra de andre sidene tas målet med over (sessionStorage). ---
   function go(d) {
@@ -485,7 +489,7 @@ const keysOn = () => { try { return localStorage.getItem('lp.keys') !== '0'; } c
     for (const r of data.fleet) out.push({ key: 'fl:' + r.pin, t: r.name, s: [KIND[r.kind] || r.kind, r.group, r.host].filter(Boolean).join(' · '), x: r.sub, dot: FD[r.level] || '', g: 'Devices and sites', run: () => go({ view: 'fleet', open: r.open }) });
     for (const m of data.mon) out.push({ key: 'mon:' + m.id, t: m.name, s: [m.target, m.group].filter(Boolean).join(' · '), dot: MD[m.st] || '', g: 'Checks', run: () => go({ view: 'monitor', sub: 'checks', mon: m.id }) });
     for (const w of data.web) out.push({ key: 'web:' + w.id, t: w.name, s: 'Web traffic · ' + w.agent, x: w.names, ic: 'globe', g: 'Web traffic', run: url('security.php?t=traffic&site=' + w.id) });
-    for (const l of cmdHost ? cmdHost.links() : data.links) out.push({ key: 'ln:' + l.id, t: l.title, s: l.url, x: `${l.client || ''} ${l.category || ''}`, copy: l.url, ic: 'link', dot: cmdHost?.state(l), tag: l.client, g: 'Links', run: () => openLink(l) });
+    for (const l of cmdHost?.links() || data.links) out.push({ key: 'ln:' + l.id, t: l.title, s: l.url, x: `${l.client || ''} ${l.category || ''}`, copy: l.url, ic: 'link', dot: cmdHost?.state(l), tag: l.client, g: 'Links', run: () => openLink(l) });
     if (cmdHost?.sites().length > 1) {
       out.push({ key: 'site:', t: 'All sites', s: 'Show every site', ic: 'site', g: 'Switch site', act: 1, run: () => cmdHost.site('') });
       for (const s of cmdHost.sites()) out.push({ key: 'site:' + s, t: s, s: 'Show only this site', ic: 'site', g: 'Switch site', act: 1, run: () => cmdHost.site(s) });
@@ -533,7 +537,7 @@ const keysOn = () => { try { return localStorage.getItem('lp.keys') !== '0'; } c
     }
     const groups = [...g.values()].map((l) => l.sort((a, b) => b[0] - a[0])).sort((a, b) => b[0][0] - a[0][0]);
     const only = groups.length === 1 ? 20 : PER;
-    return [...groups.flatMap((l) => l.slice(0, only).map((e) => e[1])), ...hostItems(raw)];
+    return [...groups.flatMap((l) => l.slice(0, only).map((e) => e[1])), ...(pick ? [] : hostItems(raw))];
   }
   function mark(i) {
     idx = i;
@@ -544,7 +548,7 @@ const keysOn = () => { try { return localStorage.getItem('lp.keys') !== '0'; } c
     hits = find(q.value);
     idx = Math.min(idx, Math.max(0, hits.length - 1));
     let g = '';
-    const more = err ? `<p class="cmd-note">${esc(err)}</p>` : busy && !got ? '<p class="cmd-note">Loading machines and devices …</p>' : '';
+    const more = pick && !q.value.trim() ? '<p class="cmd-note">Choose what the button opens or does. Search for a machine, a tool, a link or a page.</p>' : err ? `<p class="cmd-note">${esc(err)}</p>` : busy && !got ? '<p class="cmd-note">Loading machines and devices …</p>' : '';
     list.innerHTML = hits.map((it, i) => {
       const head = it.g !== g ? `<div class="cmd-g" role="presentation">${esc(g = it.g)}</div>` : '';
       return `${head}<button type="button" class="cmd-item" id="cmd-i${i}" data-cidx="${i}" role="option" tabindex="-1">
@@ -553,6 +557,7 @@ const keysOn = () => { try { return localStorage.getItem('lp.keys') !== '0'; } c
     }).join('') + (hits.length ? more : more || `<div class="cmd-empty">No matches for “${esc(q.value.trim())}”</div>`);
     mark(idx);
   }
+  const waiting = [];
   function load() {
     if (busy || Date.now() - got < 20000) return;
     busy = fetch('api.php?a=search' + (CFG.isAdmin ? '&admin=1' : ''), { headers: { 'X-Portal': '1' }, cache: 'no-store', credentials: 'same-origin' })
@@ -561,6 +566,7 @@ const keysOn = () => { try { return localStorage.getItem('lp.keys') !== '0'; } c
       .catch((e) => { err = 'Could not load machines and devices: ' + e.message; })
       .finally(() => {
         busy = null;
+        waiting.splice(0).forEach((f) => f());
         if (!dlg.open) return;
         const cur = hits[idx]?.key, moved = idx > 0;   // behold valget når treffene kommer mens du blar
         paint();
@@ -568,9 +574,10 @@ const keysOn = () => { try { return localStorage.getItem('lp.keys') !== '0'; } c
         if (n > 0) mark(n);
       });
   }
-  function open() {
+  function open(cb) {
     if (dlg.open) { dlg.close(); return; }
-    if (document.querySelector('dialog[open]')) return;   // ikke oppå et detaljvindu
+    pick = typeof cb === 'function' ? cb : null;
+    if (!pick && document.querySelector('dialog[open]')) return;   // ikke oppå et detaljvindu
     q.value = ''; idx = 0;
     load(); paint();
     dlg.showModal(); q.focus(); list.scrollTop = 0;
@@ -586,9 +593,10 @@ const keysOn = () => { try { return localStorage.getItem('lp.keys') !== '0'; } c
       toast(ok ? 'Copied: ' + it.copy : 'Could not copy', ok ? 'ok' : 'err', 2200);
       return;
     }
+    if (pick) { if (it.key) { const cb = pick; dlg.close(); cb(it.key); } return; }
     remember(it.key); dlg.close(); it.run();
   }
-  $('cmd-open').addEventListener('click', open);
+  $('cmd-open').addEventListener('click', () => open());
   q.addEventListener('input', () => { idx = 0; paint(); list.scrollTop = 0; });
   q.addEventListener('keydown', (e) => {
     if (e.isComposing) return;
@@ -604,6 +612,19 @@ const keysOn = () => { try { return localStorage.getItem('lp.keys') !== '0'; } c
   list.addEventListener('click', (e) => { const b = e.target.closest('[data-cidx]'); if (b) exec(+b.dataset.cidx, e.shiftKey); });
   $('cmd-close').addEventListener('click', () => dlg.close());
   for (const d of [dlg, keysDlg]) d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
+
+  quick = {
+    pick: open,
+    // Slår opp nøkler. Maskiner og enheter må hentes først; da kalles done når de er klare.
+    find: (keys, done) => {
+      const need = keys.some((k) => /^(ag|do|fl|mon|web):/.test(k));
+      if (need && !got && !err) { waiting.push(done); load(); }
+      const by = new Map(items().map((i) => [i.key, i]));
+      return { items: keys.map((k) => by.get(k) || null), ready: !need || !!got || !!err };
+    },
+    icon: (it) => (it.dot !== undefined && it.dot !== null ? `<span class="dot ${esc(it.dot)}"></span>` : icon(it.ic || 'go')),
+    isAdmin: CFG.isAdmin,
+  };
 
   // --- Hurtigtaster ---
   $('keys-close').addEventListener('click', () => keysDlg.close());
@@ -773,6 +794,7 @@ function portal(CFG) {
         || (view === 'monitor' && b.dataset.vsub === 'checks' && (subState.monitor === 'map' || subState.monitor === 'incidents')));
       b.classList.toggle('on', match);
     });
+    document.querySelectorAll('.bnav [data-bn]').forEach((b) => { const on = b.dataset.bn === view; b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
     const h = $('page-heading');
     if (h) {
       h.textContent = view === 'monitor'
@@ -926,13 +948,13 @@ function portal(CFG) {
     const WLABEL = { 3: '¼', 4: '⅓', 6: '½', 8: '⅔', 12: '1/1' };
     const COMPACTABLE = (id) => id.startsWith('fgt:') || id === 'status';
     let state = CFG.dashboard && Array.isArray(CFG.dashboard.items) ? CFG.dashboard.items.map((x) => ({ ...x })) : null;
+    let front = CFG.dashboard?.front ? { ...CFG.dashboard.front } : null;   // delene på forsiden og hurtigknappene
     let editing = false, dragEl = null, saveTimer = null, knownGroups = null;
 
     const els = () => [...grid.querySelectorAll(':scope > .w')];
     const present = (el) => !el.hidden;
     function nameOf(id) {
       if (id === 'status') return L('status.title');
-      if (id === 'vuln') return L('vuln.title');
       if (id === 'vpn') return 'Locations & Site-to-Site VPN Map';
       if (id.startsWith('grp:')) return id.slice(4);
       const d = (CFG.fgt?.devices || []).find((x) => 'fgt:' + x.id === id);
@@ -951,10 +973,8 @@ function portal(CFG) {
       ids.filter((i) => i.startsWith('unifi:') || i.startsWith('meraki:') || i.startsWith('snmp:')).forEach((i) => { m[i] = 6; });
       if (ids.includes('vpn')) m.vpn = 12;
       const rest = fgt.length % 2 ? 6 : 12;
-      const st = ids.includes('status') && present(grid.querySelector('[data-w="status"]')), vu = ids.includes('vuln');
-      if (st && vu) { m.status = rest === 6 ? 3 : 8; m.vuln = rest === 6 ? 3 : 4; }
-      else if (st) m.status = rest;
-      else if (vu) m.vuln = rest === 6 ? 6 : 4;
+      const st = ids.includes('status') && present(grid.querySelector('[data-w="status"]'));
+      if (st) m.status = rest;
       if (!st && ids.includes('status')) m.status = rest === 6 ? 3 : 8;
       ids.filter((i) => i.startsWith('grp:')).forEach((i) => { m[i] = 6; });
       return m;
@@ -1007,7 +1027,7 @@ function portal(CFG) {
       list.forEach((el, i) => { el.style.gridRowEnd = 'span ' + Math.max(1, Math.ceil((hs[i] + GAP) / ROW)); });
       const rows = new Map();
       list.forEach((el, i) => {
-        if (!el.matches('.fw-card, .w-vuln, .w-unifi, .w-vpn') || el.classList.contains('w-fixh')) return;
+        if (!el.matches('.fw-card, .w-unifi, .w-vpn') || el.classList.contains('w-fixh')) return;
         const k = el.offsetTop;
         if (!rows.has(k)) rows.set(k, []);
         rows.get(k).push(i);
@@ -1053,16 +1073,17 @@ function portal(CFG) {
         ? `<span class="muted small">${esc(L('dash.hidden'))}:</span>` + off.map((it) => `<button type="button" class="small" data-dshow="${esc(it.id)}">${icon('plus')} ${esc(nameOf(it.id))}</button>`).join('')
         : '';
     }
+    const saved = (t) => { $('dash-saved').textContent = t; $('fr-saved').textContent = t; };
     function save() {
       clearTimeout(saveTimer);
-      $('dash-saved').textContent = 'saving …';
+      saved('saving …');
       saveTimer = setTimeout(async () => {
         try {
-          const r = await api({ a: 'layout' }, { method: 'POST', body: JSON.stringify({ layout: state ? { items: state } : null }) });
+          const r = await api({ a: 'layout' }, { method: 'POST', body: JSON.stringify({ layout: state || front ? { items: state, ...(front ? { front } : {}) } : null }) });
           if (r.error) throw new Error(r.error);
-          $('dash-saved').textContent = 'saved ✓';
+          saved('Saved ✓');
         } catch (e) {
-          $('dash-saved').textContent = '';
+          saved('');
           toast('Could not save the layout: ' + e.message, 'err', 4000);
         }
       }, 350);
@@ -1085,10 +1106,10 @@ function portal(CFG) {
       apply();
     }
 
-    $('dash-edit').addEventListener('click', () => setEditing(!editing));
+    $('dash-edit').addEventListener('click', () => (editing ? setEditing(false) : openFront()));
     $('dash-done').addEventListener('click', () => setEditing(false));
     $('dash-reset').addEventListener('click', () => {
-      if (!confirm('Reset the front page to the default layout?')) return;
+      if (!confirm('Reset the cards to the default layout?')) return;
       state = null; apply(); save();
     });
     $('dash-hidden').addEventListener('click', (e) => {
@@ -1185,7 +1206,59 @@ function portal(CFG) {
       }));
     });
 
-    return { apply, pack, setEditing, get editing() { return editing; } };
+    // --- Delene på forsiden: status, hurtigknapper, Quick Launch og kortene. Virker likt på telefon og PC (lister med piler). ---
+    const PARTS = { att: ['Status', 'What needs a look, and the security score'], btn: ['Quick buttons', 'Your own shortcuts'], ql: ['Quick Launch', 'Links with ★'], cards: ['Cards', 'Firewalls, sites and link status'] };
+    const BTN_DEF = ['tool:agent', 'tool:dns', 'tool:scan', 'p:inc'];
+    const fr = () => ({ order: Object.keys(PARTS), off: [], ...(front || {}) });
+    const btns = () => fr().btn || BTN_DEF;
+    function changeFront(fn) { const f = structuredClone(fr()); fn(f); front = f; applyFront(); paintFront(); save(); }
+    function applyFront() {
+      const box = $('front'), f = fr();
+      f.order.forEach((k) => { const el = box.querySelector(`:scope > [data-f="${k}"]`); if (el) { box.appendChild(el); el.classList.toggle('f-off', f.off.includes(k)); } });
+      paintBtns();
+    }
+    function paintBtns() {
+      const box = $('front-btn'), keys = btns();
+      if (!quick || fr().off.includes('btn')) { box.hidden = true; return; }
+      const r = quick.find(keys, paintBtns), n = r.items.filter(Boolean).length, gone = r.ready ? keys.length - n : 0;
+      box.innerHTML = r.items.map((it, i) => (it ? `<button type="button" class="fb" data-i="${i}"><span class="lic">${quick.icon(it)}</span><span class="fb-t">${esc(it.t)}</span></button>` : r.ready ? '' : '<span class="fb wait" aria-hidden="true"></span>')).join('')
+        + (gone && !quick.isAdmin ? `<a class="fb fb-login" href="admin.php"><span class="lic">${icon('lock')}</span><span class="fb-t">Log in to see ${gone} more</span></a>` : '');
+      box.hidden = !box.children.length;
+    }
+    $('front-btn').addEventListener('click', (e) => { const b = e.target.closest('[data-i]'); if (b) quick.find([btns()[+b.dataset.i]]).items[0]?.run(); });
+
+    const frDlg = $('front-dlg');
+    const row = (id, name, sub, i, n, o = {}) => `<li data-id="${esc(id)}" class="${o.off ? 'off' : ''}"><span class="fr-n">${esc(name)}${sub ? `<small>${esc(sub)}</small>` : ''}</span>
+      <button type="button" class="icon ghost" data-mv="-1" aria-label="Move ${esc(name)} up"${i ? '' : ' disabled'}><span class="fr-up">${icon('left')}</span></button><button type="button" class="icon ghost" data-mv="1" aria-label="Move ${esc(name)} down"${i < n - 1 ? '' : ' disabled'}><span class="fr-down">${icon('left')}</span></button>
+      ${o.del ? `<button type="button" class="icon ghost" data-del aria-label="Remove ${esc(name)}">${icon('x')}</button>` : o.fixed ? '<span class="fr-gap"></span>' : `<label class="fr-sw"><input type="checkbox" data-show aria-label="Show ${esc(name)}"${o.off ? '' : ' checked'}></label>`}</li>`;
+    const cards = () => items().filter((it) => grid.querySelector(`[data-w="${CSS.escape(it.id)}"]:not([hidden])`));
+    function paintFront() {
+      if (!frDlg.open) return;
+      const act = document.activeElement, li = act?.closest?.('.fr-list li'), keep = li && [li.parentNode.id, li.dataset.id, act.dataset.mv];   // behold fokus når lista tegnes på nytt
+      const f = fr(), keys = btns(), r = quick.find(keys, paintFront), cs = cards();
+      $('fr-sec').innerHTML = f.order.map((k, i) => row(k, PARTS[k][0], PARTS[k][1], i, f.order.length, { off: f.off.includes(k), fixed: k === 'cards' })).join('');
+      $('fr-btn').innerHTML = keys.map((k, i) => row(k, r.items[i]?.t || (r.ready ? quick.isAdmin ? 'No longer exists' : 'Log in to see this button' : '…'), '', i, keys.length, { del: 1 })).join('') || '<li class="muted small">No buttons.</li>';
+      $('fr-add').disabled = keys.length >= 12;
+      $('fr-cards').innerHTML = cs.map((it, i) => row(it.id, nameOf(it.id), '', i, cs.length, { off: it.h })).join('') || '<li class="muted small">No cards yet. Put devices on the front page with ★ in Fleet.</li>';
+      if (keep) { const l = [...$(keep[0]).children].find((x) => x.dataset.id === keep[1]); (l?.querySelector(`[data-mv="${keep[2]}"]:not(:disabled)`) || l?.querySelector('button:not(:disabled), input'))?.focus(); }
+    }
+    function openFront() { saved(''); frDlg.showModal(); paintFront(); }
+    const swap = (l, i, d) => { if (i >= 0 && i + d >= 0 && i + d < l.length) [l[i], l[i + d]] = [l[i + d], l[i]]; };
+    const onRow = (id, fn) => $(id).addEventListener('click', (e) => { const b = e.target.closest('button, input'), l = b?.closest('li'); if (l?.dataset.id) fn(l.dataset.id, b); });
+    onRow('fr-sec', (k, b) => changeFront((f) => { if (b.dataset.mv) swap(f.order, f.order.indexOf(k), +b.dataset.mv); else f.off = b.checked ? f.off.filter((x) => x !== k) : [...f.off, k]; }));
+    onRow('fr-btn', (k, b) => changeFront((f) => { f.btn = [...btns()]; if (b.dataset.mv) swap(f.btn, f.btn.indexOf(k), +b.dataset.mv); else f.btn = f.btn.filter((x) => x !== k); }));
+    onRow('fr-cards', (k, b) => {
+      const vis = cards().map((x) => x.id), to = b.dataset.mv ? vis[vis.indexOf(k) + +b.dataset.mv] : null;
+      change((s) => { const at = (id) => s.findIndex((x) => x.id === id); if (to) { const i = at(k), j = at(to); [s[i], s[j]] = [s[j], s[i]]; } else if (!b.dataset.mv) s[at(k)].h = !b.checked; });
+      paintFront();
+    });
+    $('fr-add').addEventListener('click', () => quick.pick((k) => { if (btns().includes(k)) { toast('That button is already there', 'warn'); return; } changeFront((f) => { f.btn = [...btns(), k].slice(0, 12); }); }));
+    $('fr-drag').addEventListener('click', () => { frDlg.close(); setEditing(true); });
+    $('fr-reset').addEventListener('click', () => { if (!confirm('Reset sections, buttons and cards to the default?')) return; state = null; front = null; apply(); applyFront(); paintFront(); save(); });
+    for (const id of ['fr-close', 'fr-done']) $(id).addEventListener('click', () => frDlg.close());
+    frDlg.addEventListener('click', (e) => { if (e.target === frDlg) frDlg.close(); });
+
+    return { apply, applyFront, pack, setEditing, get editing() { return editing; } };
   })();
 
   // Grupper og meldinger byttes ut uten å røre brannmur-, status- og sårbarhetswidgets
@@ -1315,17 +1388,18 @@ function portal(CFG) {
     } catch (e) { /* lista blir stående til neste gang */ } finally { attBusy = false; }
   }
   function paintAttention() {
-    const box = $('attention');
+    const box = $('attention'), main = $('att-main'), sec = !!box?.querySelector('.att-sec');
     if (!box || !attItems) return;
     const q = activeSite.toLowerCase();
     const mine = attItems.filter((i) => !q || !i.sites.length || i.sites.some((s) => s.toLowerCase().includes(q)));
     const shown = mine.filter((i) => attShowHid || !attHid[i.key]), nHid = mine.filter((i) => attHid[i.key]).length;
-    box.hidden = !mine.length;
-    box.classList.toggle('only-hid', !shown.length);
-    if (!shown.length) { box.innerHTML = nHid ? `<button type="button" class="linkbtn" data-att-hid>${nHid} dismissed problem${nHid > 1 ? 's' : ''} – show</button>` : ''; return; }
+    box.hidden = !mine.length && !sec;
+    box.classList.toggle('ok', !shown.length);
+    if (!shown.length) box.classList.remove('dn');
+    if (!shown.length) { main.innerHTML = `<div class="att-h">${icon('check')}<span>Nothing needs a look</span>${nHid ? `<button type="button" class="linkbtn att-hid" data-att-hid>${nHid} dismissed – show</button>` : ''}</div>`; return; }
     const top = attAll ? shown : shown.slice(0, 5);
     box.classList.toggle('dn', shown.some((i) => i.l === 'dn'));
-    box.innerHTML = `<div class="att-h">${icon('warn')}<span>${shown.length === 1 ? '1 thing needs a look' : shown.length + ' things need a look'}</span>${nHid ? `<button type="button" class="linkbtn att-hid" data-att-hid>${attShowHid ? 'Hide dismissed' : nHid + ' dismissed'}</button>` : ''}</div><ul>`
+    main.innerHTML = `<div class="att-h">${icon('warn')}<span>${shown.length === 1 ? '1 thing needs a look' : shown.length + ' things need a look'}</span>${nHid ? `<button type="button" class="linkbtn att-hid" data-att-hid>${attShowHid ? 'Hide dismissed' : nHid + ' dismissed'}</button>` : ''}</div><ul>`
       + top.map((i) => {
         const inner = `<span class="dot ${i.l === 'dn' ? 'down' : 'warn'}"></span><b>${esc(i.t)}</b>${i.since ? `<span class="att-t">${esc(fmtAgo(i.since))}</span>` : ''}<span class="att-s">${esc(i.s)}</span>`;
         const x = attHid[i.key] ? ['Show again', 'plus'] : ['Dismiss in this browser until it is fixed', 'x'];
@@ -2379,7 +2453,7 @@ function portal(CFG) {
     try {
       const d = await api({ a: 'mon_incidents', range: '24h' });
       const on = (d.incidents || []).filter((i) => i.ongoing && !i.maint && !i.ack);
-      const dot = $('rail-inc-dot'); if (dot) dot.hidden = !on.length;
+      const dots = [$('rail-inc-dot'), $('bn-inc-dot')]; dots.forEach((x) => { if (x) x.hidden = !on.length; });
       const b = $('inc-banner');
       if (b) {
         b.hidden = !on.length;
@@ -2398,7 +2472,7 @@ function portal(CFG) {
       const d = await api({ a: 'mon_incidents', range: incRange });
       if (d.error) throw new Error(d.error);
       incData = d; paintIncidents();
-      const on = (d.incidents || []).filter((i) => i.ongoing && !i.maint && !i.ack).length, dot = $('rail-inc-dot'); if (dot) dot.hidden = !on;
+      const on = (d.incidents || []).filter((i) => i.ongoing && !i.maint && !i.ack).length, dots = [$('rail-inc-dot'), $('bn-inc-dot')]; dots.forEach((x) => { if (x) x.hidden = !on; });
     } catch (e) { $('inc-list').innerHTML = errBox('Could not load incidents: ' + e.message); }
     finally { incBusy = false; }
   }
@@ -4808,7 +4882,8 @@ function portal(CFG) {
     if (d.open) openFleetItem({ open: d.open });
     if (d.mon) openMon(d.mon);
   }
-  cmdHost = { go: cmdGo, links: () => links, sites: () => siteList, site: setActiveSite, copy: copyText, state: (l) => (liveStatus && hasHost(l.url) ? linkState(l.id).replace('pending', '') : null) };
+  cmdHost = { go: cmdGo, links: () => links.length ? links : null, sites: () => siteList, site: setActiveSite, copy: copyText, state: (l) => (liveStatus && hasHost(l.url) ? linkState(l.id).replace('pending', '') : null) };
+  Dash.applyFront();
   try { const d = JSON.parse(sessionStorage.getItem('lp.go') || 'null'); sessionStorage.removeItem('lp.go'); if (d) cmdGo(d); } catch (e) { /* ingenting å åpne */ }
   window.addEventListener('hashchange', () => { const [v2, s2] = location.hash.replace(/^#/, '').split('/'); setView(v2 || 'links', s2); });
   loadLinks();
