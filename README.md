@@ -19,7 +19,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | Fil / mappe | Innhold |
 |---|---|
 | `install.sh` | Installerer og oppdaterer alt på Ubuntu/Debian med nginx |
-| `CHANGELOG.md` | Hva er nytt – oppdateres for hver versjon og vises i Admin → What's new (på engelsk) |
+| `CHANGELOG.md` | Hva er nytt – oppdateres for hver versjon og vises som What's new når du klikker på versjonsnummeret nederst i sidemenyen (på engelsk) |
 | `index.php` | Portalen: Overview, Links, Fleet, Monitor & Map, Starlink og NetOps & Tools |
 | `api.php` | JSON-API for lenker, statussjekk og nettverksverktøy |
 | `admin.php` | Admin-panel: tekster, innstillinger, data, DNS, FortiGate, UniFi, Meraki, Synology & Proxmox, overvåking, status, systemlogg og Hva er nytt |
@@ -36,7 +36,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `backup.php`, `bin/backup.php` | Full backup av datamappen – nedlasting i Admin → Data og daglig kopi (systemd: `linkportal-backup.timer`) |
 | `offsite.php`, `bin/offsite.php` | Kryptert kopi av backupen til en annen maskin over SFTP, med prøvelesing (systemd: `linkportal-offsite.timer`) |
 | `mail.php` | E-postvarsling via SMTP (STARTTLS/TLS) |
-| `webcheck.php`, `webserver.php`, `sources/web.php`, `views/sec-web.php` | Security → Web services: sjekk av nettjenester valgt fra Links |
+| `webcheck.php`, `webserver.php`, `sources/web.php`, `views/sec-web.php` | Security → Web → Services & TLS: sjekk av nettjenester valgt fra Links |
 | `push.php` | Pushvarsler til mobilen (ntfy eller Pushover) med stille timer |
 | `attention.php` | «Needs a look» øverst på forsiden |
 | `tlspin.php` | Husker sertifikatet til Proxmox og lokale UniFi-kontrollere når sertifikatkontrollen er av |
@@ -44,8 +44,9 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `fgt_vulns.php` | Kjente CVE-er i FortiOS (NVD) som kilde i Sikkerhet |
 | `unifi.php`, `bin/unifi-collect.php` | UniFi-kontrollere: forsidekort, enheter i overvåkingen og fastvarefunn (systemd: `linkportal-unifi.timer`) |
 | `agent_health.php`, `agent_docker.php`, `agent_changes.php`, `agent_actions.php`, `views/agent-ops.php` | Helse og varsler, containere, endringslogg og handlinger for maskinene med agent |
-| `webtraffic.php`, `views/sec-traffic.php` | Security → Web traffic: trafikk, status, angrepstegn og drill-ned for nettsidene på maskinene med agent (egen database `web.db`) |
+| `webtraffic.php`, `views/sec-traffic.php` | Security → Web → Traffic & Map: trafikk, status, angrepstegn og drill-ned for nettsidene på maskinene med agent (egen database `web.db`) |
 | `geoip.php`, `vendor/world.json` | Land og nettverk for IP-adresser fra DB-IP Lite, slått opp lokalt, og verdenskartet (Natural Earth, public domain) |
+| `search.php` | Innholdet i hurtigsøket (`api.php?a=search`), bare fra buffere og filer |
 | `agent_live.php`, `bin/agent-wait.php` | Den åpne linjen til agentene, så de svarer med en gang (systemd: `linkportal-wait.service`) |
 | `agent_diag.php` | Ping og traceroute fra en maskin med agent (NetOps & Tools) |
 | `agent_auto.php` | Tolker innstillingene for automatiske oppdateringer fra agentene |
@@ -84,6 +85,24 @@ Hele portalen – forsiden (Links, Monitor, Tools), Admin og Security – er **b
 
 Lagring er beskyttet mot samtidige endringer: har lista blitt endret i en annen fane eller av en annen bruker, avvises lagringen. Lista lastes da på nytt, og ingenting overskrives.
 
+### Hurtigsøk og hurtigtaster
+
+Åpne søket med **Ctrl+K** (⌘K på Mac), **/** eller forstørrelsesglasset øverst. Det finnes på alle sider, også i Security og Admin, og fyller skjermen på mobil.
+
+- **Dette finner det:** maskiner med agent, alt i Fleet, egne sjekker, nettsteder med webtrafikk, lenker, alle sider i Security og Admin, og verktøyene. Du kan søke på navn, IP-adresse, kunde og modell, og kombinere ord («check web01»).
+- **Handlinger:** *Check now* og *Ping from* en maskin. *Updates and restart* åpner maskinsiden, der du velger og bekrefter som før. Den vises bare når handlinger er slått på på maskinen.
+- **IP-adresse eller domene:** søket foreslår ping, DNS, portskann og sertifikatsjekk. Feltet fylles ut, men du starter testen selv.
+- **Recent:** det du åpnet sist, ligger øverst. Det lagres bare i nettleseren.
+- **Innsyn:** maskiner og nettsteder vises bare når du er logget inn i Admin. Uten innlogging finner søket det samme som allerede vises i Links, Fleet og Monitor.
+
+| Tast | Gjør |
+|---|---|
+| `/` eller `Ctrl+K` | Åpner søket |
+| `G` og så `O` `L` `F` `A` `M` `I` `T` `S` `D` | Overview, Links, Fleet, Servers & Agents, Monitor, Incidents, Tools, Security, Admin |
+| `T` | TV-modus |
+| `?` | Viser alle hurtigtastene. Her kan du også slå av enkelttastene i nettleseren |
+| `Shift+Enter` i søket | Kopierer adressen til en lenke |
+
 Kalkulatorene og verktøyene har hver sin undermeny, slik at bare ett verktøy vises om gangen. Valgt fane står i adressen (f.eks. `#tools/ping`), så den beholdes når du laster siden på nytt.
 
 ### Tilpasse forsiden
@@ -108,13 +127,13 @@ Hengelåsen øverst bestemmer om lenkene kan endres. Er den låst, vises verken 
 
 `admin.php` krever appens eget admin-passord, som settes under installasjonen.
 
-- **Tekster:** alle menyer, knapper og overskrifter på forsiden kan få egen tekst. Tomt felt gir standardteksten (engelsk). Har du lagret egne norske tekster fra før, vises de fortsatt – tøm feltene for å få engelsk.
+- **Tekster** (Settings → UI texts & labels): alle menyer, knapper og overskrifter på forsiden kan få egen tekst. Tomt felt gir standardteksten (engelsk). Har du lagret egne norske tekster fra før, vises de fortsatt – tøm feltene for å få engelsk.
 - **Innstillinger:** sidetittel og undertittel, intervall for statussjekk, om siden er låst og om live status er på når den åpnes, og bytte av admin-passord.
 - **FortiGate:** legg til brannmurer med SNMPv3-bruker (authPriv: SHA256/SHA512 + AES), test tilkoblingen og velg hvilke grensesnitt som vises. Siden viser også FortiOS-kommandoene som trengs. Passordene lagres bare på serveren (`fortigate.json`, 600) og sendes aldri til nettleseren.
 - **Overvåking:** hva som overvåkes i Monitor & Map – alle lenker (kan slås av), tjenester fra nettverksskannet og egne sjekker – og når noe regnes som nede og skal varsles. Se [Overvåking](#overvåking-monitor).
 - **Systemlogg:** endringer gjort i admin og Sikkerhet (med IP, og brukernavnet når nginx basic auth brukes – «by erik (10.0.0.5)»), innlogginger og feilede forsøk, og meldinger fra jobbene: nettverksskann, agentrapporter og avviste agenter, FortiGate-hendelser (SD-WAN, VPN, HA, Starlink, svarer ikke), synk/KEV/EPSS/varsler fra Sikkerhet, overvåking (nede/oppe) og installasjoner. Filtrer på kilde, nivå, periode og tekst; nye linjer dukker opp av seg selv. Lagres som én JSON-linje per hendelse i `/var/lib/linkportal/log/` (skanneren i `/var/lib/linkportal-scan/log/`) og ryddes etter 30 dager. Passord, nøkler og notater skrives aldri til loggen.
 - **Status:** alt som går av seg selv under panseret, på én side. **Scheduled jobs** viser hver jobb (overvåking, FortiGate, UniFi, Sikkerhet, skann, backup, DNS-synk, sertifikat) med tidsplan, siste kjøring og hvor lang tid den tok, neste kjøring, resultatet, og den nyeste advarselen fra systemloggen det siste døgnet. **Services** viser det som kjører hele tiden (nginx, PHP-FPM, PowerDNS) med tilstand, oppetid, minne og omstarter. **Under the hood** viser versjon, PHP, ledig disk, databasestørrelse, siste backup, når sertifikatet går ut og hvor mange agenter som er på nett. En rød prikk på **Status** i menyen betyr at noe har feilet, gul at noe bør sjekkes (f.eks. en timer som ikke er slått på og stopper ved omstart). Siden oppdaterer seg hvert minutt. Dataene samles av `linkportal-status.timer`, som kjører `systemctl show` som portalbrukeren hvert minutt (bare lesing) – webserveren får ikke kjøre kommandoer selv.
-- **What's new (Hva er nytt):** endringene i grove trekk, fra `CHANGELOG.md`. En rød prikk på Admin-knappen og i menyen viser at det har kommet en ny versjon siden du så sist.
+- **What's new (Hva er nytt):** endringene i grove trekk, fra `CHANGELOG.md`. Åpnes ved å klikke på versjonsnummeret nederst i sidemenyen. En prikk der viser at det har kommet en ny versjon siden du så sist.
 - **Hjelp:** små **?**-knapper ved valg og knapper som ikke sier seg selv – klikk for forklaring.
 - **Sårbarheter** har flyttet til egen side: **Security & EOL** i sidemenyen. Se [Sikkerhet-siden](#sikkerhet-siden).
 - **DNS** (når intern DNS er installert): legg til og slett soner, legg inn A- og CNAME-poster, og test oppslag mot DNS-serveren. Se [Intern DNS](#intern-dns).
@@ -538,7 +557,7 @@ Unattended-Upgrade::Automatic-Reboot-Time "03:30";
 
 Krever agent v16. **Agents** har tre faner: *Machines*, *Containers* og *What changed*.
 
-**Health** måles hver gang agenten tar kontakt (Linux hvert minutt, Windows hvert annet). Du varsles når et problem har vart i 5 minutter, og når det er løst, gjennom kanalene under *Settings → Notifications*. Det vises også under «Needs a look» på forsiden, der navn på maskin og problem er synlig uten innlogging.
+**Health** måles hver gang agenten tar kontakt (Linux hvert minutt, Windows hvert annet). Du varsles når et problem har vart i 5 minutter, og når det er løst, gjennom kanalene under *Admin → Notifications*. Det vises også under «Needs a look» på forsiden, der navn på maskin og problem er synlig uten innlogging.
 
 | Varsler når | Gul | Rød |
 |---|---|---|
@@ -579,13 +598,13 @@ Agenten (v19 og nyere) holder en forbindelse til portalen åpen. Trykker du på 
 - Inntil 900 agenter kan være på linjen samtidig. Resten spør hvert minutt.
 - Er portalen bak en annen proxy, må den tillate at `/agent-wait` venter i 60 sekunder på svar.
 
-**Varsel når en server blir borte:** når en maskin har vært av linjen i 3 minutter, varsles du gjennom kanalene under *Settings → Notifications*, og med en gang den er tilbake. Den vises også i *Needs a look*. Tiden (1–60 minutter eller av) velges i **Security → Settings → Server offline**. En omstart bestilt i portalen varsles ikke før det har gått 15 minutter, og vanlige Windows-PC-er varsles ikke. **Ignore** under *Health* slår det av for én maskin. Går hele portalen ned, varsles ingenting.
+**Varsel når en server blir borte:** når en maskin har vært av linjen i 3 minutter, varsles du gjennom kanalene under *Admin → Notifications*, og med en gang den er tilbake. Den vises også i *Needs a look*. Tiden (1–60 minutter eller av) velges i **Admin → Notifications → Server offline**. En omstart bestilt i portalen varsles ikke før det har gått 15 minutter, og vanlige Windows-PC-er varsles ikke. **Ignore** under *Health* slår det av for én maskin. Går hele portalen ned, varsles ingenting.
 
 Agenter portalen kobler til, har ikke linjen, men ser etter bestillinger hele tiden og svarer også i løpet av noen sekunder. De varsles som før (*Agent missing for*, i timer).
 
 ### Ping og traceroute fra en agent
 
-**NetOps & Tools → Ping & traceroute via agent** kjører testen fra maskinen du velger, for eksempel for å se om en server på et kundenett når en adresse. Krever innlogging og agent v18. Lenken *Ping & traceroute* på siden til en agent åpner verktøyet med maskinen valgt.
+**NetOps & Tools → Ping & Traceroute → Via agent** kjører testen fra maskinen du velger, for eksempel for å se om en server på et kundenett når en adresse. Krever innlogging og agent v18. Lenken *Ping & traceroute* på siden til en agent åpner verktøyet med maskinen valgt.
 
 - **Ventetid:** testen starter etter et sekund eller to når maskinen er merket **Live** (se [Åpen linje](#åpen-linje-til-agentene)), litt mer på Windows og for agenter portalen kobler til. Uten åpen linje venter den første til agenten spør, altså inntil ett minutt på Linux og to på Windows, og så er maskinen tilkoblet i fem minutter.
 - **Traceroute** bruker ICMP. På Linux brukes `traceroute` hvis det er installert, ellers `tracepath`, ellers ping med økende TTL (da vises veien, men ikke svartiden til hvert ledd). Windows trenger ingenting ekstra.
@@ -596,7 +615,7 @@ Agenter portalen kobler til, har ikke linjen, men ser etter bestillinger hele ti
 
 ### Webtrafikk (Web traffic)
 
-**Security → Web traffic** viser om nettsidene på maskinene med agent er i bruk, feiler eller blir angrepet, og hvor trafikken kommer fra. Krever agent v17. Agenten leser tilgangsloggene til nginx og Apache (Linux) og IIS (Windows).
+**Security → Web → Traffic & Map** viser om nettsidene på maskinene med agent er i bruk, feiler eller blir angrepet, og hvor trafikken kommer fra. Krever agent v17. Agenten leser tilgangsloggene til nginx og Apache (Linux) og IIS (Windows).
 
 Det er av som standard. Slå det på per maskin nederst på siden. Første gang tas inntil ett døgn av loggene med, så kurven har innhold etter et par minutter.
 
@@ -923,13 +942,13 @@ Gjelder Proxmox-API-et og lokale UniFi-kontrollere med selvsignert sertifikat. F
 
 **WAN failover:** både Starlink-panelet og FortiGate-detaljen viser en tidslinje for SD-WAN: øverst andelen av WAN-trafikken per grensesnitt, under ett spor per SD-WAN-medlem (grønt = oppe, gult = helsesjekker feiler eller ≥ 5 % tap, rødt = nede, fra FortiGates egne helsesjekker), og stiplede streker der en annen lenke tok over mesteparten (≥ 60 %) av trafikken. Overskriften teller antall failovers i perioden, og forklaringen viser hvor stor del av trafikken hver lenke bar og hvor lenge den var nede. Krever at FortiGate har minst to SD-WAN-medlemmer med helsesjekker.
 
-**Incidents** (`#monitor/incidents`, også i sidemenyen med rød prikk når noe pågår): samtidige og avhengige utfall slås sammen til én hendelse. Et utfall regnes med i en åpen hendelse når det starter innen 3 minutter etter forrige, er forelder eller barn av en sjekk som allerede er nede, eller ligger i samme gruppe som en sjekk som fortsatt er nede. Går en sjekk ned igjen innen 5 minutter etter at hendelsen ble lukket, gjenåpnes den (flapping) i stedet for å telle som ny. **Rotårsaken** er sjekken uten forelder i hendelsen (ekte «nede» foran «Unreachable», deretter den med flest avhengige). Hendelser med minst tre sjekker, eller der rotårsaken tok andre med seg, merkes **Major**; hendelser som skjedde helt i vedlikeholdsvindu merkes og kan filtreres bort. Hvert kort viser varighet, rotårsak, et Gantt-diagram for hver sjekk, FortiGate-hendelser fra samme tidsrom (SD-WAN, Starlink, VPN, grensesnitt, omstart, HA) og hele tidslinjen; klikk på en sjekk for å åpne detaljvinduet. Øverst står antall, pågående, total nedetid, **MTTR** (median varighet) og lengste hendelse, de mest ustabile gruppene og hyppigste rotårsaker, og en stolpe per dag (eller time for 24 h). Velg 24 h / 7 d / 30 d / 90 d (huskes i nettleseren); historikken begrenses av at monitorloggen holder de siste 5000 hendelsene. Pågående hendelser vises også som et banner øverst i Monitor. **Kjent feil (Acknowledge):** er noe nede over tid og du vet om det (f.eks. utstyr på en stengt hytte), kvitterer du det ut fra hendelseskortet (admin) med et valgfritt notat og varighet – *til det er oppe igjen*, eventuelt høyst 1 dag, 1 uke, 30 eller 90 dager – eller med **Acknowledge** i detaljvinduet til sjekken. Hendelsen merkes **Known issue**, teller ikke som pågående, gir ikke banner eller rød prikk, og sjekken sender ingen nye varsler (den får taggen KNOWN i Monitor). Kvitteringen fjernes av seg selv når sjekken er oppe igjen eller tiden går ut (det som kommer først), og kan fjernes for hånd. Går tiden ut mens sjekken er nede, varsles det på nytt. Et nytt utfall i samme gruppe blir en egen hendelse, så det ikke gjemmes i den kjente feilen. Pågående hendelser vises alltid, også når de startet før den valgte perioden. Alt logges i systemloggen. Uinnlogget ser du kvitteringen, men kan ikke endre den.
+**Incidents** (`#monitor/incidents`, en fane under Monitor & Map, som får rød prikk i sidemenyen når noe pågår): samtidige og avhengige utfall slås sammen til én hendelse. Et utfall regnes med i en åpen hendelse når det starter innen 3 minutter etter forrige, er forelder eller barn av en sjekk som allerede er nede, eller ligger i samme gruppe som en sjekk som fortsatt er nede. Går en sjekk ned igjen innen 5 minutter etter at hendelsen ble lukket, gjenåpnes den (flapping) i stedet for å telle som ny. **Rotårsaken** er sjekken uten forelder i hendelsen (ekte «nede» foran «Unreachable», deretter den med flest avhengige). Hendelser med minst tre sjekker, eller der rotårsaken tok andre med seg, merkes **Major**; hendelser som skjedde helt i vedlikeholdsvindu merkes og kan filtreres bort. Hvert kort viser varighet, rotårsak, et Gantt-diagram for hver sjekk, FortiGate-hendelser fra samme tidsrom (SD-WAN, Starlink, VPN, grensesnitt, omstart, HA) og hele tidslinjen; klikk på en sjekk for å åpne detaljvinduet. Øverst står antall, pågående, total nedetid, **MTTR** (median varighet) og lengste hendelse, de mest ustabile gruppene og hyppigste rotårsaker, og en stolpe per dag (eller time for 24 h). Velg 24 h / 7 d / 30 d / 90 d (huskes i nettleseren); historikken begrenses av at monitorloggen holder de siste 5000 hendelsene. Pågående hendelser vises også som et banner øverst i Monitor. **Kjent feil (Acknowledge):** er noe nede over tid og du vet om det (f.eks. utstyr på en stengt hytte), kvitterer du det ut fra hendelseskortet (admin) med et valgfritt notat og varighet – *til det er oppe igjen*, eventuelt høyst 1 dag, 1 uke, 30 eller 90 dager – eller med **Acknowledge** i detaljvinduet til sjekken. Hendelsen merkes **Known issue**, teller ikke som pågående, gir ikke banner eller rød prikk, og sjekken sender ingen nye varsler (den får taggen KNOWN i Monitor). Kvitteringen fjernes av seg selv når sjekken er oppe igjen eller tiden går ut (det som kommer først), og kan fjernes for hånd. Går tiden ut mens sjekken er nede, varsles det på nytt. Et nytt utfall i samme gruppe blir en egen hendelse, så det ikke gjemmes i den kjente feilen. Pågående hendelser vises alltid, også når de startet før den valgte perioden. Alt logges i systemloggen. Uinnlogget ser du kvitteringen, men kan ikke endre den.
 
 **Oppetidsstolper:** én stolpe per halvtime siste 24 timer, eller per 6 timer siste 14 dager (velg med **24 h / 14 d** i kolonneoverskriften – valget huskes i nettleseren). Stolpen viser det verste som skjedde i perioden: grønn = oppe, gul = feilede sjekker eller advarsel, rød = nede, grå = unreachable, skravert = vedlikehold. Hold musa over en stolpe for tid og oppetid. Prosenten ved siden av regner ikke med feil i vedlikeholdsvinduer. Mønstre som «faller ut hver natt kl. 03» blir synlige med en gang. Klikk en rad for graf over svartid og tilgjengelighet (1 t, 6 t, 24 t eller 7 d) og hendelsene.
 
 **Nede og varsling:**
 - En tjeneste regnes som nede etter et valgt antall feilede sjekker på rad (standard 2), så enkeltstående tap ikke gir alarm.
-- Endringer logges i systemloggen og sendes med en gang til webhooken og/eller e-post (Security → Settings → Notifications og E-mail (SMTP)). Kan slås av.
+- Endringer logges i systemloggen og sendes med en gang til webhooken og/eller e-post (Admin → Notifications). Kan slås av.
 
 **Avhengigheter (Unreachable):**
 - Hver sjekk kan avhenge av en annen («Depends on» i Admin → Monitoring). Standard er **Automatic**: ping-sjekken for samme vert. Er forelderen nede, vises sjekken som **Unreachable** i stedet for nede, og det sendes ikke varsel for den – du får ett varsel for brannmuren, ikke tjue for alt bak den.
@@ -960,8 +979,8 @@ Portalen passer også på seg selv: har overvåkingen, en innsamler (FortiGate, 
 | **Findings** | Alle funn fra alle kilder i én liste. Filtrer på status, alvorlighet, kilde, kunde, lokasjon, KEV, over frist og fritekst/CVE. Velg flere og godkjenn eller gjenåpne på én gang. CSV-eksport. Hvert funn har egen side med detaljer, ansvarlig, notat og historikk |
 | **Devices** | Én enhet per maskin, satt sammen fra skann og agenter. Navn, hvor kritisk den er, lokasjon, merker og notat. Viser porter sett utenfra og porter som lytter på maskinen – og hvilke som lytter men ikke nås av skannet |
 | **Network scan** | Som før (status live, Skann nå/Stopp, mål, tidsplan), nå med kolonnen **Enhet**: har IP-en en agent, vises det med lenke og antall sikkerhetsoppdateringer; ser maskinen ut som en server/PC (SSH, RDP, SMB) uten agent, står det «ingen agent». Pluss **Sammenlign skanninger** mellom to lagrede kjøringer |
-| **Web services** | Nettjenester valgt fra **Links**, sjekket én gang i døgnet: sertifikat, TLS-versjoner, ukryptert tilgang og sikkerhetsheadere. Se [Nettjenester](#nettjenester-web-services) |
-| **Web traffic** | Trafikk, status, angrepstegn og land for nettsidene på maskinene med agent. Se [Webtrafikk](#webtrafikk-web-traffic) |
+| **Web → Services & TLS** | Nettjenester valgt fra **Links**, sjekket én gang i døgnet: sertifikat, TLS-versjoner, ukryptert tilgang og sikkerhetsheadere. Se [Nettjenester](#nettjenester-web-services) |
+| **Web → Traffic & Map** | Trafikk, status, angrepstegn og land for nettsidene på maskinene med agent. Se [Webtrafikk](#webtrafikk-web-traffic) |
 | **Agents** | Som før, med lenke til enheten (alle funn, også fra skann) |
 | **Report** | Utskriftsvennlig rapport (Skriv ut / PDF) for en periode og eventuelt én kunde: score, sammendrag, nye og løste funn, viktigste åpne funn, enheter og akseptert risiko |
 | **Settings** | Frister, varsling (webhook og e-post), KEV/EPSS, leverandørsårbarheter (FortiOS, UniFi), kunder og lokasjoner, og hvilke kilder som er i bruk |
@@ -998,7 +1017,7 @@ For hver FortiGate under **Admin → FortiGate** leses FortiOS-versjonen over SN
 
 ### Nettjenester (Web services)
 
-**Security → Web services** sjekker tjenester du velger fra **Links**, sett fra portalserveren. Ingen er med før du velger dem. **Select all external** velger alle lenker som peker ut på internett. Velg bare tjenester du drifter selv – feil hos andre får du ikke rettet, og de trekker bare ned scoren.
+**Security → Web → Services & TLS** sjekker tjenester du velger fra **Links**, sett fra portalserveren. Ingen er med før du velger dem. **Select all external** velger alle lenker som peker ut på internett. Velg bare tjenester du drifter selv – feil hos andre får du ikke rettet, og de trekker bare ned scoren.
 
 | Sjekk | Alvorlighet (ekstern / intern) |
 |---|---|
@@ -1192,7 +1211,7 @@ Data i `/var/lib/linkportal` (lenker, innstillinger, oppsett, historikk) røres 
 3. Kryptert daglig backup (anbefalt – backupen inneholder passord og nøkler): `sudo ./install.sh --backup-pass-file /sti/til/passfrase`. Ta vare på passfrasen et annet sted enn på serveren.
 4. **FortiOS-sårbarheter** er på som standard når du har FortiGates – funnene kommer innen en time (eller trykk **Check now** under Security → Settings). Serveren må nå `services.nvd.nist.gov`.
 5. **UniFi**: legg til kontrollerne under Admin → UniFi. `install.sh` setter opp `linkportal-unifi.timer`.
-6. **E-post**: Security → Settings → E-mail (SMTP).
+6. **E-post**: Admin → Notifications → E-mail (SMTP).
 7. Overvåking: avhengigheter er på (Automatic = ping-sjekken for samme vert). Status fra før gir ikke nye varsler ved oppgraderingen.
 
 ### Oppgradere til 1.16 (signerte agentoppdateringer, agent v9)

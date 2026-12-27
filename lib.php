@@ -266,7 +266,7 @@ function label_groups(): array {
             'vuln.running'     => 'Scanning …',
             'vuln.never'       => 'Not scanned yet',
             'vuln.open'        => 'Open',
-            'cmd.placeholder'  => 'Search customers, links, IPs or jump to a tool …',
+            'cmd.placeholder'  => 'Search machines, links, IPs, pages or actions …',
         ],
         'Monitor' => [
             'mon.status'       => 'Status',
@@ -810,6 +810,7 @@ function page_head(string $title, string $nav = '', string $right = '', array $o
       </div>
       <?= $nav ?>
       <div class="top-right">
+        <?php if ($opts['search'] ?? true): if (!function_exists('dns_enabled')) require_once __DIR__ . '/dns.php'; $GLOBALS['LP_SEARCH'] = ['starlink' => $railStarlink, 'dns' => dns_enabled()]; ?><button type="button" id="cmd-open" class="cmd-btn" title="Quick search (Ctrl+K, ⌘K or /)" aria-label="Quick search"><?= icon('search') ?><span class="cmd-lbl">Search everything …</span><kbd>⌘K</kbd></button><?php endif; ?>
         <?= $right ?>
         <button type="button" id="tv-toggle" class="tv-btn" title="TV / Wallboard mode (T)" aria-label="TV / Wallboard mode"><?= icon('tv') ?><span class="tv-lbl">TV Mode</span></button>
         <button type="button" id="theme" class="icon" title="<?= h(t('top.theme')) ?>"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg></button>
@@ -818,6 +819,39 @@ function page_head(string $title, string $nav = '', string $right = '', array $o
     <main>
 <?php
 }
+
+/** Hurtigsøket (Ctrl+K) og oversikten over hurtigtaster. Innholdet hentes først når søket åpnes (api.php?a=search). */
+function search_dialog(array $o): void {
+    $admin = session_status() === PHP_SESSION_ACTIVE ? !empty($_SESSION['admin']) : admin_session_active(); $l = labels();
+    $cfg = $o + ['isAdmin' => $admin, 'csrf' => $admin ? csrf_token() : '',
+        'labels' => array_filter($l, fn($k) => $k === 'top.admin' || str_starts_with($k, 'tools.') || str_starts_with($k, 'calc.'), ARRAY_FILTER_USE_KEY)]; ?>
+<script type="application/json" id="cmd-cfg"><?= json_encode($cfg, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP) ?></script>
+<dialog id="cmd-dlg" class="cmd-dlg" aria-label="Quick search">
+  <div class="cmd-head">
+    <?= icon('search') ?>
+    <input type="search" id="cmd-q" placeholder="<?= h(t('cmd.placeholder')) ?>" autocomplete="off" autocapitalize="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="cmd-list" aria-label="Search">
+    <button type="button" class="ghost" id="cmd-close" aria-label="Close search"><kbd>ESC</kbd><?= icon('x') ?></button>
+  </div>
+  <div id="cmd-list" class="cmd-list" role="listbox" aria-label="Results"></div>
+  <div class="cmd-foot">
+    <span><kbd>↑</kbd><kbd>↓</kbd> select</span>
+    <span><kbd>↵</kbd> open</span>
+    <span><kbd>Shift</kbd>+<kbd>↵</kbd> copy address</span>
+    <button type="button" class="linkish" id="cmd-keys">Keyboard shortcuts</button>
+  </div>
+</dialog>
+<dialog id="keys-dlg" class="keys-dlg" aria-labelledby="keys-h">
+  <div class="keys-head"><h2 id="keys-h">Keyboard shortcuts</h2><button type="button" class="icon ghost" id="keys-close" aria-label="Close"><?= icon('x') ?></button></div>
+  <ul class="keys">
+    <li><span>Search everything</span><span><span id="keys-pal"></span> or <kbd>/</kbd></span></li>
+    <li><span>TV mode</span><kbd>T</kbd></li>
+    <li><span>This list</span><kbd>?</kbd></li>
+  </ul>
+  <h3>Go to</h3>
+  <ul class="keys" id="keys-go"></ul>
+  <label class="check"><input type="checkbox" id="keys-on"> Use single-key shortcuts in this browser</label>
+</dialog>
+<?php }
 
 function page_foot(array $scripts = []): void { ?>
     </main>
@@ -829,6 +863,7 @@ function page_foot(array $scripts = []): void { ?>
   </div>
 </div>
 <div id="toasts" class="toasts" aria-live="polite"></div>
+<?php if (isset($GLOBALS['LP_SEARCH'])) search_dialog($GLOBALS['LP_SEARCH']); ?>
 <?php foreach ($scripts as $s): ?><script src="<?= h($s) ?>?v=<?= asset_v($s) ?>"></script>
 <?php endforeach; ?>
 <script src="app.js?v=<?= asset_v('app.js') ?>"></script>

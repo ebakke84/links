@@ -136,7 +136,7 @@ function toast(msg, type = 'ok', ms = 2600) {
     }
     const tag = (e.target?.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key.toLowerCase() === 't' && !document.querySelector('dialog[open]')) {
+    if (e.key.toLowerCase() === 't' && keysOn() && Date.now() - keySeq.t >= 1500 && !document.querySelector('dialog[open]')) {   // «G T» er Tools
       setTvMode(!document.body.classList.contains('tv-mode'));
     }
   });
@@ -395,6 +395,243 @@ document.querySelectorAll('[data-web-pick]').forEach((b) => b.addEventListener('
     };
     if (agent.dataset.pending === '1') { tick(); timer = setInterval(tick, 3000); }
   }
+})();
+
+// ---------------------------------------------------------------
+//  Hurtigsøk (Ctrl+K / ⌘K) og hurtigtaster – på alle sider
+// ---------------------------------------------------------------
+let cmdHost = null;       // forsiden melder seg her (portal()), så søket kan bytte visning uten å laste siden på nytt
+const keySeq = { t: 0 };  // tidspunktet «G» ble trykket: neste tast velger side
+const keysOn = () => { try { return localStorage.getItem('lp.keys') !== '0'; } catch { return true; } };
+(function quickSearch() {
+  const dlg = document.getElementById('cmd-dlg');
+  if (!dlg) return;
+  const $ = (id) => document.getElementById(id);
+  const CFG = JSON.parse($('cmd-cfg').textContent), L = (k) => CFG.labels[k] ?? k;
+  const q = $('cmd-q'), list = $('cmd-list'), keysDlg = $('keys-dlg');
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const icon = (n) => `<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+  const mac = /mac|iphone|ipad/i.test(navigator.userAgent);
+  const kbd = document.querySelector('#cmd-open kbd');
+  if (kbd && !mac) kbd.textContent = 'Ctrl+K';
+
+  let data = { links: [], fleet: [], mon: [], agents: [], web: [] }, got = 0, err = '', busy = null;
+  let hits = [], idx = 0;
+
+  // --- Gå til noe. På forsiden byttes visningen direkte; fra de andre sidene tas målet med over (sessionStorage). ---
+  function go(d) {
+    if (cmdHost) { cmdHost.go(d); return; }
+    try { sessionStorage.setItem('lp.go', JSON.stringify(d)); } catch (e) { /* siden åpnes, men uten utfylte felt */ }
+    location.href = 'index.php#' + d.view + (d.sub ? '/' + d.sub : '');
+  }
+  const url = (u) => () => { location.href = u; };
+  function post(fields) {
+    const f = document.createElement('form');
+    f.method = 'post'; f.action = 'security.php'; f.hidden = true;
+    for (const [k, v] of Object.entries({ csrf: CFG.csrf, ...fields })) { const i = document.createElement('input'); i.type = 'hidden'; i.name = k; i.value = v; f.appendChild(i); }
+    document.body.appendChild(f); f.submit();
+  }
+
+  // --- Hva som kan søkes i. key er fast, så «Recent» kjenner igjen det samme neste gang. ---
+  // g = gruppe, x = ekstra søkeord, main = vises før du har skrevet noe
+  const V = (key, t, s, ic, d, o = {}) => ({ key, t, s, ic, g: 'Pages', run: () => go(d), ...o });
+  const U = (key, t, s, ic, u, o = {}) => ({ key, t, s, ic, g: 'Pages', run: url(u), ...o });
+  const T = (sub, t, s, x = '') => V('tool:' + sub, t, s, 'term', { view: 'tools', sub }, { g: 'Tools', x });
+  const pages = [
+    V('p:links', 'Overview', 'The front page', 'grid', { view: 'links' }, { main: 1, k: 'O' }),
+    V('p:library', 'Links', 'All links', 'link', { view: 'library' }, { main: 1, k: 'L' }),
+    V('p:fleet', 'Fleet', 'FortiGate, UniFi, Meraki, Synology and Proxmox', 'site', { view: 'fleet' }, { main: 1, k: 'F' }),
+    U('p:agents', 'Servers & Agents', 'Server health, updates and actions', 'server', 'security.php?t=agents', { main: 1, k: 'A' }),
+    V('p:monitor', 'Monitor', 'All checks', 'pulse', { view: 'monitor', sub: 'checks' }, { main: 1, k: 'M' }),
+    V('p:map', 'Topology Map', 'What depends on what', 'topo', { view: 'monitor', sub: 'map' }),
+    V('p:inc', 'Incidents', 'Ongoing and earlier incidents', 'warn', { view: 'monitor', sub: 'incidents' }, { main: 1, k: 'I' }),
+    ...(CFG.starlink ? [V('p:starlink', 'Starlink', 'Dish status, sky map and alignment', 'dish', { view: 'monitor', sub: 'starlink' })] : []),
+    V('p:tools', 'NetOps & Tools', 'Network tools and calculators', 'term', { view: 'tools' }, { main: 1, k: 'T' }),
+    U('p:sec', 'Security & EOL', 'Score, trend and what to fix first', 'shield', 'security.php', { main: 1, k: 'S' }),
+    U('p:admin', L('top.admin'), 'Settings', 'admin', 'admin.php', { main: 1, k: 'D' }),
+    ...[['agents&v=containers', 'Containers', 'Docker containers on all machines', 'docker'], ['agents&v=changes', 'What changed', 'Changes on the machines', ''], ['agents&add=1', 'Add agent', 'Install the agent on a new machine', 'new server']].map(([u, t, s, x]) => U('s:' + u, t, s, 'server', 'security.php?t=' + u, { x })),
+    ...[['funn', 'Security: Findings', 'All open findings', 'vulnerabilities cve'], ['enheter', 'Security: Devices', 'Every device found', 'assets'], ['net', 'Security: Network scan', 'Scan now, targets and schedule', 'nmap'], ['web', 'Security: Web services', 'TLS, headers and post-quantum', 'pqc certificates'],
+      ['traffic', 'Security: Web traffic', 'Visitors, errors and attacks', 'geoip map'], ['rapport', 'Security: Report', 'Print or save as PDF', ''], ['innst', 'Security: Settings', 'Deadlines, sources and customers', '']].map(([u, t, s, x]) => U('s:' + u, t, s, 'shield', 'security.php?t=' + u, { x })),
+    ...[['settings', 'Admin: Settings', 'Title, password and intervals', ''], ['labels', 'Admin: Texts', 'Change menus, buttons and headings', 'labels'], ['notify', 'Admin: Notifications', 'Teams, push and e-mail', 'webhook ntfy smtp'], ['data', 'Admin: Data', 'Backup, restore and import', 'off-site export'],
+      ['fgt', 'Admin: FortiGate', 'Firewalls over SNMPv3', 'fortinet'], ['unifi', 'Admin: UniFi', 'Controllers', 'hostifi ubiquiti'], ['meraki', 'Admin: Meraki', 'API keys and organisations', ''], ['snmp', 'Admin: Synology & Proxmox', 'SNMP hosts', 'nas'],
+      ...(CFG.dns ? [['dns', 'Admin: DNS', 'Internal DNS records', 'powerdns']] : []), ['mon', 'Admin: Monitoring', 'Checks, intervals and maintenance', ''], ['status', 'Admin: Status', 'Jobs and services on the portal', 'system timers'], ['log', 'Admin: System log', 'What has happened', ''], ['news', "What's new", 'Changes in every version', 'changelog version']]
+      .map(([u, t, s, x]) => U('a:' + u, t, s, 'admin', 'admin.php?p=' + u, { x })),
+    T('scan', L('tools.scan'), 'Open TCP ports on a host or network', 'portscan'), T('ping', L('tools.ping'), 'Response time, packet loss and jitter'), T('agent', L('tools.agent'), 'Test the network from a machine with an agent', 'traceroute'),
+    T('dns', L('tools.dns'), 'A, MX, TXT, PTR …', 'nslookup dig'), T('vlsm', L('calc.vlsm'), 'Subnets and splitting', 'subnet calculator'), T('agg', L('calc.agg'), 'IP lookup and CIDR summarisation'), T('mask', L('calc.mask'), 'Mask, wildcard, Cisco ACL and FortiGate'),
+    T('mac', L('calc.mac'), 'Format and vendor', 'oui'), T('pw', L('calc.pw'), 'Password and PSK generator', 'wpa'), T('mail', L('tools.mail'), 'MX, SPF, DMARC and DKIM', 'e-mail'), T('ssl', L('tools.ssl'), 'Check the certificate of one host', 'tls'),
+    T('sslall', L('tools.sslall'), 'Expiry for all HTTPS links', 'tls certificates'), T('diff', L('tools.diff'), 'Compare two configs', 'fortios'),
+  ];
+  function openLink(l) {
+    const u = String(l.url || '').trim();
+    // samme regel som på forsiden: bare kjente skjema, aldri javascript: eller data:
+    if (/^[a-z][a-z0-9+.\-]*:/i.test(u.replace(/[\s\u0000-\u001f]/g, '')) && !/^(https?|ssh|rdp|vnc|smb|telnet|ftp|sftp|winbox|mailto):/i.test(u)) return;
+    if (/^https?:/i.test(u)) { window.open(u, '_blank', 'noopener,noreferrer'); return; }
+    const a = document.createElement('a');
+    a.href = u; a.className = 'sprite'; document.body.appendChild(a); a.click(); a.remove();
+  }
+  const KIND = { fortigate: 'FortiGate', unifi: 'UniFi', meraki: 'Meraki', synology: 'Synology', proxmox: 'Proxmox' };
+  const FD = { ok: 'up', wn: 'warn', dn: 'down' }, MD = { up: 'up', warn: 'warn', down: 'down' };
+  function items() {
+    const out = [];
+    for (const a of data.agents) {
+      const x = `${a.host} ${a.ips} ${a.os} server agent`;
+      out.push({ key: 'ag:' + a.id, t: a.name, s: [a.os, a.ips.split(' ')[0], a.online ? '' : 'offline'].filter(Boolean).join(' · '), x, dot: a.online ? 'up' : 'down', g: 'Machines', run: url('security.php?t=agents&id=' + a.id) });
+      const act = (k, t, s, ic, run) => out.push({ key: `do:${k}:${a.id}`, t: `${t} ${a.name}`, s, ic, x, g: 'Actions', act: 1, run });
+      act('check', 'Check now:', a.online ? 'Ask for a new report' : 'Runs when the machine is back', 'pulse', () => post({ a: 'agent_check', t: 'agents', id: a.id }));
+      if (a.test) act('ping', 'Ping from', 'Also traceroute', 'term', () => go({ view: 'tools', sub: 'agent', from: a.id, focus: 'nt-target' }));
+      if (a.act) act('act', 'Updates and restart:', 'Opens the page where you choose', 'server', url(`security.php?t=agents&id=${a.id}#actions`));
+    }
+    if (data.agents.length > 1) out.push({ key: 'do:check:all', t: 'Check now: all machines', s: 'Ask every agent for a new report', ic: 'pulse', g: 'Actions', run: () => post({ a: 'agent_check', t: 'agents', id: 'all' }) });
+    for (const r of data.fleet) out.push({ key: 'fl:' + r.pin, t: r.name, s: [KIND[r.kind] || r.kind, r.group, r.host].filter(Boolean).join(' · '), x: r.sub, dot: FD[r.level] || '', g: 'Devices and sites', run: () => go({ view: 'fleet', open: r.open }) });
+    for (const m of data.mon) out.push({ key: 'mon:' + m.id, t: m.name, s: [m.target, m.group].filter(Boolean).join(' · '), dot: MD[m.st] || '', g: 'Checks', run: () => go({ view: 'monitor', sub: 'checks', mon: m.id }) });
+    for (const w of data.web) out.push({ key: 'web:' + w.id, t: w.name, s: 'Web traffic · ' + w.agent, x: w.names, ic: 'globe', g: 'Web traffic', run: url('security.php?t=traffic&site=' + w.id) });
+    for (const l of cmdHost ? cmdHost.links() : data.links) out.push({ key: 'ln:' + l.id, t: l.title, s: l.url, x: `${l.client || ''} ${l.category || ''}`, copy: l.url, ic: 'link', dot: cmdHost?.state(l), tag: l.client, g: 'Links', run: () => openLink(l) });
+    if (cmdHost?.sites().length > 1) {
+      out.push({ key: 'site:', t: 'All sites', s: 'Show every site', ic: 'site', g: 'Switch site', act: 1, run: () => cmdHost.site('') });
+      for (const s of cmdHost.sites()) out.push({ key: 'site:' + s, t: s, s: 'Show only this site', ic: 'site', g: 'Switch site', act: 1, run: () => cmdHost.site(s) });
+    }
+    return [...out, ...pages];
+  }
+  // Skriver du en IP eller et domene, kan det testes direkte. Feltet fylles ut, men testen startes av deg.
+  function hostItems(raw) {
+    const h = raw.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+    const ip = /^\d{1,3}(\.\d{1,3}){3}$/.test(h) && h.split('.').every((n) => +n < 256), v6 = /^[0-9a-f]*:[0-9a-f:]*:[0-9a-f:.]*$/i.test(h);
+    const dom = /^(?=.{4,253}$)([a-z0-9_]([a-z0-9_-]*[a-z0-9])?\.)+[a-z]{2,}$/i.test(h);
+    if (!ip && !v6 && !dom) return [];
+    const m = (sub, t, s, id) => ({ key: '', t: `${t} ${h}`, s, ic: 'term', g: 'Test this address', run: () => go({ view: 'tools', sub, fill: [id, h], focus: id }) });
+    return [m('ping', 'Ping', 'From the portal', 'ping-target'), ...(CFG.isAdmin && data.agents.some((a) => a.test) ? [m('agent', 'Ping or traceroute', 'From a machine with an agent', 'nt-target')] : []),
+      ...(v6 ? [] : [m('dns', 'DNS lookup', '', 'dns-domain'), m('scan', 'Port scan', '', 'scan-target')]), ...(dom ? [m('ssl', 'SSL check', '', 'ssl-target'), m('mail', 'E-mail check', 'MX, SPF, DMARC and DKIM', 'mail-domain')] : [])];
+  }
+
+  // --- Treff: alle ordene må finnes. Navn teller mest, så starten av et ord, så resten. ---
+  const fold = (s) => String(s ?? '').toLowerCase();
+  function score(it, words, whole) {
+    const t = fold(it.t), s = fold(it.s), x = fold(it.x) + ' ' + fold(it.tag);
+    let n = t === whole ? 60 : t.startsWith(whole) ? 30 : 0;
+    for (const w of words) {
+      const i = t.indexOf(w);
+      if (i === 0) n += 20; else if (i > 0) n += /[a-z0-9æøå]/.test(t[i - 1]) ? 8 : 14;
+      else if (s.includes(w)) n += 5; else if (x.includes(w)) n += 3; else return 0;
+    }
+    return it.act ? n - 4 : n;   // selve maskinen før handlingene på den
+  }
+  const recent = () => { try { const r = JSON.parse(localStorage.getItem('lp.recent') || '[]'); return Array.isArray(r) ? r.filter((k) => typeof k === 'string') : []; } catch { return []; } };
+  const remember = (k) => { if (k) try { localStorage.setItem('lp.recent', JSON.stringify([k, ...recent().filter((o) => o !== k)].slice(0, 12))); } catch (e) { /* privat vindu */ } };
+  const PER = 6;
+  function find(raw) {
+    const all = items(), whole = fold(raw.trim());
+    if (!whole) {
+      const by = new Map(all.map((i) => [i.key, i]));
+      const r = recent().map((k) => by.get(k)).filter(Boolean).slice(0, PER).map((i) => ({ ...i, g: 'Recent' })), seen = new Set(r.map((i) => i.key));
+      return [...r, ...pages.filter((p) => p.main && !seen.has(p.key))];
+    }
+    const words = whole.split(/\s+/), g = new Map(), rec = recent();
+    for (const it of all) {
+      const n = score(it, words, whole); if (!n) continue;
+      if (!g.has(it.g)) g.set(it.g, []);
+      g.get(it.g).push([n + (rec.includes(it.key) ? 3 : 0), it]);
+    }
+    const groups = [...g.values()].map((l) => l.sort((a, b) => b[0] - a[0])).sort((a, b) => b[0][0] - a[0][0]);
+    const only = groups.length === 1 ? 20 : PER;
+    return [...groups.flatMap((l) => l.slice(0, only).map((e) => e[1])), ...hostItems(raw)];
+  }
+  function mark(i) {
+    idx = i;
+    list.querySelectorAll('.cmd-item').forEach((b, n) => { b.classList.toggle('sel', n === i); b.setAttribute('aria-selected', String(n === i)); });
+    q.setAttribute('aria-activedescendant', hits[i] ? 'cmd-i' + i : '');
+  }
+  function paint() {
+    hits = find(q.value);
+    idx = Math.min(idx, Math.max(0, hits.length - 1));
+    let g = '';
+    const more = err ? `<p class="cmd-note">${esc(err)}</p>` : busy && !got ? '<p class="cmd-note">Loading machines and devices …</p>' : '';
+    list.innerHTML = hits.map((it, i) => {
+      const head = it.g !== g ? `<div class="cmd-g" role="presentation">${esc(g = it.g)}</div>` : '';
+      return `${head}<button type="button" class="cmd-item" id="cmd-i${i}" data-cidx="${i}" role="option" tabindex="-1">
+        <span class="ci-main"><span class="lic">${it.dot !== undefined && it.dot !== null ? `<span class="dot ${esc(it.dot)}"></span>` : icon(it.ic || 'go')}</span><span class="ci-title">${esc(it.t)}</span><span class="ci-sub">${esc(it.s)}</span></span>
+        ${it.k && keysOn() ? `<span class="ci-key"><kbd>G</kbd> <kbd>${it.k}</kbd></span>` : it.tag ? `<span class="ci-group">${esc(it.tag)}</span>` : ''}</button>`;
+    }).join('') + (hits.length ? more : more || `<div class="cmd-empty">No matches for “${esc(q.value.trim())}”</div>`);
+    mark(idx);
+  }
+  function load() {
+    if (busy || Date.now() - got < 20000) return;
+    busy = fetch('api.php?a=search' + (CFG.isAdmin ? '&admin=1' : ''), { headers: { 'X-Portal': '1' }, cache: 'no-store', credentials: 'same-origin' })
+      .then(async (r) => { const d = await r.json(); if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`); return d; })
+      .then((d) => { data = d; got = Date.now(); err = d.expired ? 'You have been logged out, so machines are not shown. Log in under Admin.' : ''; })
+      .catch((e) => { err = 'Could not load machines and devices: ' + e.message; })
+      .finally(() => {
+        busy = null;
+        if (!dlg.open) return;
+        const cur = hits[idx]?.key, moved = idx > 0;   // behold valget når treffene kommer mens du blar
+        paint();
+        const n = moved ? hits.findIndex((h) => h.key === cur) : 0;
+        if (n > 0) mark(n);
+      });
+  }
+  function open() {
+    if (dlg.open) { dlg.close(); return; }
+    if (document.querySelector('dialog[open]')) return;   // ikke oppå et detaljvindu
+    q.value = ''; idx = 0;
+    load(); paint();
+    dlg.showModal(); q.focus(); list.scrollTop = 0;
+  }
+  async function exec(i, copy) {
+    const it = hits[i];
+    if (!it) return;
+    if (copy && it.copy) {
+      dlg.close();
+      let ok = false;
+      if (cmdHost) ok = await cmdHost.copy(it.copy);
+      else try { await navigator.clipboard.writeText(it.copy); ok = true; } catch (e) { /* uten HTTPS */ }
+      toast(ok ? 'Copied: ' + it.copy : 'Could not copy', ok ? 'ok' : 'err', 2200);
+      return;
+    }
+    remember(it.key); dlg.close(); it.run();
+  }
+  $('cmd-open').addEventListener('click', open);
+  q.addEventListener('input', () => { idx = 0; paint(); list.scrollTop = 0; });
+  q.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!hits.length) return;
+      mark((idx + (e.key === 'ArrowDown' ? 1 : -1) + hits.length) % hits.length);
+      list.querySelector('.cmd-item.sel')?.scrollIntoView({ block: 'nearest' });
+      if (idx === 0) list.scrollTop = 0;
+    } else if (e.key === 'Enter') { e.preventDefault(); exec(idx, e.shiftKey); }
+    else if (e.key === 'Escape') { e.preventDefault(); dlg.close(); }   // type=search tømmer ellers feltet på første Esc
+  });
+  list.addEventListener('click', (e) => { const b = e.target.closest('[data-cidx]'); if (b) exec(+b.dataset.cidx, e.shiftKey); });
+  $('cmd-close').addEventListener('click', () => dlg.close());
+  for (const d of [dlg, keysDlg]) d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
+
+  // --- Hurtigtaster ---
+  $('keys-close').addEventListener('click', () => keysDlg.close());
+  $('cmd-keys').addEventListener('click', () => { dlg.close(); showKeys(); });
+  const cb = $('keys-on');
+  cb.addEventListener('change', () => { try { localStorage.setItem('lp.keys', cb.checked ? '1' : '0'); } catch (e) { /* privat vindu */ } });
+  function showKeys() {
+    cb.checked = keysOn();
+    $('keys-go').innerHTML = pages.filter((p) => p.k).map((p) => `<li><span>${esc(p.t)}</span><span><kbd>G</kbd> <kbd>${p.k}</kbd></span></li>`).join('');
+    $('keys-pal').innerHTML = `<kbd>${mac ? '⌘' : 'Ctrl'}</kbd> <kbd>K</kbd>`;
+    keysDlg.showModal();
+  }
+  window.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); open(); return; }
+    if (e.key === 'Shift') return;
+    const wait = Date.now() - keySeq.t < 1500; keySeq.t = 0;
+    if (!keysOn() || e.metaKey || e.ctrlKey || e.altKey || e.repeat || document.querySelector('dialog[open]')) return;
+    if (e.target?.closest?.('input, textarea, select, [contenteditable]')) return;
+    const k = e.key.toUpperCase();
+    if (wait) { const p = pages.find((x) => x.k === k); if (p) { e.preventDefault(); p.run(); } return; }
+    if (k === 'G') keySeq.t = Date.now();
+    else if (k === '/') { e.preventDefault(); open(); }
+    else if (k === '?') { e.preventDefault(); showKeys(); }
+  });
+
+  // Maskinsiden du har åpen, legges også i «Recent»
+  const m = location.pathname.endsWith('security.php') && new URLSearchParams(location.search);
+  if (m && m.get('t') === 'agents' && /^[a-f0-9]{12}$/.test(m.get('id') || '')) remember('ag:' + m.get('id'));
 })();
 
 const cfgEl = document.getElementById('cfg');
@@ -3037,133 +3274,6 @@ function portal(CFG) {
   });
 
   // -------------------------------------------------------------
-  //  Kommandopalett (Ctrl+K / ⌘K)
-  // -------------------------------------------------------------
-  const cmdDlg = $('cmd-dlg'), cmdQ = $('cmd-q'), cmdList = $('cmd-list');
-  const cmdKbd = document.querySelector('#cmd-open kbd');
-  if (cmdKbd && !/mac|iphone|ipad/i.test(navigator.userAgent)) cmdKbd.textContent = 'Ctrl+K';
-
-  let cmdHits = [], cmdIdx = 0;
-  function cmdNavItems() {
-    return [
-      { kind: 'nav', title: L('nav.links'), sub: 'Overview of all links', group: 'View', run: () => setView('links') },
-      { kind: 'nav', title: L('nav.monitor'), sub: 'Monitoring from the server', group: 'View', run: () => setView('monitor', 'checks') },
-      { kind: 'nav', title: 'Starlink', sub: 'Dish status, sky map and alignment', group: 'View', run: () => setView('monitor', 'starlink') },
-      { kind: 'nav', title: 'Links', sub: 'All links – ★ puts a link in Quick Launch on the Overview', group: 'View', run: () => setView('library') },
-      { kind: 'nav', title: 'Fleet', sub: 'All FortiGates, UniFi sites, Meraki networks, Synology and Proxmox', group: 'View', run: () => setView('fleet') },
-      { kind: 'nav', title: L('calc.vlsm'), sub: 'Subnets and splitting', group: L('tools.g.calc'), run: () => setView('tools', 'vlsm') },
-      { kind: 'nav', title: L('calc.agg'), sub: 'IP lookup and CIDR summarisation', group: L('tools.g.calc'), run: () => setView('tools', 'agg') },
-      { kind: 'nav', title: L('calc.mask'), sub: 'Mask, wildcard, Cisco ACL and FortiGate', group: L('tools.g.calc'), run: () => setView('tools', 'mask') },
-      { kind: 'nav', title: L('calc.mac'), sub: 'MAC formatting and IEEE OUI', group: L('tools.g.calc'), run: () => setView('tools', 'mac') },
-      { kind: 'nav', title: L('calc.pw'), sub: 'Password and PSK generator', group: L('nav.tools'), run: () => setView('tools', 'pw') },
-      { kind: 'nav', title: L('tools.scan'), sub: 'Parallel TCP port scanner', group: L('nav.tools'), run: () => setView('tools', 'scan') },
-      { kind: 'nav', title: L('tools.ping'), sub: 'Ping with packet loss and jitter', group: L('nav.tools'), run: () => setView('tools', 'ping') },
-      { kind: 'nav', title: L('tools.agent'), sub: 'Test the network from a machine with an agent', group: L('nav.tools'), run: () => setView('tools', 'agent') },
-      { kind: 'nav', title: L('tools.dns'), sub: 'DNS lookup (nslookup)', group: L('nav.tools'), run: () => setView('tools', 'dns') },
-      { kind: 'nav', title: L('tools.mail'), sub: 'MX, SPF, DMARC and DKIM', group: L('nav.tools'), run: () => setView('tools', 'mail') },
-      { kind: 'nav', title: L('tools.ssl'), sub: 'Check the certificate of one host', group: L('nav.tools'), run: () => setView('tools', 'ssl') },
-      { kind: 'nav', title: L('tools.sslall'), sub: 'Expiry overview for all HTTPS links', group: L('nav.tools'), run: () => setView('tools', 'sslall') },
-      { kind: 'nav', title: L('tools.diff'), sub: 'Config diff with FortiOS filter', group: L('nav.tools'), run: () => setView('tools', 'diff') },
-      { kind: 'nav', title: L('top.admin'), sub: 'Texts, settings, backup and internal DNS', group: 'Admin', run: () => { location.href = 'admin.php'; } },
-      { kind: 'nav', title: 'Security', sub: 'Vulnerabilities, devices, scans and agents', group: 'Admin', run: () => { location.href = 'security.php'; } },
-      { kind: 'nav', title: 'Security › Findings', sub: 'All open findings, filter and accept', group: 'Admin', run: () => { location.href = 'security.php?t=funn'; } },
-      { kind: 'nav', title: 'Security › Network scan', sub: 'Scan now, targets and schedule', group: 'Admin', run: () => { location.href = 'security.php?t=net'; } },
-      { kind: 'nav', title: 'Security › Agents', sub: 'Machines with an agent, add an agent', group: 'Admin', run: () => { location.href = 'security.php?t=agents'; } },
-      { kind: 'nav', title: 'FortiGate', sub: 'SNMPv3 devices on the front page', group: 'Admin', run: () => { location.href = 'admin.php?p=fgt'; } },
-      ...(siteList.length >= 2 ? [
-        { kind: 'nav', title: 'All sites', sub: 'Show links and checks across every site', group: 'Switch site', run: () => setActiveSite('') },
-        ...siteList.map((s) => ({ kind: 'nav', title: s, sub: `Filter overview and Monitor to ${s}`, group: 'Switch site', run: () => setActiveSite(s) })),
-      ] : []),
-    ];
-  }
-  function renderCmd() {
-    const q = cmdQ.value.trim().toLowerCase();
-    const linkItems = links
-      .filter((l) => !q || has(l.title, q) || has(l.url, q) || has(l.client, q) || has(l.category, q))
-      .slice(0, q ? 18 : 8)
-      .map((l) => ({ kind: 'link', link: l, title: l.title, sub: l.url, group: l.client || L('links.group') }));
-    const navItems = cmdNavItems()
-      .filter((n) => !q || has(n.title, q) || has(n.sub, q) || has(n.group, q));
-    cmdHits = [...linkItems, ...navItems].slice(0, 20);
-    cmdIdx = Math.min(cmdIdx, Math.max(0, cmdHits.length - 1));
-
-    if (!cmdHits.length) {
-      cmdList.innerHTML = `<div class="cmd-empty">No matches for «${esc(cmdQ.value.trim())}»</div>`;
-      return;
-    }
-    cmdList.innerHTML = cmdHits.map((it, i) => {
-      let lead = `<span class="lic">${icon('go')}</span>`;
-      let meta = '';
-      if (it.kind === 'link') {
-        const s = statusCache[String(it.link.id)];
-        const st = linkState(it.link.id);
-        lead = liveStatus && hasHost(it.link.url)
-          ? `<span class="dot${st !== 'pending' ? ' ' + st : ''}"></span>`
-          : `<span class="lic">${icon(linkIcon(it.link.url))}</span>`;
-        if (s && s.up) meta = `<span class="lms up">${fmtMs(s.latency)} ms</span>`;
-        else if (s && s.hostUp) meta = '<span class="lms warn">SERVICE</span>';
-        else if (s) meta = '<span class="lms down">DOWN</span>';
-      }
-      return `<button type="button" class="cmd-item${i === cmdIdx ? ' sel' : ''}" data-cidx="${i}" role="option" aria-selected="${i === cmdIdx}">
-        <span class="ci-main">${lead}<span class="ci-title">${esc(it.title)}</span><span class="ci-sub mono">${esc(it.sub)}</span></span>
-        ${meta}<span class="ci-group">${esc(it.group)}</span>
-      </button>`;
-    }).join('');
-  }
-  async function execCmd(i, copyOnly = false) {
-    const it = cmdHits[i];
-    if (!it) return;
-    cmdDlg.close();
-    if (it.kind === 'nav') { it.run(); return; }
-    const url = it.link.url || '';
-    if (copyOnly) { toast((await copyText(url)) ? 'Copied: ' + url : 'Could not copy', 'ok', 2200); return; }
-    const href = safeHref(url);
-    if (href === '#') return;
-    if (isHttp(url)) window.open(href, '_blank', 'noopener,noreferrer');
-    else {
-      const a = document.createElement('a');
-      a.href = href; a.className = 'sprite';
-      document.body.appendChild(a); a.click(); a.remove();
-    }
-  }
-  function openCmd() {
-    if (!cmdDlg) return;
-    cmdQ.value = ''; cmdIdx = 0;
-    renderCmd();
-    if (!cmdDlg.open) cmdDlg.showModal();
-    cmdQ.focus();
-  }
-  $('cmd-open')?.addEventListener('click', openCmd);
-  cmdQ?.addEventListener('input', () => { cmdIdx = 0; renderCmd(); });
-  cmdQ?.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      if (!cmdHits.length) return;
-      cmdIdx = (cmdIdx + (e.key === 'ArrowDown' ? 1 : -1) + cmdHits.length) % cmdHits.length;
-      renderCmd();
-      cmdList.querySelector('.cmd-item.sel')?.scrollIntoView({ block: 'nearest' });
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      execCmd(cmdIdx, e.shiftKey);
-    } else if (e.key === 'Escape') {
-      // type=search tømmer feltet på første Esc i Chrome – lukk paletten med én gang i stedet
-      e.preventDefault();
-      cmdDlg.close();
-    }
-  });
-  cmdList?.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-cidx]');
-    if (b) execCmd(+b.dataset.cidx, e.shiftKey);
-  });
-  cmdDlg?.addEventListener('click', (e) => { if (e.target === cmdDlg) cmdDlg.close(); });
-  window.addEventListener('keydown', (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-      e.preventDefault();
-      if (cmdDlg?.open) cmdDlg.close(); else openCmd();
-    }
-  });
-
-  // -------------------------------------------------------------
   //  Brannmurer: live data fra FortiGate via SNMPv3 (a=fgt)
   // -------------------------------------------------------------
   const nf = new Intl.NumberFormat('en-GB');
@@ -4682,6 +4792,24 @@ function portal(CFG) {
   // -------------------------------------------------------------
   const [hv, hs] = location.hash.replace(/^#/, '').split('/');
   setView(hv || 'links', hs);
+  // Hurtigsøket: bytt visning, og fyll ut felt eller åpne detaljvinduet det ble bedt om
+  function cmdGo(d) {
+    setView(d.view, d.sub || undefined);
+    // Verktøy med to utgaver på samme side: feltet må være synlig før det fylles ut
+    if (d.fill && d.sub === 'ping') $('ping-mode')?.querySelector('[data-pm="portal"]')?.click();
+    if (d.fill && d.sub === 'ssl') $('ssl-mode')?.querySelector('[data-sm="single"]')?.click();
+    if (d.fill && $(d.fill[0])) $(d.fill[0]).value = d.fill[1];
+    if (d.from && $('nt-from')) {
+      try { localStorage.setItem('lp.ntFrom', d.from); } catch (e) { /* privat vindu */ }
+      const f = $('nt-from');
+      if ([...f.options].some((o) => o.value === d.from && !o.disabled) && f.value !== d.from) { f.value = d.from; f.dispatchEvent(new Event('change', { bubbles: true })); }
+    }
+    if (d.focus) $(d.focus)?.focus();
+    if (d.open) openFleetItem({ open: d.open });
+    if (d.mon) openMon(d.mon);
+  }
+  cmdHost = { go: cmdGo, links: () => links, sites: () => siteList, site: setActiveSite, copy: copyText, state: (l) => (liveStatus && hasHost(l.url) ? linkState(l.id).replace('pending', '') : null) };
+  try { const d = JSON.parse(sessionStorage.getItem('lp.go') || 'null'); sessionStorage.removeItem('lp.go'); if (d) cmdGo(d); } catch (e) { /* ingenting å åpne */ }
   window.addEventListener('hashchange', () => { const [v2, s2] = location.hash.replace(/^#/, '').split('/'); setView(v2 || 'links', s2); });
   loadLinks();
 }

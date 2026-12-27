@@ -303,6 +303,12 @@ if ($api === 'fleet') {
     require_once __DIR__ . '/fleet.php';
     out(['rows' => fleet_rows(), 'ts' => time()]);
 }
+if ($api === 'search') {   // hurtigsøket: maskiner med agent bare for innloggede (search.php)
+    $adm = admin_session_active();
+    if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
+    require_once __DIR__ . '/search.php';
+    out(search_items($adm) + ['expired' => !$adm && isset($_GET['admin'])]);
+}
 if ($api === 'attention') {   // øverst på forsiden: bare navn og feil som også vises i Fleet og Monitor
     require_once __DIR__ . '/vuln.php';
     require_once __DIR__ . '/sec_core.php';

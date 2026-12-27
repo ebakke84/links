@@ -7,8 +7,7 @@ require __DIR__ . '/agents.php';
 require __DIR__ . '/sec_core.php';
 require __DIR__ . '/fleet.php';
 
-$right = '<button type="button" id="cmd-open" class="cmd-btn" title="Quick search (Ctrl+K / ⌘K)">' . icon('search') . '<span class="cmd-lbl">Search everything …</span><kbd>⌘K</kbd></button>'
-       . '<button type="button" id="lock" class="icon" title="' . h(t('top.locked')) . '">'
+$right = '<button type="button" id="lock" class="icon" title="' . h(t('top.locked')) . '">'
        . '<span class="when-locked">' . icon('lock') . '</span><span class="when-unlocked">' . icon('unlock') . '</span></button>'
        . '<button type="button" id="live" class="icon" title="' . h(t('top.status')) . '">' . icon('pulse') . '</button>';
 
@@ -570,7 +569,6 @@ page_head('Overview', '', $right, [
   </form>
 </dialog>
 
-<!-- ============ Kommandopalett (Ctrl+K / ⌘K) ============ -->
 <dialog id="fw-dlg" class="fw-dlg" aria-label="Firewall">
   <div class="fd-head">
     <div class="fd-title"><span class="dot" id="fd-dot"></span><div><h2 id="fd-name">…</h2><span class="muted small" id="fd-sub"></span></div></div>
@@ -601,18 +599,5 @@ page_head('Overview', '', $right, [
     <button type="button" class="ghost fd-close" id="sh-close" aria-label="Close"><?= icon('x') ?></button>
   </div>
   <div class="fd-body" id="sh-body"><div class="fw-skel"></div></div>
-</dialog>
-<dialog id="cmd-dlg" class="cmd-dlg">
-  <div class="cmd-head">
-    <?= icon('search') ?>
-    <input type="search" id="cmd-q" placeholder="<?= h(t('cmd.placeholder')) ?>" autocomplete="off">
-    <kbd>ESC</kbd>
-  </div>
-  <div id="cmd-list" class="cmd-list" role="listbox"></div>
-  <div class="cmd-foot">
-    <span><kbd>↑</kbd><kbd>↓</kbd> select</span>
-    <span><kbd>↵</kbd> open / go to</span>
-    <span><kbd>Shift</kbd>+<kbd>↵</kbd> copy address</span>
-  </div>
 </dialog>
 <?php page_foot(['vendor/diff.min.js']);

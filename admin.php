@@ -60,6 +60,7 @@ if (!$authed) {
         'rail_starlink' => $hasStarlink,
         'rail_sec' => true,
         'rail_news' => news_unseen(),
+        'search' => false,
     ]); ?>
     <?php foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></div><?php endforeach; ?>
     <div class="card narrow">
