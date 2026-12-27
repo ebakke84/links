@@ -2,6 +2,13 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.42.0 – 2026-12-26
+
+- **Cleaner side menu:** removed duplicate **Incidents** (now inside **Monitor & Map**, which carries the live incident dot) and duplicate **System Status** (already in the footer and `Admin → Status`), while keeping **Starlink** in the side menu. Clicking the version number in the sidebar footer now opens **What's new** directly (with the blue dot on new releases).
+- **Focused `Servers & Agents` and leaner `Security & EOL`:** **Servers & Agents** no longer shows the 9 Security tabs at the top. **Security & EOL** now has 6 clean tabs (*Overview, Findings, Devices, Network scan, Web, Report*), merging *Web services* and *Web traffic* into one **Web** tab (*Services & TLS · Traffic & Map*) and moving *Settings* to a compact button on the right.
+- **Consolidated `NetOps & Tools`:** merged *Ping* and *Ping & traceroute via agent* into **Ping & Traceroute** (*From portal · Via agent*), and merged *SSL check* and *SSL overview* into **SSL / TLS** (*Single host · All HTTPS links*). Legacy hashes (`#tools/agent`, `#tools/sslall`) continue to work.
+- **Leaner `Admin`:** **Settings** is now the default Admin tab; *Texts* moved inside *Admin → Settings* (*UI texts & labels*), and *What's new* moved to the version link in the sidebar footer.
+
 ## 1.41.0 – 2026-12-26
 
 - **Redesigned Monitor & dedicated Topology Map:**

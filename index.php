@@ -340,8 +340,7 @@ page_head('Overview', '', $right, [
     <input type="search" class="tool-find" id="tool-find" placeholder="<?= h(t('tools.find')) ?>" autocomplete="off">
     <div class="tn-group"><h4><?= h(t('tools.g.net')) ?></h4>
       <button type="button" data-sub="scan" class="on"><span><?= h(t('tools.scan')) ?></span><small><?= h(t('tools.d.scan')) ?></small></button>
-      <button type="button" data-sub="ping"><span><?= h(t('tools.ping')) ?></span><small><?= h(t('tools.d.ping')) ?></small></button>
-      <button type="button" data-sub="agent"><span><?= h(t('tools.agent')) ?></span><small><?= h(t('tools.d.agent')) ?></small></button>
+      <button type="button" data-sub="ping"><span>Ping &amp; Traceroute</span><small>From portal or via an agent</small></button>
       <button type="button" data-sub="dns"><span><?= h(t('tools.dns')) ?></span><small><?= h(t('tools.d.dns')) ?></small></button>
     </div>
     <div class="tn-group"><h4><?= h(t('tools.g.calc')) ?></h4>
@@ -352,8 +351,7 @@ page_head('Overview', '', $right, [
     </div>
     <div class="tn-group"><h4><?= h(t('tools.g.mail')) ?></h4>
       <button type="button" data-sub="mail"><span><?= h(t('tools.mail')) ?></span><small><?= h(t('tools.d.mail')) ?></small></button>
-      <button type="button" data-sub="ssl"><span><?= h(t('tools.ssl')) ?></span><small><?= h(t('tools.d.ssl')) ?></small></button>
-      <button type="button" data-sub="sslall"><span><?= h(t('tools.sslall')) ?></span><small><?= h(t('tools.d.sslall')) ?></small></button>
+      <button type="button" data-sub="ssl"><span>SSL / TLS</span><small>Certificate check &amp; HTTPS overview</small></button>
     </div>
     <div class="tn-group"><h4><?= h(t('tools.g.other')) ?></h4>
       <button type="button" data-sub="pw"><span><?= h(t('calc.pw')) ?></span><small><?= h(t('tools.d.pw')) ?></small></button>
@@ -375,31 +373,34 @@ page_head('Overview', '', $right, [
   </div>
 
   <div class="card tool" data-pane="tools-ping" hidden>
-    <div class="tool-head"><h2><?= h(t('tools.ping')) ?></h2><p class="muted small"><?= h(t('tools.d.ping')) ?></p></div>
-    <form class="form" id="ping-form">
-      <label class="grow">IP or hostname<input id="ping-target" class="mono" autocomplete="off"></label>
-      <label>Packets<select id="ping-count" class="w-sm"><option>5</option><option selected>10</option><option>20</option><option>50</option></select></label>
-      <button type="submit" class="primary"><?= h(t('btn.ping')) ?></button>
-    </form>
-    <div id="ping-out" class="out"></div>
-  </div>
-
-  <div class="card tool" data-pane="tools-agent" hidden>
-    <div class="tool-head"><h2><?= h(t('tools.agent')) ?></h2><p class="muted small"><?= h(t('tools.d.agent')) ?></p></div>
-    <?php if (!$isAdmin): ?>
-    <p class="small">You must be logged in to test from the machines. <a href="admin.php">Log in</a> and come back here.</p>
-    <?php else: ?>
-    <form class="form" id="nt-form">
-      <label class="grow">From<select id="nt-from" required><option value="">Loading …</option></select></label>
-      <label class="grow">To – IP or hostname<input id="nt-target" class="mono" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="253" required></label>
-      <label>Test<select id="nt-kind" class="w-md"><option value="ping">Ping</option><option value="trace">Traceroute</option></select></label>
-      <label id="nt-count-l">Packets<select id="nt-count" class="w-sm"><option>5</option><option selected>10</option><option>20</option><option>50</option></select></label>
-      <button type="submit" class="primary" id="nt-run">Run</button>
-    </form>
-    <p class="muted small" id="nt-note" aria-live="polite"></p>
-    <div id="nt-out" class="out"></div>
-    <div id="nt-old"></div>
-    <?php endif; ?>
+    <div class="tool-head tool-head-row">
+      <div><h2>Ping &amp; Traceroute</h2><p class="muted small"><?= h(t('tools.d.ping')) ?></p></div>
+      <div class="seg" id="ping-mode"><button type="button" data-pm="portal" class="on">From portal</button><button type="button" data-pm="agent">Via agent</button></div>
+    </div>
+    <div id="ping-portal-wrap">
+      <form class="form" id="ping-form">
+        <label class="grow">IP or hostname<input id="ping-target" class="mono" autocomplete="off"></label>
+        <label>Packets<select id="ping-count" class="w-sm"><option>5</option><option selected>10</option><option>20</option><option>50</option></select></label>
+        <button type="submit" class="primary"><?= h(t('btn.ping')) ?></button>
+      </form>
+      <div id="ping-out" class="out"></div>
+    </div>
+    <div id="ping-agent-wrap" hidden>
+      <?php if (!$isAdmin): ?>
+      <p class="small">You must be logged in to test from the machines. <a href="admin.php">Log in</a> and come back here.</p>
+      <?php else: ?>
+      <form class="form" id="nt-form">
+        <label class="grow">From<select id="nt-from" required><option value="">Loading …</option></select></label>
+        <label class="grow">To – IP or hostname<input id="nt-target" class="mono" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="253" required></label>
+        <label>Test<select id="nt-kind" class="w-md"><option value="ping">Ping</option><option value="trace">Traceroute</option></select></label>
+        <label id="nt-count-l">Packets<select id="nt-count" class="w-sm"><option>5</option><option selected>10</option><option>20</option><option>50</option></select></label>
+        <button type="submit" class="primary" id="nt-run">Run</button>
+      </form>
+      <p class="muted small" id="nt-note" aria-live="polite"></p>
+      <div id="nt-out" class="out"></div>
+      <div id="nt-old"></div>
+      <?php endif; ?>
+    </div>
   </div>
 
   <div class="card tool" data-pane="tools-dns" hidden>
@@ -474,21 +475,24 @@ page_head('Overview', '', $right, [
   </div>
 
   <div class="card tool" data-pane="tools-ssl" hidden>
-    <div class="tool-head"><h2><?= h(t('tools.ssl')) ?></h2><p class="muted small"><?= h(t('tools.d.ssl')) ?></p></div>
-    <form class="form" id="ssl-form">
-      <label class="grow">Domain, IP or host:port<input id="ssl-target" class="mono" placeholder="example.com or 10.0.0.1:8443" autocomplete="off"></label>
-      <button type="submit" class="primary"><?= h(t('btn.ssl')) ?></button>
-    </form>
-    <div id="ssl-out" class="out"></div>
-  </div>
-
-  <div class="card tool" data-pane="tools-sslall" hidden>
-    <div class="tool-head"><h2><?= h(t('tools.sslall')) ?></h2><p class="muted small"><?= h(t('tools.d.sslall')) ?></p></div>
-    <div class="form">
-      <button type="button" id="sslall-run" class="primary"><?= h(t('btn.sslall')) ?></button>
-      <span id="sslall-sum" class="small muted"></span>
+    <div class="tool-head tool-head-row">
+      <div><h2>SSL / TLS</h2><p class="muted small"><?= h(t('tools.d.ssl')) ?></p></div>
+      <div class="seg" id="ssl-mode"><button type="button" data-sm="single" class="on">Single host</button><button type="button" data-sm="all">All HTTPS links</button></div>
     </div>
-    <div id="sslall-out" class="out"></div>
+    <div id="ssl-single-wrap">
+      <form class="form" id="ssl-form">
+        <label class="grow">Domain, IP or host:port<input id="ssl-target" class="mono" placeholder="example.com or 10.0.0.1:8443" autocomplete="off"></label>
+        <button type="submit" class="primary"><?= h(t('btn.ssl')) ?></button>
+      </form>
+      <div id="ssl-out" class="out"></div>
+    </div>
+    <div id="ssl-all-wrap" hidden>
+      <div class="form">
+        <button type="button" id="sslall-run" class="primary"><?= h(t('btn.sslall')) ?></button>
+        <span id="sslall-sum" class="small muted"></span>
+      </div>
+      <div id="sslall-out" class="out"></div>
+    </div>
   </div>
 
   <div class="card tool" data-pane="tools-pw" hidden>
