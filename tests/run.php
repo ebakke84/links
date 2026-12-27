@@ -686,6 +686,31 @@ test('live line: a machine that disappears is reported, and only then', function
     write_json("agents/$id.contact.json", ['t' => $n - 100, 'reboot_at' => $n - 90] + $c); write_json('agent-alerts.json', []); eq([], $tick($n + 100)); write_json("agents/$id.contact.json", ['t' => $n - 100, 'reboot_at' => $n + 30000] + $c); eq(1, count($tick($n + 100)), 'gone long before the restart'); agent_delete($id); agent_delete($pc); @unlink(data_file(LIVE_FILE)); live_data(true);
 });
 
+echo "Quick search\n";
+test('quick search: machines only when logged in, nothing sensitive, and one broken source does not stop the rest', function () use ($root) {
+    require_once "$root/search.php"; $id = 'e0000000000a';
+    agents_update(function ($d) use ($id) { $d['agents'][$id] = ['id' => $id, 'hostname' => 'srv-q', 'name' => 'Quick', 'th' => str_repeat('f', 64), 'secret' => 'hemmelig-nokkel', 'os_family' => 'linux', 'created' => 1]; return $d; });
+    write_json("agents/$id.contact.json", ['t' => time(), 'version' => 19, 'diag' => 'on', 'actions' => true]);
+    $was = load_links(); write_json('links.json', ['links' => [['id' => 'q1', 'title' => 'Quick link', 'url' => 'https://q.example.no', 'client' => 'Kunde', 'notes' => 'hemmelig-notat']]]);
+    $pub = search_items(false); eq([[], []], [$pub['agents'], $pub['web']]); eq(false, str_contains(json_encode($pub), 'srv-q'), 'no machine names without login');
+    eq(['id' => 'q1', 'title' => 'Quick link', 'url' => 'https://q.example.no', 'client' => 'Kunde', 'category' => ''], $pub['links'][0]);
+    $adm = search_items(true); $a = array_column($adm['agents'], null, 'id')[$id]; eq(['Quick', 'srv-q', true, true, true], [$a['name'], $a['host'], $a['online'], $a['test'], $a['act']]);
+    eq(['id', 'name', 'host', 'os', 'ips', 'online', 'test', 'act'], array_keys($a)); eq(false, str_contains(json_encode($adm), 'hemmelig'), 'no keys or notes');
+    foreach ($adm['mon'] as $m) eq(false, str_contains(json_encode($m), 'q.example.no'), 'links are not listed twice');
+    write_json('links.json', ['links' => $was]); agent_delete($id);
+});
+test('quick search: every page it links to exists', function () use ($root) {
+    $js = (string)file_get_contents("$root/app.js"); $adm = (string)file_get_contents("$root/admin.php"); $sec = (string)file_get_contents("$root/security.php"); $idx = (string)file_get_contents("$root/index.php");
+    $i = strpos($js, '(function quickSearch'); $q = substr($js, $i, strpos($js, 'const cfgEl =') - $i);
+    preg_match('/const pages = \[(.*?)\n  \];/s', $q, $m); [$secPart, $admPart] = explode("['settings', 'Admin: Settings'", $m[1]); $admPart = "['settings', 'Admin: Settings'" . $admPart;
+    preg_match_all("/\['(\w+)', '(?:Admin:|What's|Security:)|\['(\w+)', \"What's new\"/", $admPart, $a); preg_match_all("/\['(\w+)', 'Security:/", $secPart, $s); preg_match_all("/ T\('(\w+)'/", $m[1], $t);
+    $ad = array_filter(array_merge($a[1], $a[2])); eq([true, true, true], [count($ad) >= 13, count($s[1]) >= 7, count($t[1]) >= 13]);
+    foreach ($ad as $p) if (!str_contains($adm, "\$p === '$p'")) throw new RuntimeException("admin.php has no page $p");
+    foreach ($s[1] as $p) if (!preg_match("/^const SEC_TABS = .*'$p' =>/m", $sec)) throw new RuntimeException("security.php has no tab $p");
+    foreach ($t[1] as $p) if (!str_contains($idx, "data-pane=\"tools-$p\"") && !preg_match("/sub === '$p'/", $js)) throw new RuntimeException("no tool $p");
+    preg_match_all("/k: '(\w)'/", $m[1], $k); eq(count($k[1]), count(array_unique($k[1])), 'one page per key');
+});
+
 echo "Rules for the pages\n";
 test('no inline style, inline script or foreign CDN (strict CSP)', function () use ($root) {
     foreach (array_merge(glob("$root/*.php"), glob("$root/views/*.php"), ["$root/app.js"]) as $f) {

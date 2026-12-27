@@ -46,6 +46,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `agent_health.php`, `agent_docker.php`, `agent_changes.php`, `agent_actions.php`, `views/agent-ops.php` | Helse og varsler, containere, endringslogg og handlinger for maskinene med agent |
 | `webtraffic.php`, `views/sec-traffic.php` | Security → Web traffic: trafikk, status, angrepstegn og drill-ned for nettsidene på maskinene med agent (egen database `web.db`) |
 | `geoip.php`, `vendor/world.json` | Land og nettverk for IP-adresser fra DB-IP Lite, slått opp lokalt, og verdenskartet (Natural Earth, public domain) |
+| `search.php` | Innholdet i hurtigsøket (`api.php?a=search`), bare fra buffere og filer |
 | `agent_live.php`, `bin/agent-wait.php` | Den åpne linjen til agentene, så de svarer med en gang (systemd: `linkportal-wait.service`) |
 | `agent_diag.php` | Ping og traceroute fra en maskin med agent (NetOps & Tools) |
 | `agent_auto.php` | Tolker innstillingene for automatiske oppdateringer fra agentene |
@@ -83,6 +84,24 @@ Hele portalen – forsiden (Links, Monitor, Tools), Admin og Security – er **b
 **Utseende og navigasjon (2.0):** «Obsidian Slate» med felles venstre **App-Rail** (med versjonsbrikke, **DNS**-snarvei når PowerDNS er aktivert, og 3-linjers telemetri nederst) og slank topplinje på tvers av **Overview**, **Monitor & Map**, **Starlink**, **NetOps & Tools**, **Security & EOL** og **Admin**. Sidemenyen kan kollapses til ikonfelt på desktop (huskes i nettleseren) og åpnes som skuff på mobil. Klikk på FortiGate-, UniFi- eller Monitor-rader åpner sentrerte detaljvinduer (fullskjerm på mobil). Trykk **TV Mode** oppe til høyre (eller tast `T`, eventuelt `?tv=1` / `#kiosk`) for wallboard-modus i full bredde med diskret klokke, valgfri **Auto-rotate 30s**-karusell (Overview → Monitor → Starlink) og **Exit TV mode** (`Esc`). I **Security & EOL → Overview** står **Security Posture** side om side med **Open Findings Trend (90 days)**, fulgt av **Sources, MTTR & Agents**, **Upcoming EOL**-nedtelling og et samlet to-linjers **Under the hood · System status**-banner nederst (lenket rett til **Admin → Status**). Uinnloggede sider (`Overview` og innloggingen på `Admin`) eksponerer ikke intern status, DNS-snarvei eller agent-telemetri. Alt er ren CSS og SVG/canvas uten inline-stil eller eksterne biblioteker, så den strenge CSP-en gjelder fortsatt, og oppgraderinger fungerer uendret med `git pull && sudo ./install.sh`. Bytt mellom mørk og lys modus med knappen øverst til høyre.
 
 Lagring er beskyttet mot samtidige endringer: har lista blitt endret i en annen fane eller av en annen bruker, avvises lagringen. Lista lastes da på nytt, og ingenting overskrives.
+
+### Hurtigsøk og hurtigtaster
+
+Åpne søket med **Ctrl+K** (⌘K på Mac), **/** eller forstørrelsesglasset øverst. Det finnes på alle sider, også i Security og Admin, og fyller skjermen på mobil.
+
+- **Dette finner det:** maskiner med agent, alt i Fleet, egne sjekker, nettsteder med webtrafikk, lenker, alle sider i Security og Admin, og verktøyene. Du kan søke på navn, IP-adresse, kunde og modell, og kombinere ord («check web01»).
+- **Handlinger:** *Check now* og *Ping from* en maskin. *Updates and restart* åpner maskinsiden, der du velger og bekrefter som før. Den vises bare når handlinger er slått på på maskinen.
+- **IP-adresse eller domene:** søket foreslår ping, DNS, portskann og sertifikatsjekk. Feltet fylles ut, men du starter testen selv.
+- **Recent:** det du åpnet sist, ligger øverst. Det lagres bare i nettleseren.
+- **Innsyn:** maskiner og nettsteder vises bare når du er logget inn i Admin. Uten innlogging finner søket det samme som allerede vises i Links, Fleet og Monitor.
+
+| Tast | Gjør |
+|---|---|
+| `/` eller `Ctrl+K` | Åpner søket |
+| `G` og så `O` `L` `F` `A` `M` `I` `T` `S` `D` | Overview, Links, Fleet, Servers & Agents, Monitor, Incidents, Tools, Security, Admin |
+| `T` | TV-modus |
+| `?` | Viser alle hurtigtastene. Her kan du også slå av enkelttastene i nettleseren |
+| `Shift+Enter` i søket | Kopierer adressen til en lenke |
 
 Kalkulatorene og verktøyene har hver sin undermeny, slik at bare ett verktøy vises om gangen. Valgt fane står i adressen (f.eks. `#tools/ping`), så den beholdes når du laster siden på nytt.
 

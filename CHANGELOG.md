@@ -2,6 +2,15 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.43.0 – 2026-12-27
+
+- **Quick search finds everything** (`Ctrl+K`, `⌘K`, `/` or the magnifying glass): machines with an agent, devices and sites from Fleet, your own checks, websites, links, every page in Security and Admin, and all tools. It searches names, IP addresses, customers and models.
+- **On every page,** also in Security and Admin, and in full screen on phones.
+- **Actions from the search:** *Check now* and *Ping from* a machine. *Updates and restart* opens the machine’s page, where you still choose and confirm. Type an IP address or a domain to ping it, look it up, scan its ports or check its certificate; the field is filled in, and you start the test.
+- **Recent:** what you opened last is at the top. Remembered in your browser only.
+- **Keyboard shortcuts:** `G` and then a letter goes to a page (`G M` for Monitor, `G A` for Servers & Agents), and `?` shows them all. Single-key shortcuts, including `T` for TV mode, can be turned off there.
+- Machines and websites show in the search only when you are logged in to Admin.
+
 ## 1.41.0 – 2026-12-26
 
 - **Redesigned Monitor & dedicated Topology Map:**
