@@ -112,7 +112,7 @@ Kalkulatorene og verktøyene har hver sin undermeny, slik at bare ett verktøy v
 **Customize** på forsiden åpner en liste som virker likt på telefon og PC. Det du velger, gjelder for alle som bruker portalen.
 
 - **Sections:** rekkefølgen på *Status*, *Quick buttons*, *Quick Launch* og *Cards*. De tre første kan også skjules.
-- **Quick buttons:** inntil 12 egne knapper. **Add button** åpner hurtigsøket, og der kan du velge en maskin, en handling (*Check now*, *Ping from*), et verktøy, en lenke, utstyr eller en side. Knapper til maskiner og nettsteder vises bare når du er logget inn i Admin.
+- **Quick buttons:** inntil 12 egne knapper. Ingen vises før du legger til noen. **Add button** åpner hurtigsøket, og der kan du velge en maskin, en handling (*Check now*, *Ping from*), et verktøy, en lenke, utstyr eller en side. Knapper til maskiner og nettsteder vises bare når du er logget inn i Admin.
 - **Cards:** rekkefølge og hva som vises. På PC gir **Move and resize on the page** flere valg, se under.
 
 **Hva** som vises styres med stjerner: lenker med **★ under Links** (Quick Launch), og brannmurer, UniFi/Meraki-sites og Synology/Proxmox med **★ i Fleet**. Lenkegrupper legges ikke lenger på forsiden (tidligere lagrede plasseringer for dem ignoreres). **Hvordan** det ser ut (rekkefølge, bredde, kompakt, skjult) tilpasses slik:

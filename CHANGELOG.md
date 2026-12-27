@@ -5,7 +5,7 @@ Changes in broad strokes, newest first. Updated for every version.
 ## 1.44.0 – 2026-12-27
 
 - **Menu at the bottom on phones:** *Overview*, *Monitor*, *Search*, *Servers* and *More*, within reach of your thumb on every page. *More* opens the full menu.
-- **Quick buttons on the front page:** choose up to 12 from the quick search, such as *Ping from* a machine, *Check now: all machines*, a tool, a link or a device. Buttons for machines and websites need you to be logged in to Admin.
+- **Quick buttons on the front page:** none to begin with. Add up to 12 under `Customize`, chosen from the quick search, such as *Ping from* a machine, *Check now: all machines*, a tool, a link or a device. Buttons for machines and websites need you to be logged in to Admin.
 - **One status box:** what needs a look, the security score, open findings and offline agents are now in one box at the top, instead of two.
 - **Customize the front page from your phone:** `Customize` opens a list where you order and hide the sections and cards, and choose the buttons. On a computer you can still move and resize the cards on the page. The lock no longer has to be open.
 - **Admin on phones:** the three rows of tabs are now one menu.

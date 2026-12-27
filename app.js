@@ -1208,9 +1208,8 @@ function portal(CFG) {
 
     // --- Delene på forsiden: status, hurtigknapper, Quick Launch og kortene. Virker likt på telefon og PC (lister med piler). ---
     const PARTS = { att: ['Status', 'What needs a look, and the security score'], btn: ['Quick buttons', 'Your own shortcuts'], ql: ['Quick Launch', 'Links with ★'], cards: ['Cards', 'Firewalls, sites and link status'] };
-    const BTN_DEF = ['tool:agent', 'tool:dns', 'tool:scan', 'p:inc'];
     const fr = () => ({ order: Object.keys(PARTS), off: [], ...(front || {}) });
-    const btns = () => fr().btn || BTN_DEF;
+    const btns = () => fr().btn || [];   // ingen knapper før du legger til noen
     function changeFront(fn) { const f = structuredClone(fr()); fn(f); front = f; applyFront(); paintFront(); save(); }
     function applyFront() {
       const box = $('front'), f = fr();

@@ -692,7 +692,7 @@ test('front page: the layout is cleaned, and old layouts still work', function (
     $old = dash_clean(['items' => [['id' => 'vuln', 'w' => 4], ['id' => 'fgt:a', 'w' => 6, 'h' => true]]]); eq(['fgt:a'], array_column($old['items'], 'id'), 'the old security card is gone'); eq(false, isset($old['front']));
     $r = dash_clean(['items' => null, 'front' => ['order' => ['ql', 'x', 'ql', ['a'], 'btn'], 'off' => ['ql', 'cards', 'y'], 'btn' => ['tool:dns', 'tool:dns', 'ag:e00000000001', '<b>', 'do:"x', "p:a\nb", 5, 'site:Ålesund & co']]]);
     eq(['items' => null, 'front' => ['order' => ['ql', 'btn', 'att', 'cards'], 'off' => ['ql'], 'btn' => ['tool:dns', 'ag:e00000000001', 'site:Ålesund & co']]], $r, 'every section once, cards cannot be hidden');
-    eq($r, dash_clean($r)); eq(12, count(dash_clean(['front' => ['btn' => array_map(fn($i) => "ln:$i", range(1, 50))]])['front']['btn'])); eq(false, isset(dash_clean(['front' => ['order' => []]])['front']['btn']), 'no choice made = the default buttons');
+    eq($r, dash_clean($r)); eq(12, count(dash_clean(['front' => ['btn' => array_map(fn($i) => "ln:$i", range(1, 50))]])['front']['btn'])); eq(false, isset(dash_clean(['front' => ['order' => []]])['front']['btn']), 'no choice made');
 });
 
 echo "Quick search\n";
