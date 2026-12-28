@@ -3,7 +3,6 @@
 require __DIR__ . '/lib.php';
 require __DIR__ . '/dns.php';
 require __DIR__ . '/fortigate.php';
-require_once __DIR__ . '/scanner.php';
 require_once __DIR__ . '/vuln.php';
 require_once __DIR__ . '/monitor.php';
 require_once __DIR__ . '/unifi.php';
@@ -49,7 +48,7 @@ if (($_GET['json'] ?? '') === 'log') {
     exit;
 }
 if (in_array($_GET['p'] ?? '', ['scan', 'agents'], true) || isset($_GET['json'])) {
-    $q = ($_GET['p'] ?? '') === 'agents' ? 't=agents' . (preg_match('/^[a-f0-9]{12}$/', (string)($_GET['id'] ?? '')) ? '&id=' . $_GET['id'] : '') : 't=net';
+    $q = ($_GET['p'] ?? '') === 'agents' ? 't=agents' . (preg_match('/^[a-f0-9]{12}$/', (string)($_GET['id'] ?? '')) ? '&id=' . $_GET['id'] : '') : 't=oversikt';
     if (isset($_GET['json'])) $q = 'json=' . rawurlencode((string)$_GET['json']) . (isset($_GET['id']) ? '&id=' . rawurlencode((string)$_GET['id']) : '');
     redirect('security.php?' . $q);
 }
@@ -403,16 +402,6 @@ if ($a !== '') {
             case 'mon_delete':
                 mon_delete((string)($_POST['id'] ?? ''));
                 flash('The check and its history have been deleted.');
-                break;
-            case 'mon_pick':
-                $n = 0; $skip = 0;
-                foreach ((array)($_POST['pick'] ?? []) as $v) {
-                    if (!is_string($v) || !preg_match('/^(ping|tcp|http|https)\|([0-9a-fA-F:.]+)\|(\d{1,5})$/', $v, $m)) continue;
-                    try { mon_add(['type' => $m[1], 'host' => $m[2], 'port' => (int)$m[3], 'interval' => (int)($_POST['interval'] ?? 60), 'src' => 'scan', 'expect' => 'any']); $n++; }
-                    catch (RuntimeException) { $skip++; }
-                }
-                if (!$n && !$skip) throw new RuntimeException('Choose at least one service.');
-                flash("$n checks added" . ($skip ? ", $skip already existed" : '') . '. The first result arrives within a minute.');
                 break;
             case 'mon_settings':
                 mon_update(function ($c) {
@@ -844,9 +833,6 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     $mst = mon_state();
     $lastRun = max([0, ...array_map(fn($x) => (int)($x['last'] ?? 0), $mst)]);
     $edit = isset($_GET['edit'], $mc['monitors'][$_GET['edit']]) ? $mc['monitors'][$_GET['edit']] + ['id' => (string)$_GET['edit']] : null;
-    $have = []; foreach ($mons as $m) $have[mon_key($m)] = true;
-    $scan = scan_enabled() ? scan_read('latest.json') : null;
-    $pickHost = (string)($_GET['pick'] ?? '');
     ?>
 <?php if (!$lastRun && $mons): ?>
 <div class="flash warn">No checks have run yet. Monitoring is run by <code>linkportal-mon.timer</code> – run <code>sudo ./install.sh</code> to set it up, or press “Run all now” to test.</div>
@@ -917,36 +903,9 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
   </form>
 </div>
 
-<div class="card" id="pick">
-  <div class="card-head"><h2>From the network scan <?= help('The services the network scan found, with a suggested check: ping for the host, HTTP/HTTPS for web ports and TCP for the rest. Tick what you want to monitor. What is already monitored is marked.') ?></h2>
-    <?php if ($scan): ?><span class="muted small">Scan <?= h(scan_fmt_time($scan['finished'] ?? null, true)) ?> · <?= count((array)$scan['hosts']) ?> hosts</span><?php endif; ?></div>
-  <?php if (!$scan): ?><p class="muted small">No results from the network scan yet<?= scan_enabled() ? '' : ' (the scanner is not installed: sudo ./install.sh --scanner)' ?>.</p>
-  <?php else: ?>
-  <form method="get" class="sec-filter mon-pick-filter"><input type="hidden" name="p" value="mon">
-    <input name="pick" value="<?= h($pickHost) ?>" placeholder="Filter by IP or name …"><button class="btn small">Filter</button><?php if ($pickHost !== ''): ?><a class="btn small ghost" href="?p=mon#pick">Show all</a><?php endif; ?></form>
-  <form method="post"><?= csrf_field() ?><input type="hidden" name="a" value="mon_pick"><input type="hidden" name="p" value="mon">
-  <table class="list admin mon-pick">
-    <thead><tr><th>Device</th><th>Services</th></tr></thead>
-    <tbody>
-    <?php foreach ((array)$scan['hosts'] as $ip => $hh):
-      $nm = device_name((string)$ip) ?: (string)$hh['name'];
-      if ($pickHost !== '' && !str_contains(strtolower($ip . ' ' . $nm), strtolower($pickHost))) continue; ?>
-      <tr><td class="nowrap"><strong><?= h($nm ?: (string)$ip) ?></strong><div class="mono small muted"><?= h((string)$ip) ?></div></td>
-        <td><div class="pick-svcs"><?php foreach (mon_suggest((string)$ip, (array)$hh['ports']) as $sg): $k = $sg['type'] . '|' . $sg['host'] . '|' . $sg['port']; $on = isset($have[$k]); ?>
-          <label class="pick<?= $on ? ' on' : '' ?>" title="<?= h($sg['svc'] ?? '') ?>"><input type="checkbox" name="pick[]" value="<?= h($k) ?>" <?= $on ? 'checked disabled' : '' ?>> <?= h($sg['label']) ?><?php if (!empty($sg['svc'])): ?> <i><?= h(str_cut($sg['svc'], 28)) ?></i><?php endif; ?><?= $on ? ' ✓' : '' ?></label>
-        <?php endforeach; ?></div></td></tr>
-    <?php endforeach; ?>
-    </tbody>
-  </table>
-  <div class="form-actions pick-actions"><label class="small">Interval <select name="interval"><?php foreach (MON_INTERVALS as $k => $v): ?><option value="<?= $k ?>" <?= $k === 60 ? 'selected' : '' ?>><?= $v ?></option><?php endforeach; ?></select></label>
-    <button class="btn primary">Monitor selected</button></div>
-  </form>
-  <?php endif; ?>
-</div>
-
 <div class="card">
   <h2>Checks <span class="muted">– <?= count($mons) ?></span></h2>
-  <?php if (!$mons): ?><p class="muted small">No checks yet. Add them from the network scan or by hand.</p><?php else: ?>
+  <?php if (!$mons): ?><p class="muted small">No checks yet. Add a check above.</p><?php else: ?>
   <table class="list admin tt" data-filter="Filter checks: name, target, status …">
     <thead><tr><th>Status</th><th>Name</th><th>Target</th><th>Source</th><th>Interval</th><th class="nosort"></th></tr></thead>
     <tbody>
@@ -954,7 +913,7 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
       <tr class="<?= empty($m['enabled']) ? 'off' : '' ?>"><td><span class="badge <?= ['up' => 'up', 'down' => 'down', 'warn' => 'warn', 'unreach' => 'unreach'][$st] ?? '' ?>" title="<?= h((string)($s['err'] ?? '')) ?>"><?= h(MON_STATE_EN[$st] ?? $st) ?></span><?= mon_in_maint($m, $mc, time()) ? ' <span class="tag maint">MAINT</span>' : '' ?></td>
         <td><?= h($m['name'] !== '' ? $m['name'] : mon_group($m)) ?><?php if (($s['st'] ?? '') === 'down' && !empty($s['err'])): ?><div class="small bad"><?= h((string)$s['err']) ?></div><?php endif; ?></td>
         <td class="mono small"><?= h(mon_target($m)) ?></td>
-        <td class="small"><?= ['link' => 'Link', 'scan' => 'Scan', 'manual' => 'Manual', 'unifi' => 'UniFi', 'meraki' => 'Meraki', 'fortinet' => 'FortiGate', 'snmp' => 'SNMP host'][$m['src']] ?? h($m['src']) ?></td>
+        <td class="small"><?= ['link' => 'Link', 'scan' => 'Manual (imported)', 'manual' => 'Manual', 'unifi' => 'UniFi', 'meraki' => 'Meraki', 'fortinet' => 'FortiGate', 'snmp' => 'SNMP host'][$m['src']] ?? h($m['src']) ?></td>
         <td class="small" data-v="<?= (int)$m['interval'] ?>"><?= h(MON_INTERVALS[(int)$m['interval']] ?? '') ?></td>
         <td class="acts"><span class="acts-in">
           <form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="mon_toggle"><input type="hidden" name="p" value="mon"><input type="hidden" name="id" value="<?= h((string)$id) ?>"><button class="btn small ghost"><?= empty($m['enabled']) ? 'Turn on' : 'Turn off' ?></button></form>
@@ -982,7 +941,7 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
   <input name="q" value="<?= h($lf['q'] ?? '') ?>" placeholder="Search messages …">
   <button class="btn small primary">Filter</button>
   <label class="check small" title="New lines appear at the top by themselves"><input type="checkbox" id="log-live" checked> Live</label>
-  <?= help('The system log shows changes made in admin and Security, and messages from the jobs that run by themselves: network scans, agent reports, FortiGate events (SD-WAN, VPN, HA, Starlink) and the hourly Security job. Lines are kept for ' . LOG_KEEP_DAYS . ' days. Passwords, keys and notes are never written to the log.') ?>
+  <?= help('The system log shows changes made in admin and Security, and messages from the jobs that run by themselves: agent reports, FortiGate events (SD-WAN, VPN, HA, Starlink) and the hourly Security job. Lines are kept for ' . LOG_KEEP_DAYS . ' days. Passwords, keys and notes are never written to the log.') ?>
 </form>
 <div class="card">
   <h2>System log <span class="muted">– <?= count($rows) ?><?= count($rows) >= 500 ? '+ (showing the newest 500)' : '' ?> lines</span></h2>

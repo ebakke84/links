@@ -1,9 +1,8 @@
 <?php
-// Link Portal – Sikkerhet: samlet sårbarhetsoversikt (nettverksskann, agenter og senere flere kilder)
+// Link Portal – Sikkerhet: samlet sårbarhetsoversikt (agenter og andre kilder)
 // Krever admin-innlogging. Resultatene er sensitive og vises aldri på forsiden utover antall.
 declare(strict_types=1);
 require __DIR__ . '/lib.php';
-require __DIR__ . '/scanner.php';
 require __DIR__ . '/agents.php';
 require __DIR__ . '/agent_pull.php';
 require __DIR__ . '/sec_core.php';
@@ -15,7 +14,7 @@ require_once __DIR__ . '/dns.php';
 admin_session_start();
 $GLOBALS['LP_LANG'] = 'en';   // Sikkerhet er kun på engelsk
 
-const SEC_TABS = ['oversikt' => 'Overview', 'funn' => 'Findings', 'enheter' => 'Devices', 'net' => 'Network scan', 'web' => 'Web services', 'traffic' => 'Web traffic', 'agents' => 'Agents', 'rapport' => 'Report', 'innst' => 'Settings'];
+const SEC_TABS = ['oversikt' => 'Overview', 'funn' => 'Findings', 'enheter' => 'Devices', 'web' => 'Web services', 'traffic' => 'Web traffic', 'agents' => 'Agents', 'rapport' => 'Report', 'innst' => 'Settings'];
 $t = isset(SEC_TABS[$_GET['t'] ?? '']) ? $_GET['t'] : 'oversikt';
 $authed = !empty($_SESSION['admin']);
 $a = (string)($_POST['a'] ?? '');
@@ -26,16 +25,6 @@ if (isset($_GET['json'])) {
     header('Cache-Control: no-store');
     if (!$authed) { http_response_code(401); echo '{"error":"log in"}'; exit; }
     session_write_close();
-    if ($_GET['json'] === 'scan') {
-        $st = scan_read('status.json') ?? [];
-        $trg = data_file('scan-now.trigger');
-        $pending = is_file($trg) && filemtime($trg) > (int)($st['started'] ?? 0) && ($st['state'] ?? '') !== 'running';
-        echo json_encode(['state' => $st['state'] ?? 'idle', 'pending' => $pending, 'phase' => (string)($st['phase'] ?? ''), 'pct' => (int)($st['pct'] ?? 0),
-            'target' => (int)($st['target'] ?? 0), 'targets' => (int)($st['targets'] ?? 0), 'started' => (int)($st['started'] ?? 0),
-            'finished' => (int)($st['finished'] ?? 0), 'message' => (string)($st['message'] ?? ''), 'now' => time(), 'detail' => (string)($st['detail'] ?? ''),
-            'updated' => (int)($st['updated'] ?? 0), 'started_txt' => scan_fmt_time($st['started'] ?? null, true)]);
-        exit;
-    }
     if ($_GET['json'] === 'agent') {
         $id = (string)($_GET['id'] ?? '');
         $ag = agents_conf()['agents'][$id] ?? null;
@@ -117,54 +106,13 @@ if ($a !== '') {
                 break;
             case 'asset_delete':
                 sec_asset_delete((string)($_POST['asset'] ?? ''));
-                flash('Device removed. If it shows up in a scan or report again, it comes back.');
+                flash('Device removed. If it shows up in a report again, it comes back.');
                 $back = 'security.php?t=enheter';
                 break;
 
-            // --- Nettverksskann ---
-            case 'scan_target_add':
-                $c = scan_config();
-                $tg = scan_clean_target($_POST + ['enabled' => 1]);
-                foreach ($c['targets'] as $x) if ($x['cidr'] === $tg['cidr']) throw new RuntimeException("{$tg['cidr']} is already a target.");
-                $c['targets'][] = $tg;
-                scan_save_config($c);
-                flash("{$tg['name']} ({$tg['cidr']}) added.");
-                break;
-            case 'scan_target_toggle':
-            case 'scan_target_delete':
-                $c = scan_config();
-                $id = (string)($_POST['id'] ?? '');
-                $c['targets'] = array_values(array_filter(array_map(function ($x) use ($id, $a) {
-                    if ($x['id'] !== $id) return $x;
-                    return $a === 'scan_target_delete' ? null : array_merge($x, ['enabled' => empty($x['enabled'])]);
-                }, $c['targets'])));
-                scan_save_config($c);
-                break;
-            case 'scan_schedule':
-                $c = scan_config();
-                $mode = in_array($_POST['mode'] ?? '', ['off', 'daily', 'weekly'], true) ? $_POST['mode'] : 'daily';
-                $c['schedule'] = ['mode' => $mode, 'hour' => max(0, min(23, (int)($_POST['hour'] ?? 2))),
-                                  'weekday' => max(1, min(7, (int)($_POST['weekday'] ?? 7))), 'set_at' => time()];
-                $c['options'] = ['rate' => max(50, min(2000, (int)($_POST['rate'] ?? 300))),
-                                 'top_ports' => (int)($_POST['top_ports'] ?? 1000) === 100 ? 100 : 1000,
-                                 'default_login' => isset($_POST['default_login']),
-                                 'scope' => isset(SCAN_SCOPES[$_POST['scope'] ?? '']) ? $_POST['scope'] : 'known'];
-                scan_save_config($c);
-                flash('Schedule and options saved.');
-                break;
             case 'device_name':
                 set_device_name((string)($_POST['ip'] ?? ''), (string)($_POST['name'] ?? ''));
                 flash('Name saved.');
-                break;
-            case 'scan_stop':
-                scan_stop();
-                flash('The scan is stopping – the results from the last completed scan are kept.');
-                break;
-            case 'scan_now':
-                if (!scan_enabled()) throw new RuntimeException('The scanner is not installed.');
-                if (!array_filter(scan_config()['targets'], fn($x) => !empty($x['enabled']))) throw new RuntimeException('Add at least one active target first.');
-                scan_trigger();
-                flash('The scan starts in a few seconds.');
                 break;
 
             // --- Agenter ---
@@ -433,13 +381,8 @@ $ago = function (?int $ts): string {
     return $d < 90 ? 'just now' : ($d < 5400 ? round($d / 60) . ' min ago' : ($d < 172800 ? round($d / 3600) . ' h ago' : round($d / 86400) . ' d ago'));
 };
 $sevPill = fn(string $s) => '<span class="sev-pill sev-' . h($s) . '">' . h(VULN_SEV_EN[$s] ?? $s) . '</span>';
-$srcLabel = fn(string $s) => sec_sources(true)[$s]['label'] ?? $s;
+$srcLabel = fn(string $s) => $s === 'net' ? 'Historical scan' : (sec_sources(true)[$s]['label'] ?? $s);
 $assetLink = fn(?string $aid, string $label) => $aid && isset($assets[$aid]) ? '<a href="?t=enheter&amp;a=' . h($aid) . '">' . h($label) . '</a>' : h($label);
-/** Enhet (fra funndatabasen) for en IP – brukes i nettverksskannet for å vise at maskinen har agent */
-$assetByIp = function (string $ip) use ($assets): ?array {
-    foreach ($assets as $x) if (isset($x['ips'][$ip])) return $x;
-    return null;
-};
 $dueTxt = function (array $x): string {
     if ($x['status'] !== 'open') return '';
     $d = (int)floor(($x['due'] - time()) / 86400);
@@ -485,13 +428,12 @@ foreach (flash() as [$ft, $fm]): ?><div class="flash <?= h($ft) ?>"><?= h($fm) ?
 <?php if ($t !== 'agents'): ?>
 <div class="adminbar sec-bar">
   <nav class="seg">
-    <?php foreach (['oversikt' => 'Overview', 'funn' => 'Findings', 'enheter' => 'Devices', 'net' => 'Network scan', 'web' => 'Web', 'rapport' => 'Report'] as $k => $lbl):
-      if ($k === 'net' && !isset(sec_sources(true)['net'])) continue;
+    <?php foreach (['oversikt' => 'Overview', 'funn' => 'Findings', 'enheter' => 'Devices', 'web' => 'Web', 'rapport' => 'Report'] as $k => $lbl):
       $on = $t === $k || ($k === 'web' && $t === 'traffic'); ?>
     <a href="?t=<?= $k ?>" class="<?= $on ? 'on' : '' ?>"><?= h($lbl) ?></a>
     <?php endforeach; ?>
   </nav>
-  <a href="?t=innst" class="btn small ghost sec-sett-btn<?= $t === 'innst' ? ' on' : '' ?>" title="Security scan &amp; policy settings"><?= icon('admin') ?> Settings</a>
+  <a href="?t=innst" class="btn small ghost sec-sett-btn<?= $t === 'innst' ? ' on' : '' ?>" title="Security &amp; policy settings"><?= icon('admin') ?> Settings</a>
 </div>
 <?php endif; ?>
 
@@ -506,7 +448,6 @@ if ($t === 'oversikt'):
   <h2>Get started</h2>
   <p>Security gathers vulnerabilities from several sources in one overview. No sources are in use yet:</p>
   <ul class="small">
-    <li><strong>Network scan</strong> – nmap + Nuclei from the portal: <code>sudo ./install.sh --scanner</code>, then add targets under <a href="?t=net">Network scan</a>.</li>
     <li><strong>Agents</strong> – a small agent on Linux/Windows that reports packages, updates and hardening: <a href="?t=agents&amp;add=1">Add agent</a>.</li>
   </ul>
 </div>
@@ -515,22 +456,14 @@ if ($t === 'oversikt'):
     $byAsset = [];
     foreach ($open as $x) if ($x['asset']) { $byAsset[$x['asset']]['risk'] = ($byAsset[$x['asset']]['risk'] ?? 0) + $x['risk'] * ($x['kind'] === 'update' ? 0.25 : 1); $byAsset[$x['asset']]['n'] = ($byAsset[$x['asset']]['n'] ?? 0) + 1; $byAsset[$x['asset']]['top'] = sev_max($byAsset[$x['asset']]['top'] ?? 'low', $x['severity']); }
     uasort($byAsset, fn($p, $q) => $q['risk'] <=> $p['risk']);
-    // Dekning: maskiner bare sett i nettverksskann, som ser ut som servere/PC-er (SSH, RDP, SMB, WinRM)
-    $noAgent = array_filter($assets, function ($x) {
-        if (!empty($x['agent_id']) || empty($x['links']['net'])) return false;
-        $ports = array_column((array)($x['data']['net']['ports'] ?? []), 'port');
-        return (bool)array_intersect($ports, [22, 3389, 445, 5985, 5986]);
-    });
     $agOff = array_filter(agents_active(), fn($x) => !$x['online']); ?>
 <div class="sec-hero-grid">
-  <?php // Dekning: andel av maskinene som har agent eller ikke ser ut som en server/PC uten agent. Sist vurdert: nyeste «sist sett» i funnlageret.
-  $cov = $assets ? (int)round(100 * (count($assets) - count($noAgent)) / count($assets)) : null;
-  $lastEval = 0; foreach (sec_store() as $e) $lastEval = max($lastEval, (int)($e['last_seen'] ?? 0)); ?>
+  <?php $lastEval = 0; foreach (sec_store() as $e) $lastEval = max($lastEval, (int)($e['last_seen'] ?? 0)); ?>
   <div class="card sec-score sec-posture grade-<?= h($sc['grade']) ?>">
     <div class="sp-head">
       <div class="sp-head-l">
         <span class="ss-lbl">Security Posture <?= help('100 = no open findings. Each open finding pulls the score down by severity, twice as much if it is actively exploited (KEV) and 50 % more if it is overdue. Pending updates count less each. The number is scaled by the number of devices. A ≥ 90, B ≥ 75, C ≥ 60, D ≥ 40, otherwise E.') ?></span>
-        <span class="muted small"><?= $cov === null ? 'No devices yet' : $cov . '% coverage' ?><?= $lastEval ? ' · Evaluated ' . h(date('d.m H:i', $lastEval)) : '' ?></span>
+        <span class="muted small"><?= $lastEval ? 'Evaluated ' . h(date('d.m H:i', $lastEval)) : 'Not evaluated yet' ?></span>
       </div>
       <a class="kev-pill<?= $sum['kev'] ? ' hot' : '' ?>" href="?t=funn&amp;kev=1" title="Actively exploited vulnerabilities (CISA KEV)"><?= (int)$sum['kev'] ?> CISA KEV</a>
     </div>
@@ -652,10 +585,6 @@ if ($t === 'oversikt'):
       <?php $kevMeta = read_json('sec-kev.json', []); ?>
       <li><span class="dot <?= ($kevMeta['fetched'] ?? 0) > time() - 3 * 86400 ? 'up' : 'wn' ?>"></span><strong>CISA KEV</strong> <span class="muted small"><?= !empty($kevMeta['fetched']) ? count((array)$kevMeta['cves']) . ' known exploited · ' . h($ago((int)$kevMeta['fetched'])) : 'not fetched yet' ?></span></li>
     </ul>
-    <?php if ($noAgent): ?>
-    <p class="small"><strong><?= count($noAgent) ?> <?= count($noAgent) === 1 ? 'machine' : 'machines' ?> without agent</strong> <span class="muted">– answering on SSH/RDP/SMB in the scan.</span></p>
-    <div class="chg-list"><?php foreach (array_slice($noAgent, 0, 12, true) as $aid => $x): ?><a class="tag" href="?t=enheter&amp;a=<?= h($aid) ?>"><?= h(sec_asset_label($x)) ?></a><?php endforeach; ?><?= count($noAgent) > 12 ? '<span class="muted small">…</span>' : '' ?></div>
-    <?php endif; ?>
     <?php $agHttp = array_filter(agents_list(), fn($x) => in_array($x['transport'] ?? '', ['http', 'https-unverified'], true));
     if ($agHttp): ?><p class="small bad"><?= count($agHttp) ?> <?= count($agHttp) > 1 ? 'agents report' : 'agent reports' ?> unencrypted or without certificate check: <?= h(implode(', ', array_map('agent_display', array_slice($agHttp, 0, 6)))) ?> – <a href="?t=agents&amp;add=1">reinstall with HTTPS</a>.</p><?php endif; ?>
     <?php if ($agOff): ?><p class="small bad"><?= count($agOff) ?> <?= count($agOff) > 1 ? 'agents have' : 'agent has' ?> had no contact for over 10 minutes: <?= h(implode(', ', array_map('agent_display', array_slice($agOff, 0, 6)))) ?></p><?php endif; ?>
@@ -778,7 +707,7 @@ elseif ($t === 'funn' && preg_match('/^[a-f0-9]{16}$/', (string)($_GET['f'] ?? '
   </div>
   <dl class="agent-meta">
     <div><dt>Device</dt><dd><?= $assetLink($x['asset'], $x['asset_name']) ?><?= $as ? ' ' . sec_asset_badges($as) : '' ?></dd></div>
-    <div><dt>Source</dt><dd><?= h($srcLabel($x['src'])) ?><?php if ($x['src'] === 'agent'): ?> · <a href="?t=agents&amp;id=<?= h($x['ref']) ?>">agent page</a><?php elseif ($x['src'] === 'net'): ?> · <a href="?t=net#funn">scan</a><?php endif; ?></dd></div>
+    <div><dt>Source</dt><dd><?= h($srcLabel($x['src'])) ?><?php if ($x['src'] === 'agent'): ?> · <a href="?t=agents&amp;id=<?= h($x['ref']) ?>">agent page</a><?php endif; ?></dd></div>
     <div><dt>Where</dt><dd class="mono small"><?= h($x['where']) ?></dd></div>
     <div><dt>First seen</dt><dd><?= h(date('d.m.Y H:i', $x['first_seen'])) ?></dd></div>
     <div><dt>Last seen</dt><dd><?= h(date('d.m.Y H:i', $x['last_seen'])) ?></dd></div>
@@ -895,7 +824,7 @@ elseif ($t === 'enheter' && preg_match('/^[a-f0-9]{12}$/', (string)($_GET['a'] ?
     </div>
   </div>
   <?php if (!$ag && !empty($x['links']['net'])): ?>
-  <p class="flash warn small">This device has only been seen in the network scan. <?= array_intersect(array_column($ports, 'port'), [22, 3389, 445, 5985]) ? 'It looks like a server or PC – ' : '' ?>with an <a href="?t=agents&amp;add=1">agent</a> you also get packages, updates and hardening.</p>
+  <p class="flash warn small">This device has historical network scan data (the scanner was retired). <?= array_intersect(array_column($ports, 'port'), [22, 3389, 445, 5985]) ? 'It looks like a server or PC – ' : '' ?>with an <a href="?t=agents&amp;add=1">agent</a> you also get packages, updates and hardening.</p>
   <?php endif; ?>
   <dl class="agent-meta">
     <div><dt>IP</dt><dd class="mono small"><?= h(implode(', ', array_keys((array)$x['ips']))) ?: '–' ?></dd></div>
@@ -903,7 +832,7 @@ elseif ($t === 'enheter' && preg_match('/^[a-f0-9]{12}$/', (string)($_GET['a'] ?
     <?php if (!empty($x['macs'])): ?><div><dt>MAC</dt><dd class="mono small"><?= h(implode(', ', array_keys((array)$x['macs']))) ?></dd></div><?php endif; ?>
     <div><dt>Sources</dt><dd><?php foreach ((array)$x['links'] as $s => $ref): ?>
       <?php if ($s === 'agent'): ?><a class="tag" href="?t=agents&amp;id=<?= h($ref) ?>">Agent</a>
-      <?php elseif ($s === 'net'): ?><a class="tag" href="?t=net">Scan <?= h($ago($x['seen']['net'] ?? 0)) ?></a>
+      <?php elseif ($s === 'net'): ?><span class="tag">Historical scan <?= h($ago($x['seen']['net'] ?? 0)) ?></span>
       <?php else: ?><span class="tag"><?= h($srcLabel($s)) ?></span><?php endif; ?>
     <?php endforeach; ?></dd></div>
     <?php if ($ag): $dd = $x['data']['agent'] ?? []; ?>
@@ -926,17 +855,11 @@ elseif ($t === 'enheter' && preg_match('/^[a-f0-9]{12}$/', (string)($_GET['a'] ?
     </form>
   </div>
   <div class="card">
-    <div class="card-head"><h2>Open ports</h2><?php $ip0 = array_key_first((array)$x['ips']); if ($ip0): ?><a class="small" href="admin.php?p=mon&amp;pick=<?= h(rawurlencode((string)$ip0)) ?>#pick">Monitor services →</a><?php endif; ?></div>
+    <div class="card-head"><h2>Open ports</h2></div>
     <?php $aports = (array)($x['data']['agent']['ports'] ?? []);
     if (!$ports && !$aports): ?><p class="muted small">No data.</p><?php endif; ?>
-    <?php if ($ports): ?><p class="small muted">Seen from outside (scan):</p><div class="port-list"><?php foreach ($ports as $pp): ?><span class="port" title="<?= h(trim($pp['service'] . ' ' . $pp['version'])) ?>"><b><?= (int)$pp['port'] ?></b> <?= h($pp['service']) ?><?= $pp['version'] !== '' ? ' <i>' . h($pp['version']) . '</i>' : '' ?></span><?php endforeach; ?></div><?php endif; ?>
+    <?php if ($ports): ?><p class="small muted">Historical external scan:</p><div class="port-list"><?php foreach ($ports as $pp): ?><span class="port" title="<?= h(trim($pp['service'] . ' ' . $pp['version'])) ?>"><b><?= (int)$pp['port'] ?></b> <?= h($pp['service']) ?><?= $pp['version'] !== '' ? ' <i>' . h($pp['version']) . '</i>' : '' ?></span><?php endforeach; ?></div><?php endif; ?>
     <?php if ($aports): ?><p class="small muted">Listening on the machine (agent):</p><div class="port-list"><?php foreach ($aports as $pt): if (preg_match('/^(127\.|::1$|localhost)/', (string)$pt['address'])) continue; ?><span class="port"><b><?= h($pt['port']) ?></b>/<?= h($pt['proto']) ?> <?= h($pt['process']) ?></span><?php endforeach; ?></div><?php endif; ?>
-    <?php if ($ports && $aports):
-      $seen = array_map('intval', array_column($ports, 'port'));
-      $listen = array_unique(array_map(fn($p) => (int)$p['port'], array_filter($aports, fn($p) => ($p['proto'] ?? '') === 'tcp' && !preg_match('/^(127\.|::1$|localhost)/', (string)$p['address']))));
-      $hidden = array_diff($listen, $seen); ?>
-      <?php if ($hidden): ?><p class="small muted">Listening, but not reached by the scan (firewall or outside the most common ports): <span class="mono"><?= h(implode(', ', $hidden)) ?></span></p><?php endif; ?>
-    <?php endif; ?>
   </div>
 </div>
 
@@ -955,7 +878,7 @@ elseif ($t === 'enheter' && preg_match('/^[a-f0-9]{12}$/', (string)($_GET['a'] ?
 
 <div class="card danger-zone">
   <h2>Remove the device</h2>
-  <p class="muted small">Removes the device and its findings from the overview. Name, criticality and note are lost. If the machine shows up again in a scan or agent report, it comes back as new.</p>
+  <p class="muted small">Removes the device and its findings from the overview. Name, criticality and note are lost. If the machine shows up again in a source report, it comes back as new.</p>
   <form method="post" data-confirm="Remove <?= h(sec_asset_label($x)) ?>?"><?= csrf_field() ?><input type="hidden" name="a" value="asset_delete"><input type="hidden" name="t" value="enheter"><input type="hidden" name="asset" value="<?= h($aid) ?>"><button class="btn danger">Remove</button></form>
 </div>
 
@@ -992,7 +915,7 @@ elseif ($t === 'enheter'):
 <form method="get" class="card sec-filter">
   <input type="hidden" name="t" value="enheter">
   <input name="q" value="<?= h($q) ?>" placeholder="Search: name, IP, OS, tag …">
-  <select name="cov"><?php foreach (['' => 'All devices', 'agent' => 'With agent', 'noagent' => 'Without agent', 'net' => 'Seen in scan only', 'findings' => 'With open findings', 'clean' => 'Without open findings'] as $k => $v): ?><option value="<?= $k ?>" <?= $fCov === $k ? 'selected' : '' ?>><?= $v ?></option><?php endforeach; ?></select>
+  <select name="cov"><?php foreach (['' => 'All devices', 'agent' => 'With agent', 'noagent' => 'Without agent', 'net' => 'Historical scan without agent', 'findings' => 'With open findings', 'clean' => 'Without open findings'] as $k => $v): ?><option value="<?= $k ?>" <?= $fCov === $k ? 'selected' : '' ?>><?= $v ?></option><?php endforeach; ?></select>
   <select name="sev"><option value="">All severities</option><?php foreach (VULN_SEVERITIES as $s): ?><option value="<?= $s ?>" <?= $fSev === $s ? 'selected' : '' ?>><?= VULN_SEV_EN[$s] ?><?= $s !== 'critical' ? ' or higher' : '' ?></option><?php endforeach; ?></select>
   <?php if ($orgs['sites']): ?><select name="site"><option value="">All sites</option><?php foreach ($orgs['sites'] as $sid => $sx): ?><option value="<?= h((string)$sid) ?>" <?= $fSite === (string)$sid ? 'selected' : '' ?>><?= h($sx['name']) ?></option><?php endforeach; ?></select><?php endif; ?>
   <?php if ($orgs['customers']): ?><select name="customer"><option value="">All customers</option><?php foreach ($orgs['customers'] as $cid => $c): ?><option value="<?= h((string)$cid) ?>" <?= $fCust === (string)$cid ? 'selected' : '' ?>><?= h($c['name']) ?></option><?php endforeach; ?></select><?php endif; ?>
@@ -1000,8 +923,8 @@ elseif ($t === 'enheter'):
   <?php if ($q !== '' || $fCov !== '' || $fSev !== '' || $fSite !== '' || $fCust !== ''): ?><a class="btn small ghost" href="?t=enheter">Reset</a><?php endif; ?>
 </form>
 <div class="card">
-  <h2>Devices <span class="muted">– <?= count($list) ?> · merged from scans and agents (same IP, MAC or hostname = same machine)</span></h2>
-  <?php if (!$list): ?><p class="muted small">No devices yet. They show up after the first scan or agent report.</p><?php else: ?>
+  <h2>Devices <span class="muted">– <?= count($list) ?> · merged from all sources (same IP, MAC or hostname = same machine)</span></h2>
+  <?php if (!$list): ?><p class="muted small">No devices yet. They show up after the first source report.</p><?php else: ?>
   <table class="list admin sec-list tt">
     <thead><tr><th>Device</th><th>IP</th><th>OS</th><th>Sources</th><?= $orgs['sites'] ? '<th>Site</th>' : '' ?><th>Open findings</th><th>Last seen</th></tr></thead>
     <tbody>
@@ -1021,10 +944,6 @@ elseif ($t === 'enheter'):
 </div>
 
 <?php
-// =====================================================================
-elseif ($t === 'net'):
-    include __DIR__ . '/views/sec-net.php';
-
 // =====================================================================
 elseif ($t === 'web' || $t === 'traffic'): ?>
 <div class="sec-sub"><nav class="seg" aria-label="Web">
@@ -1144,7 +1063,7 @@ elseif ($t === 'innst'):
       <label class="check wide"><input type="checkbox" name="epss" <?= $ss['feeds']['epss'] ? 'checked' : '' ?>> <span><strong>EPSS</strong> – probability that a CVE is exploited in the next 30 days (FIRST). Only your CVE numbers are sent, no other data.
         <span class="muted small">Status: <?= !empty($epssMeta['fetched']) ? count((array)$epssMeta['cves']) . ' CVEs, updated ' . h($ago((int)$epssMeta['fetched'])) : 'not fetched' ?></span></span></label>
       <div class="wide form-actions"><button class="btn primary">Save</button>
-        <button class="btn small" form="f-feeds-now">Fetch now</button> <button class="btn small" form="f-sync">Sync all sources</button> <?= help('Fetch now: fetches KEV and EPSS right away. Sync: reads the latest scan and all agent reports again – this otherwise happens by itself when there is new data.') ?></div>
+        <button class="btn small" form="f-feeds-now">Fetch now</button> <button class="btn small" form="f-sync">Sync all sources</button> <?= help('Fetch now: fetches KEV and EPSS right away. Sync: reads the latest reports from all sources again – this otherwise happens by itself when there is new data.') ?></div>
     </form>
     <p class="muted small card-foot">Risk (0–10) = severity + KEV + EPSS + overdue, adjusted for how critical the device is. Last synced <?= h($ago((int)($state['synced'] ?? 0))) ?>.</p>
   </div>

@@ -16,7 +16,7 @@ function search_items(bool $admin): array {
         'links' => $safe('links', fn() => array_map(fn($l) => ['id' => (string)($l['id'] ?? ''), 'title' => (string)($l['title'] ?? ''), 'url' => (string)($l['url'] ?? ''),
             'client' => (string)($l['client'] ?? ''), 'category' => (string)($l['category'] ?? '')], load_links())),
         'fleet' => $safe('fleet', fn() => array_map(fn($r) => array_intersect_key($r, array_flip(['pin', 'kind', 'name', 'sub', 'group', 'host', 'level', 'open'])), fleet_rows())),
-        // Lenker, enheter og maskiner er allerede med over, så her bare egne sjekker og tjenester fra nettverksskannet
+        // Lenker, enheter og maskiner er allerede med over, så her bare egne sjekker (inkludert tidligere importerte)
         'mon' => $safe('mon', fn() => array_map(fn($m) => ['id' => $m['id'], 'name' => $m['name'], 'target' => $m['target'], 'group' => $m['group'], 'st' => $m['st']],
             array_filter(mon_public(), fn($m) => in_array($m['src'], ['manual', 'scan'], true)))),
         'agents' => [], 'web' => [],

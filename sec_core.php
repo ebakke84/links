@@ -691,7 +691,7 @@ function sec_asset_badges(array $a): string {
         $on = $ag ? agent_online($ag + ['id' => (string)$a['agent_id']]) : ($a['seen']['agent'] ?? 0) > time() - AGENT_ONLINE_SEC_FALLBACK;
         $o .= '<span class="src-b b-agent' . ($on ? '' : ' off') . '" title="' . ($on ? 'Agent – reporting' : 'Agent – has not reported for a while') . '">agent</span>';
     }
-    if (!empty($a['links']['net'])) $o .= '<span class="src-b b-net" title="Seen in the network scan">scan</span>';
+    if (!empty($a['links']['net'])) $o .= '<span class="src-b b-net" title="Historical network scan (retired)">historical</span>';
     foreach (array_keys((array)($a['links'] ?? [])) as $s) if (!in_array($s, ['agent', 'net'], true))
         $o .= '<span class="src-b" title="' . h(sec_sources(true)[$s]['label'] ?? $s) . '">' . h($s) . '</span>';
     return $o;
@@ -805,7 +805,7 @@ function sec_resolution_stats(int $days = 90): array {
         $n = count($v);
         return ['n' => $n, 'mean' => (int)round(array_sum($v) / $n), 'median' => (int)($n % 2 ? $v[intdiv($n, 2)] : ($v[$n / 2 - 1] + $v[$n / 2]) / 2)];
     };
-    $labels = []; $icons = [];
+    $labels = ['net' => 'Historical scan']; $icons = [];
     foreach (sec_sources(true) as $sid => $s) { $labels[$sid] = $s['label']; $icons[$sid] = $s['icon'] ?? 'shield'; }
     uksort($src, fn($a, $b) => array_sum($src[$b]) <=> array_sum($src[$a]));
     return ['days' => $days, 'all' => $stat($all), 'sev' => array_map($stat, $dur), 'src' => $src, 'labels' => $labels, 'icons' => $icons, 'src_mttr' => array_map($stat, $srcDur)];
