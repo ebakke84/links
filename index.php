@@ -2,7 +2,6 @@
 // Link Portal – lenker, monitor, kalkulatorer, nettverksverktøy og config-diff
 require __DIR__ . '/lib.php';
 require __DIR__ . '/fortigate.php';
-require __DIR__ . '/scanner.php';
 require __DIR__ . '/agents.php';
 require __DIR__ . '/sec_core.php';
 require __DIR__ . '/fleet.php';
@@ -48,7 +47,7 @@ $jsCfg['snmp'] = $snmpFront ? ['interval' => 30, 'hosts' => array_map(fn($h) => 
 $vuln = vuln_summary();
 $sec = null;
 $naCounts = ['fortinet' => 0, 'unifi' => 0, 'meraki' => 0, 'eol' => 0];
-if ($vuln) {
+if ($vuln || sec_sources()) {
     try {
         sec_sync();
         $sec = sec_summary();
@@ -59,7 +58,7 @@ if ($vuln) {
             elseif (($fx['src'] ?? '') === 'meraki') $naCounts['meraki']++;
         }
     } catch (Throwable $e) { error_log('linkportal sec: ' . $e->getMessage()); }
-    if ($sec) { $vuln['counts'] = $sec['counts']; $vuln['accepted'] = $sec['accepted']; }   // samme tall som Sikkerhet-siden
+    if ($sec) { $vuln = ['agents' => $vuln['agents'] ?? null, 'counts' => $sec['counts'], 'accepted' => $sec['accepted']]; }   // samme tall som Sikkerhet-siden
 }
 $hasStarlink = false;
 foreach (fgt_devices() as $fd) if (fgt_starlink($fd)) { $hasStarlink = true; break; }
@@ -90,11 +89,11 @@ page_head('Overview', '', $right, [
   <section id="attention" class="att ok" data-f="att" aria-label="Status right now"<?= $vuln ? '' : ' hidden' ?>>
     <div id="att-main"><div class="att-h"><span class="muted">Checking …</span></div></div>
     <?php if ($vuln):
-      $agt = $vuln['agents']; $net = $vuln['net']; $some = array_sum($vuln['counts']) > 0;
+      $agt = $vuln['agents']; $some = array_sum($vuln['counts']) > 0;
       $chip = fn(string $href, int $n, string $txt, string $cls = '') => '<a class="as-c ' . $cls . '" href="security.php?' . h($href) . '"><b>' . $n . '</b> ' . h($txt) . '</a>'; ?>
     <div class="att-sec">
       <a class="as-go" href="security.php"<?php if ($sec): ?> title="Security score <?= (int)$sec['score']['score'] ?>/100"<?php endif; ?>><?= icon('shield') ?> Security<?php if ($sec): ?> <span class="w-grade grade-<?= h($sec['score']['grade']) ?>"><?= h($sec['score']['grade']) ?></span><?php endif; ?></a>
-      <?php if ((!$net || (!$net['finished'] && !$net['running'])) && !$agt && !$some): ?><span class="muted"><?= h(t('vuln.never')) ?></span><?php else:
+      <?php if (!$sec && !$agt && !$some): ?><span class="muted"><?= h(t('vuln.never')) ?></span><?php else:
         if ($sec && $sec['kev']) echo $chip('t=funn&kev=1', (int)$sec['kev'], 'actively exploited', 'bad');
         foreach (VULN_SEVERITIES as $sv) if ($vuln['counts'][$sv]) echo $chip("t=funn&sev=$sv", (int)$vuln['counts'][$sv], strtolower(VULN_SEV_EN[$sv]), "sev-$sv");
         if (!$some): ?><span class="muted"><?= h(t('vuln.none')) ?></span><?php endif;
@@ -233,7 +232,7 @@ page_head('Overview', '', $right, [
           <input id="mon-q" type="search" placeholder="Search checks, host, group …" autocomplete="off">
           <button type="button" class="btn small ghost" id="mon-fold-ok" title="Collapse all healthy groups, keep groups with issues open" hidden>Collapse healthy</button>
           <button type="button" class="btn small ghost" id="mon-fold" title="Collapse or expand all groups">Collapse all</button>
-          <a class="btn small" href="admin.php?p=mon" title="Add services from the network scan, custom checks and notifications"><?= icon('admin') ?> Manage</a>
+          <a class="btn small" href="admin.php?p=mon" title="Manage custom checks and notifications"><?= icon('admin') ?> Manage</a>
         </div>
       </div>
       <div class="mon-plat-bar" id="mon-plat" hidden></div>

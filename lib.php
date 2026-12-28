@@ -272,7 +272,7 @@ function label_groups(): array {
             'fgt.traffic'      => 'Traffic',
             'fgt.offline'      => 'Not responding to SNMP',
             'vuln.none'        => 'No findings',
-            'vuln.never'       => 'Not scanned yet',
+            'vuln.never'       => 'Not evaluated yet',
             'cmd.placeholder'  => 'Search machines, links, IPs, pages or actions …',
         ],
         'Monitor' => [
@@ -282,7 +282,7 @@ function label_groups(): array {
             'mon.target'       => 'Target',
             'mon.uptime'       => 'Uptime',
             'mon.since'        => 'Since',
-            'mon.empty'        => 'No checks yet. Links are monitored automatically – add services from the network scan under Manage.',
+            'mon.empty'        => 'No checks yet. Links are monitored automatically – add your own checks under Manage.',
         ],
         'Tools – menu and descriptions' => [
             'tools.find'       => 'Find tool …',
@@ -389,11 +389,11 @@ function flash(?string $msg = null, string $type = 'ok') {
 }
 
 // ---------------------------------------------------------------------
-//  Systemlogg: endringer i admin og meldinger fra jobbene (skann, agenter, FortiGate, sikkerhet …)
-//  Én JSON-linje per hendelse i <data>/log/ÅÅÅÅMMDD.jsonl. Skanneren skriver i sin egen mappe.
+//  Systemlogg: endringer i admin og meldinger fra jobbene (agenter, FortiGate, sikkerhet …)
+//  Én JSON-linje per hendelse i <data>/log/ÅÅÅÅMMDD.jsonl.
 // ---------------------------------------------------------------------
 const LOG_KEEP_DAYS = 30;
-const LOG_SOURCES = ['admin' => 'Admin', 'sikkerhet' => 'Security', 'skann' => 'Network scan', 'agent' => 'Agents',
+const LOG_SOURCES = ['admin' => 'Admin', 'sikkerhet' => 'Security', 'skann' => 'Historical scan', 'agent' => 'Agents',
                      'fortigate' => 'FortiGate', 'unifi' => 'UniFi', 'meraki' => 'Meraki', 'snmp' => 'Synology & Proxmox', 'monitor' => 'Monitoring', 'dns' => 'DNS', 'system' => 'System'];
 const LOG_LEVELS = ['info' => 'Info', 'ok' => 'OK', 'warn' => 'Warning', 'err' => 'Error'];
 
@@ -472,10 +472,9 @@ function lplog_throttled(string $key, int $sec, string $src, string $lvl, string
     } catch (Throwable) { }
 }
 
-/** Mapper som leses av loggvisningen (portalens egen + skannerens) */
+/** Mapper som leses av loggvisningen */
 function lplog_dirs(): array {
     $d = [data_file('log')];
-    if (function_exists('scan_enabled') && scan_enabled()) $d[] = scan_dir() . '/log';
     return $d;
 }
 
@@ -514,8 +513,7 @@ const LOG_ACTIONS = [
     'export' => 'Links exported', 'import' => 'Links imported', 'restore' => 'Restored from backup', 'oui_update' => 'MAC vendor list updated',
     'dns_zone_add' => 'DNS zone added', 'dns_zone_delete' => 'DNS zone deleted', 'dns_rec_add' => 'DNS record added', 'dns_rec_delete' => 'DNS record deleted', 'dns_test' => 'DNS lookup tested',
     'fgt_save' => 'FortiGate saved', 'fgt_delete' => 'FortiGate deleted', 'fgt_test' => 'FortiGate tested', 'sl_test' => 'Starlink tested', 'fgt_settings' => 'FortiGate settings saved',
-    'scan_target_add' => 'Scan target added', 'scan_target_toggle' => 'Scan target toggled', 'scan_target_delete' => 'Scan target removed', 'scan_schedule' => 'Scan schedule saved',
-    'scan_now' => 'Scan started manually', 'scan_stop' => 'Scan stopped', 'device_name' => 'Device name set',
+    'device_name' => 'Device name set',
     'accept' => 'Finding accepted', 'unaccept' => 'Acceptance removed', 'f_bulk' => 'Findings accepted/reopened', 'f_note' => 'Note/owner on finding',
     'asset_save' => 'Device saved', 'asset_delete' => 'Device removed',
     'agent_rename' => 'Agent renamed', 'agent_delete' => 'Agent deleted', 'agent_pull_add' => 'Agent added (the portal connects)', 'agent_pull_save' => 'Agent address changed', 'agent_pull_renew' => 'New install file for agent', 'agent_pull_file' => 'Install file for agent downloaded', 'agent_pull_test' => 'Connection to agent tested', 'agent_action' => 'Action ordered on agent', 'agent_mute' => 'Health warning ignored/shown', 'agent_check' => '“Check now” on agent', 'agent_allow' => 'Allowed networks for agents changed', 'agent_rotate' => 'New enrolment key for agents',
@@ -529,7 +527,7 @@ const LOG_ACTIONS = [
     'web_save' => 'Web services to check saved', 'web_now' => 'Web services checked manually', 'web_srv' => 'Server type saved',
     'wt_set' => 'Web traffic turned on/off', 'wt_forget' => 'Web traffic numbers deleted', 'wt_save' => 'Web traffic settings saved', 'wt_geo' => 'Country database updated',
     'mon_maint_add' => 'Maintenance window added', 'mon_maint_delete' => 'Maintenance window removed',
-    'mon_pick' => 'Services from the network scan added to monitoring', 'mon_settings' => 'Monitoring settings saved', 'mon_run' => 'Monitoring run manually',
+    'mon_settings' => 'Monitoring settings saved', 'mon_run' => 'Monitoring run manually',
 ];
 /** Logg en handling fra et skjema. Bare trygge felt tas med – aldri passord, nøkler eller notater i sin helhet. */
 function lplog_action(string $src, string $a, ?Throwable $err = null): void {

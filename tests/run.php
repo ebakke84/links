@@ -713,11 +713,43 @@ test('quick search: every page it links to exists', function () use ($root) {
     $i = strpos($js, '(function quickSearch'); $q = substr($js, $i, strpos($js, 'const cfgEl =') - $i);
     preg_match('/const pages = \[(.*?)\n  \];/s', $q, $m); [$secPart, $admPart] = explode("['settings', 'Admin: Settings'", $m[1]); $admPart = "['settings', 'Admin: Settings'" . $admPart;
     preg_match_all("/\['(\w+)', '(?:Admin:|What's|Security:)|\['(\w+)', \"What's new\"/", $admPart, $a); preg_match_all("/\['(\w+)', 'Security:/", $secPart, $s); preg_match_all("/ T\('(\w+)'/", $m[1], $t);
-    $ad = array_filter(array_merge($a[1], $a[2])); eq([true, true, true], [count($ad) >= 13, count($s[1]) >= 7, count($t[1]) >= 13]);
+    $ad = array_filter(array_merge($a[1], $a[2])); eq([true, true, true], [count($ad) >= 13, count($s[1]) >= 6, count($t[1]) >= 13]);
     foreach ($ad as $p) if (!str_contains($adm, "\$p === '$p'")) throw new RuntimeException("admin.php has no page $p");
     foreach ($s[1] as $p) if (!preg_match("/^const SEC_TABS = .*'$p' =>/m", $sec)) throw new RuntimeException("security.php has no tab $p");
     foreach ($t[1] as $p) if (!str_contains($idx, "data-pane=\"tools-$p\"") && !preg_match("/sub === '$p'/", $js)) throw new RuntimeException("no tool $p");
     preg_match_all("/k: '(\w)'/", $m[1], $k); eq(count($k[1]), count(array_unique($k[1])), 'one page per key');
+});
+
+test('network scanner is retired; legacy checks and history remain', function () use ($root) {
+    $before = read_json('monitors.json', []);
+    $id = 'e0ff1234'; $now = time();
+    try {
+        write_json('scanner.json', ['dir' => sys_get_temp_dir(), 'nmap' => '/unused', 'nuclei' => '/unused']);
+        eq(false, isset(sec_sources(true)['net']));
+        eq(false, function_exists('scan_trigger'));
+        eq(false, function_exists('mon_suggest'));
+        eq([], mh_range($id, 0));
+        $legacy = mon_clean(['type' => 'tcp', 'host' => '192.0.2.40', 'port' => 443]) + ['id' => $id];
+        $legacy['src'] = 'scan';
+        mon_update(function ($c) use ($id, $legacy) { $c['monitors'][$id] = $legacy; return $c; });
+        mh_add([[$id, $now, 12.5, 1]]);
+        eq('scan', mon_all()[$id]['src']);
+        eq('manual', mon_clean(['type' => 'ping', 'host' => '192.0.2.40', 'src' => 'scan'])['src']);
+        mon_save($id, array_merge($legacy, ['name' => 'Imported']));
+        eq('Imported', mon_all()[$id]['name']);
+        eq('scan', mon_all()[$id]['src']);
+        eq([[$now, 12.5]], mh_range($id, 0));
+        eq(false, is_file("$root/scanner.php"));
+        eq(false, is_file("$root/bin/scan.php"));
+        eq(false, is_file("$root/views/sec-net.php"));
+        eq(false, str_contains(file_get_contents("$root/admin.php"), "case 'mon_pick':"));
+        eq(false, str_contains(file_get_contents("$root/security.php"), "case 'scan_now':"));
+        eq(true, str_contains(file_get_contents("$root/index.php"), 'data-pane="tools-scan"'));
+    } finally {
+        write_json('monitors.json', $before);
+        @unlink(data_file('scanner.json'));
+        mh_delete($id);
+    }
 });
 
 echo "Rules for the pages\n";

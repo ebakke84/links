@@ -17,7 +17,6 @@ const MON_HIST_DAYS = 14;
 const MON_CERT_WARN = 14 * 86400;
 const MON_STATE_NO  = ['up' => 'Oppe', 'down' => 'Nede', 'warn' => 'Advarsel', 'unknown' => 'Venter', 'off' => 'Av'];
 const MON_STATE_EN  = ['up' => 'Up', 'down' => 'Down', 'warn' => 'Warning', 'unknown' => 'Pending', 'off' => 'Off', 'unreach' => 'Unreachable'];   // forsiden og hendelser
-const MON_WEB_PORTS = [80 => 'http', 8080 => 'http', 8000 => 'http', 8008 => 'http', 443 => 'https', 8443 => 'https', 4443 => 'https', 9443 => 'https', 10443 => 'https'];
 
 // ---------------------------------------------------------------------
 //  Oppsett
@@ -36,7 +35,7 @@ function mon_update(callable $fn): void {
 function mon_valid_host(string $h): bool {
     return filter_var($h, FILTER_VALIDATE_IP) !== false || (bool)preg_match('/^(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/', $h);
 }
-/** Rens en sjekk fra skjema/skann */
+/** Rens en sjekk fra skjema */
 function mon_clean(array $in): array {
     $type = isset(MON_TYPES[$in['type'] ?? '']) ? $in['type'] : 'tcp';
     $host = strtolower(trim((string)($in['host'] ?? '')));
@@ -54,7 +53,7 @@ function mon_clean(array $in): array {
         'expect' => ($in['expect'] ?? 'any') === 'ok' ? 'ok' : 'any',
         'interval' => isset(MON_INTERVALS[$iv]) ? $iv : 60,
         'enabled' => !isset($in['enabled']) || (bool)$in['enabled'],
-        'src' => in_array($in['src'] ?? '', ['manual', 'scan'], true) ? $in['src'] : 'manual',
+        'src' => 'manual',
         'via' => 'portal',
         'parent' => preg_match('/^(none|[a-z0-9]{1,40})$/', (string)($in['parent'] ?? '')) ? (string)$in['parent'] : '',
     ];
@@ -394,19 +393,6 @@ function mon_group(array $m): string {
     return $m['src'] === 'link' ? ($m['client'] !== '' ? $m['client'] : $m['host']) : $m['host'];
 }
 
-/** Forslag til sjekker for en vert fra nettverksskannet */
-function mon_suggest(string $ip, array $ports): array {
-    $out = [['type' => 'ping', 'host' => $ip, 'port' => 0, 'label' => 'Ping']];
-    foreach ($ports as $p) {
-        if (($p['proto'] ?? 'tcp') !== 'tcp') continue;
-        $port = (int)$p['port'];
-        $svc = strtolower((string)($p['service'] ?? ''));
-        $type = MON_WEB_PORTS[$port] ?? (str_contains($svc, 'https') || str_contains($svc, 'ssl/http') ? 'https' : (str_starts_with($svc, 'http') ? 'http' : 'tcp'));
-        $out[] = ['type' => $type, 'host' => $ip, 'port' => $port, 'label' => strtoupper($type === 'tcp' ? (string)$port : $type) . ($type === 'tcp' ? '' : " $port"),
-                  'svc' => trim(($p['service'] ?? '') . ' ' . ($p['version'] ?? ''))];
-    }
-    return $out;
-}
 
 // ---------------------------------------------------------------------
 //  Status og historikk

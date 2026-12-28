@@ -9,7 +9,6 @@ I dag finnes:
 
 | Fil | id | Hva |
 |---|---|---|
-| `net.php` | `net` | Nettverksskann (nmap + Nuclei) |
 | `agents.php` | `agent` | Agenter på Linux og Windows: pakker (OSV.dev), oppdateringer, herding og livssyklus for OS-et (`eol.php`) |
 | `fortinet.php` | `fortinet` | Kjente CVE-er i FortiOS-versjonen på hver FortiGate (versjon fra SNMP, CVE-er fra NVD), og livssyklus for FortiOS-grenen (`eol.php`). Registrerer også FortiSwitch og FortiAP som FortiGate styrer (fra `fabric.json`) som enheter |
 | `unifi.php` | `unifi` | Enheter og tilgjengelige fastvareoppdateringer fra UniFi-kontrollere (Integration API) |
@@ -32,7 +31,7 @@ sec_register_source([
     'collect' => function (?string $only) {
         return [
             'ran'    => time(),
-            // Enheter: slås sammen med det skann og agenter ser (samme MAC, IP eller agent = samme maskin)
+            // Enheter: slås sammen med det andre kilder ser (samme MAC, IP eller agent = samme maskin)
             'assets' => [
                 ['ref' => 'mac:f4:92:bf:aa:bb:cc', 'name' => 'AP Warehouse', 'ips' => ['10.1.4.20'],
                  'macs' => ['f4:92:bf:aa:bb:cc'], 'os' => 'UniFi U6-Pro 6.6.77', 'data' => ['site' => 'Warehouse']],

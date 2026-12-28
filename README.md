@@ -8,7 +8,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 - **Admin-panel** for tekst på menyer og knapper, sidetittel, oppdateringsintervall, import/eksport, backup og MAC-produsentlisten.
 - `install.sh` setter opp alt med ett skript: nginx, PHP-FPM, SSL eller Cloudflare/proxy, tilgangskontroll, rettigheter og passord. Skriptet sjekker konflikter først, så det kan kjøres trygt på en server med andre nettsteder.
 - **Intern DNS (valgfritt).** Ja/nei i installasjonen: PowerDNS for VPN-klienter og interne navn, med soner og A/CNAME-poster fra admin.
-- **Ingen cron-jobber.** Det som skal gå jevnlig, er systemd-timere som kjører som brukeren `linkportal` (aldri root): overvåking, FortiGate-historikk, Sikkerhet og skanneren. Appen tar backup selv ved hver endring, og certbot (eller timeren for selvsignert) fornyer sertifikatet selv. MAC-produsentlisten oppdateres når skriptet kjøres, eller med én knapp i admin.
+- **Ingen cron-jobber.** Det som skal gå jevnlig, er systemd-timere som kjører som brukeren `linkportal` (aldri root): overvåking, FortiGate-historikk og Sikkerhet. Appen tar backup selv ved hver endring, og certbot (eller timeren for selvsignert) fornyer sertifikatet selv. MAC-produsentlisten oppdateres når skriptet kjøres, eller med én knapp i admin.
 
 **Kom i gang:** `git clone … && cd links && sudo ./install.sh --check && sudo ./install.sh`. Se [Installasjon](#installasjon).
 
@@ -24,9 +24,9 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `api.php` | JSON-API for lenker, statussjekk og nettverksverktøy |
 | `admin.php` | Admin-panel: tekster, innstillinger, data, DNS, FortiGate, UniFi, Meraki, Synology & Proxmox, overvåking, status, systemlogg og Hva er nytt |
 | `status.php`, `bin/status-collect.php`, `views/adm-status.php` | Admin → Status: jobber og tjenester under panseret (systemd: `linkportal-status.timer`, hvert minutt) |
-| `security.php` | Sikkerhet: samlet sårbarhetsoversikt – funn, enheter, nettverksskann, agenter, rapport og innstillinger |
+| `security.php` | Sikkerhet: samlet sårbarhetsoversikt – funn, enheter, agenter, rapport og innstillinger |
 | `sec_core.php`, `sources/` | Rammeverket bak Sikkerhet (funndatabase, enheter, frister, KEV/EPSS, varsler) og kildene som fyller det – se `sources/README.md` |
-| `views/` | Fanene i Security: Network scan (`sec-net.php`), Web services (`sec-web.php`), Web traffic (`sec-traffic.php`) og Agents (`sec-agents.php`) |
+| `views/` | Fanene i Security: Web services (`sec-web.php`), Web traffic (`sec-traffic.php`) og Agents (`sec-agents.php`) |
 | `bin/sec-maint.php` | Vedlikehold av Sikkerhet hver time (systemd: `linkportal-sec.timer`) |
 | `monitor.php`, `bin/mon-check.php` | Overvåking fra serveren: ping, TCP, HTTP/HTTPS, avhengigheter og vedlikeholdsvinduer (systemd: `linkportal-mon.timer`, hvert minutt) |
 | `fleet.php` | Fleet: alt utstyr fra alle plattformer i én liste, og hva som er stjernemerket (★) til forsiden |
@@ -58,13 +58,11 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `lib.php` | Felles funksjoner: sikkerhetsheadere, datafiler, tekster, innlogging og layout |
 | `dns.php` | Intern DNS: soner og poster via PowerDNS-API-et (bare aktiv når DNS er installert) |
 | `fortigate.php` | Live data fra FortiGate via SNMPv3 (CPU, minne, sesjoner, HA, IPsec, trafikk per grensesnitt) |
-| `scanner.php` | Felles funksjoner for sårbarhetsskanneren (mål, tidsplan, resultater) |
 | `config.php` | Stien til datamappen (standard: `/var/lib/linkportal`) |
 | `app.js`, `theme.js`, `style.css` | Frontend |
 | `vendor/diff.min.js` | jsdiff 4.0.4 (BSD-lisens, se `vendor/diff.LICENSE`), brukes av Diff |
 | `bin/set-password.php` | CLI-skript som setter admin-passordet |
 | `bin/sign-agent.sh` | Signerer agentskriptene – kjøres på en maskin du stoler på, ikke på portalen (se [Signerte agentoppdateringer](#signerte-agentoppdateringer)) |
-| `bin/scan.php` | Kjører sårbarhetsskanningen (nmap + Nuclei). Startes av systemd, aldri av webserveren |
 | `deploy/` | Maler for PHP-FPM-pool og logrotate, og `linkportal-dns-sync` for intern DNS. nginx-, DNS- og systemd-oppsett genereres av `install.sh`. |
 
 ---
@@ -78,7 +76,7 @@ Hele portalen – forsiden (Links, Monitor, Tools), Admin og Security – er **b
 | **Overview** (forsiden) | Widgets i et rutenett: **Quick Launch** øverst i et 6-kolonners bento-rutenett for lenkene som er stjernemerket under **Links** (med live prikk og svartid), **Locations & Site-to-Site VPN Map** i full bredde med horisontale hub-/peer-kort, stiplede IPsec-linjer og automatisk UniFi-klienttall/enhetshelse når FortiGate er koblet til et site (også speilet i topplinja og sidemenyen), ett kort per FortiGate (CPU- og minneringer, IPsec, SD-WAN, sesjoner, HA og synk, oppetid, WAN-trafikkgraf og én brikke per WAN-grensesnitt, og Starlink-telemetri med et lite himmelkart når det finnes – oppdateres hvert 10. sekund), **UniFi Fleet** med helsestolper per site, **Services** (oppe / tjeneste nede / helt nede / svartid – klikk for filter), **Needs Attention** (samlet oversikt over FortiOS NVD, UniFi-fastvare, EOL, CISA KEV og frakoblede agenter) – lenkene selv ligger under **Links**, og brannmurer, UniFi/Meraki-sites og Synology/Proxmox vises bare når de er stjernemerket i **Fleet**. Se [Tilpasse forsiden](#tilpasse-forsiden). Bruk site-velgeren i topplinja for å filtrere Quick Launch, VPN-kart, FortiGate, lenker (også på Links) og Monitor-topologi på ett sted (*Home / Cabin / Apartment*) eller se alt samlet. |
 | **Links** | Alle lenker gruppert per kunde/site, med søk, live status og redigering (når siden er ulåst). **★** på en lenke legger den i **Quick Launch** på forsiden – resten ligger bare her, så forsiden holdes ryddig. Stjernen virker også når siden er låst, som ★ i Fleet. Filtrer på **★ On Overview** for å se hva som vises på forsiden. Klikk på statusrutene (Up/Warning/Down) på forsiden for å åpne Links filtrert på den statusen. |
 | **Fleet** | Alt utstyr fra alle plattformene i én liste: FortiGate (med Starlink, FortiSwitch og FortiAP), UniFi-sites, Meraki-nettverk, Synology og Proxmox. Søk på navn, site, IP eller modell, filtrer på plattform (også **✦ Starlink**), **Issues** eller **On Overview**, og klikk en rad for detaljvinduet. **★** bestemmer hva som vises på forsiden. Se [Fleet og forsiden](#fleet-og-forsiden). |
-| **Monitor & Map** | Overvåking som kjøres fra serveren hvert minutt: alle lenker, tjenester valgt fra nettverksskannet og egne sjekker. **Live Dependency Topology** tegner et kompakt ovenfra-og-ned-avhengighetstre øverst med **All / Only issues**-bryter slik at den integrerte **Monitor Table** (med søk, filter og **Manage**) alltid er synlig under – klikk på en node eller rad for å åpne detaljvinduet med `Min / Avg / Max`-statistikk, klikkbar og fargekodet `Parent:`-brikke, 1-klikks **Mute 1h** (for innloggede) og **Activity & Events**. Tabellene er gruppert per lenkegruppe (UniFi per site) med status, svartid, oppetidsstolper (24 t / 14 d) og grafer. **Starlink** ligger som eget punkt i venstremenyen (med rammeløs topplinje, tidsvalg og **Recent Outages & Events**-logg) når minst én FortiGate har Starlink, med timeskalender for utfall og hindringer (30/90 d) og en **WAN failover**-tidslinje. **Incidents** samler samtidige og avhengige utfall til én hendelse med rotårsak, tidslinje og MTTR. Se [Overvåking](#overvåking-monitor). |
+| **Monitor & Map** | Overvåking som kjøres fra serveren hvert minutt: alle lenker og egne sjekker. **Live Dependency Topology** tegner et kompakt ovenfra-og-ned-avhengighetstre øverst med **All / Only issues**-bryter slik at den integrerte **Monitor Table** (med søk, filter og **Manage**) alltid er synlig under – klikk på en node eller rad for å åpne detaljvinduet med `Min / Avg / Max`-statistikk, klikkbar og fargekodet `Parent:`-brikke, 1-klikks **Mute 1h** (for innloggede) og **Activity & Events**. Tabellene er gruppert per lenkegruppe (UniFi per site) med status, svartid, oppetidsstolper (24 t / 14 d) og grafer. **Starlink** ligger som eget punkt i venstremenyen (med rammeløs topplinje, tidsvalg og **Recent Outages & Events**-logg) når minst én FortiGate har Starlink, med timeskalender for utfall og hindringer (30/90 d) og en **WAN failover**-tidslinje. **Incidents** samler samtidige og avhengige utfall til én hendelse med rotårsak, tidslinje og MTTR. Se [Overvåking](#overvåking-monitor). |
 | **NetOps & Tools** | Alle verktøyene samlet, med en gruppert meny til venstre og «Finn verktøy …»: **Nettverk** (portskanner for CIDR og område, ping med tap og jitter, DNS) · **Kalkulatorer** (VLSM, IP-oppslag og summering av nett, maske/wildcard/ACL for Cisco og FortiGate, MAC-formatering og produsent) · **E-post og sertifikater** (MX, SPF med telling av oppslag, DMARC, DKIM; SSL for én vert; SSL-oversikt over alle https-lenker) · **Annet** (passord/PSK, og config-diff side om side med markering av endrede ord – kan ignorere FortiOS-støy som header, `set uuid` og `ENC`-hemmeligheter, og kopiere som unified diff). Adressen viser verktøyet (`#tools/vlsm`), så du kan bokmerke det. |
 
 **På telefon** ligger hovedmenyen nederst: *Overview*, *Monitor*, *Search*, *Servers* og *More*, som åpner hele menyen. I Admin velger du side i en nedtrekksliste.
@@ -138,9 +136,9 @@ Hengelåsen øverst bestemmer om lenkene kan endres. Er den låst, vises verken 
 - **Tekster** (Settings → UI texts & labels): alle menyer, knapper og overskrifter på forsiden kan få egen tekst. Tomt felt gir standardteksten (engelsk). Har du lagret egne norske tekster fra før, vises de fortsatt – tøm feltene for å få engelsk.
 - **Innstillinger:** sidetittel og undertittel, intervall for statussjekk, om siden er låst og om live status er på når den åpnes, og bytte av admin-passord.
 - **FortiGate:** legg til brannmurer med SNMPv3-bruker (authPriv: SHA256/SHA512 + AES), test tilkoblingen og velg hvilke grensesnitt som vises. Siden viser også FortiOS-kommandoene som trengs. Passordene lagres bare på serveren (`fortigate.json`, 600) og sendes aldri til nettleseren.
-- **Overvåking:** hva som overvåkes i Monitor & Map – alle lenker (kan slås av), tjenester fra nettverksskannet og egne sjekker – og når noe regnes som nede og skal varsles. Se [Overvåking](#overvåking-monitor).
-- **Systemlogg:** endringer gjort i admin og Sikkerhet (med IP, og brukernavnet når nginx basic auth brukes – «by erik (10.0.0.5)»), innlogginger og feilede forsøk, og meldinger fra jobbene: nettverksskann, agentrapporter og avviste agenter, FortiGate-hendelser (SD-WAN, VPN, HA, Starlink, svarer ikke), synk/KEV/EPSS/varsler fra Sikkerhet, overvåking (nede/oppe) og installasjoner. Filtrer på kilde, nivå, periode og tekst; nye linjer dukker opp av seg selv. Lagres som én JSON-linje per hendelse i `/var/lib/linkportal/log/` (skanneren i `/var/lib/linkportal-scan/log/`) og ryddes etter 30 dager. Passord, nøkler og notater skrives aldri til loggen.
-- **Status:** alt som går av seg selv under panseret, på én side. **Scheduled jobs** viser hver jobb (overvåking, FortiGate, UniFi, Sikkerhet, skann, backup, DNS-synk, sertifikat) med tidsplan, siste kjøring og hvor lang tid den tok, neste kjøring, resultatet, og den nyeste advarselen fra systemloggen det siste døgnet. **Services** viser det som kjører hele tiden (nginx, PHP-FPM, PowerDNS) med tilstand, oppetid, minne og omstarter. **Under the hood** viser versjon, PHP, ledig disk, databasestørrelse, siste backup, når sertifikatet går ut og hvor mange agenter som er på nett. En rød prikk på **Status** i menyen betyr at noe har feilet, gul at noe bør sjekkes (f.eks. en timer som ikke er slått på og stopper ved omstart). Siden oppdaterer seg hvert minutt. Dataene samles av `linkportal-status.timer`, som kjører `systemctl show` som portalbrukeren hvert minutt (bare lesing) – webserveren får ikke kjøre kommandoer selv.
+- **Overvåking:** hva som overvåkes i Monitor & Map – alle lenker (kan slås av) og egne sjekker – og når noe regnes som nede og skal varsles. Se [Overvåking](#overvåking-monitor).
+- **Systemlogg:** endringer gjort i admin og Sikkerhet (med IP, og brukernavnet når nginx basic auth brukes – «by erik (10.0.0.5)»), innlogginger og feilede forsøk, og meldinger fra jobbene: agentrapporter og avviste agenter, FortiGate-hendelser (SD-WAN, VPN, HA, Starlink, svarer ikke), synk/KEV/EPSS/varsler fra Sikkerhet, overvåking (nede/oppe) og installasjoner. Filtrer på kilde, nivå, periode og tekst; nye linjer dukker opp av seg selv. Lagres som én JSON-linje per hendelse i `/var/lib/linkportal/log/` (skanneren i `/var/lib/linkportal-scan/log/`) og ryddes etter 30 dager. Passord, nøkler og notater skrives aldri til loggen.
+- **Status:** alt som går av seg selv under panseret, på én side. **Scheduled jobs** viser hver jobb (overvåking, FortiGate, UniFi, Sikkerhet, backup, DNS-synk, sertifikat) med tidsplan, siste kjøring og hvor lang tid den tok, neste kjøring, resultatet, og den nyeste advarselen fra systemloggen det siste døgnet. **Services** viser det som kjører hele tiden (nginx, PHP-FPM, PowerDNS) med tilstand, oppetid, minne og omstarter. **Under the hood** viser versjon, PHP, ledig disk, databasestørrelse, siste backup, når sertifikatet går ut og hvor mange agenter som er på nett. En rød prikk på **Status** i menyen betyr at noe har feilet, gul at noe bør sjekkes (f.eks. en timer som ikke er slått på og stopper ved omstart). Siden oppdaterer seg hvert minutt. Dataene samles av `linkportal-status.timer`, som kjører `systemctl show` som portalbrukeren hvert minutt (bare lesing) – webserveren får ikke kjøre kommandoer selv.
 - **What's new (Hva er nytt):** endringene i grove trekk, fra `CHANGELOG.md`. Åpnes ved å klikke på versjonsnummeret nederst i sidemenyen. En prikk der viser at det har kommet en ny versjon siden du så sist.
 - **Hjelp:** små **?**-knapper ved valg og knapper som ikke sier seg selv – klikk for forklaring.
 - **Sårbarheter** har flyttet til egen side: **Security & EOL** i sidemenyen. Se [Sikkerhet-siden](#sikkerhet-siden).
@@ -256,7 +254,7 @@ sudo ./install.sh --tls selfsigned --tls-san "portal,10.20.0.5"  # flere navn/IP
 | `--insecure-http` | Tillat `--tls none` uten proxy (kun test) |
 | `--import-links FIL` | Importer `links.json` fra den gamle portalen ved første installasjon |
 | `--no-oui` | Ikke last ned MAC-produsentlisten |
-| `--scanner` / `--no-scanner` | Installer / fjern sårbarhetsskanneren |
+| `--no-scanner` | Kompatibilitetsvalg (Network Scan er fjernet) |
 | `--agent-allow LISTE` | Ekstra IP-begrensning i nginx for agent-endepunktet. Vanligvis styrer du dette i **Security → Agents → Tillatte nett** i stedet (se [Agenter](#agenter)) |
 | `--backup-dir MAPPE` | Hvor den daglige backupen legges (standard `/var/backups/linkportal`) |
 | `--backup-keep N` | Hvor mange daglige backuper som beholdes (standard 14) |
@@ -296,7 +294,7 @@ Skriptet har de samme kontrollene som UniFi Spec og stopper med en forklaring **
 | nginx | Egen fil `sites-available/linkportal`. **Bare** `index.php`, `api.php`, `admin.php`, `security.php`, `agent.php`, `/agent-wait` (og agentskriptene og CA-en ved selvsignert), `style.css`, `app.js`, `theme.js`, `vendor/diff.min.js`, `manifest.webmanifest` og app-ikonene kan nås, og alt annet gir 404. App-ikonene (bare bilder) hentes uten basic auth, fordi telefonen ikke logger inn når den lager ikonet. Sikkerhetsheadere og HSTS (ved SSL), rate limiting på API og admin, og access-logg uten query-string. |
 | Basic auth | `/etc/nginx/linkportal.htpasswd` (SHA-512, root:www-data 640) |
 | Logrotate | `/etc/logrotate.d/linkportal` for PHP-feilloggen |
-| systemd-timere | `linkportal-mon.timer` (overvåking, hvert minutt), `linkportal-status.timer` (status til Admin → Status, hvert minutt), `linkportal-fgt.timer` (FortiGate, hvert minutt), `linkportal-unifi.timer` (UniFi, hvert minutt – henter etter intervallet i Admin → UniFi), `linkportal-backup.timer` (full backup, hver natt), `linkportal-offsite.timer` (kopi til en annen maskin, hver natt – gjør ingenting før det er slått på i Admin → Data), `linkportal-sec.timer` (Sikkerhet, hver time, og nettjenestene én gang i døgnet), `linkportal-tls-renew.timer` (bare med `--tls selfsigned`, hver uke) og skannerens timere (bare med `--scanner`). Se alle med `systemctl list-timers 'linkportal-*'`. |
+| systemd-timere | `linkportal-mon.timer` (overvåking, hvert minutt), `linkportal-status.timer` (status til Admin → Status, hvert minutt), `linkportal-fgt.timer` (FortiGate, hvert minutt), `linkportal-unifi.timer` (UniFi, hvert minutt – henter etter intervallet i Admin → UniFi), `linkportal-backup.timer` (full backup, hver natt), `linkportal-offsite.timer` (kopi til en annen maskin, hver natt – gjør ingenting før det er slått på i Admin → Data), `linkportal-sec.timer` (Sikkerhet, hver time, og nettjenestene én gang i døgnet) og `linkportal-tls-renew.timer` (bare med `--tls selfsigned`, hver uke). Se alle med `systemctl list-timers 'linkportal-*'`. |
 | systemd-tjeneste | `linkportal-wait.service` holder linjen til agentene åpen. Den kjører som portalens bruker, uten nettverk, og nås bare av nginx over `/run/linkportal-wait/wait.sock` (mappa lages av `/etc/tmpfiles.d/linkportal-wait.conf`). |
 | Kontroll | Til slutt sjekker skriptet at interne filer og datafiler **ikke** kan nås, og at siden krever innlogging. |
 
@@ -452,55 +450,9 @@ Hentes: sysName, FortiOS-versjon, serienummer, oppetid, CPU, minne, disk, sesjon
 
 ---
 
-## Sårbarhetsskanner
+## Tidligere Network Scan
 
-Valgfritt. Installeres med `sudo ./install.sh --scanner` (eller svar ja under installasjonen).
-
-- **nmap** finner verter, åpne porter (de 1000 eller 100 vanligste) og versjoner.
-- **[Nuclei](https://github.com/projectdiscovery/nuclei)** sjekker det som svarer mot tusenvis av maler for kjente sårbarheter (CVE), feilkonfigurasjon, eksponerte paneler og utdatert programvare. **Malene oppdateres automatisk før hver skanning**, så nye CVE-er kommer med uten at du gjør noe.
-
-Nett, unntak og tidsplan velges i **Sikkerhet → Nettverksskann**. Maks /20 (4096 adresser) per mål, så legg inn flere mål for større nett.
-
-### Omfang og tid
-
-Under **Tidsplan og valg** velger du hvor mye Nuclei skal sjekke:
-
-| Omfang | Hva | Typisk tid |
-|---|---|---|
-| **Kjente sårbarheter** (standard) | maler merket `cve`, `kev` (CISA), `vuln`, `exposure` og `misconfig` | 5–20 min |
-| **Smart** | finner teknologien på hver webport og kjører bare maler for den (`-as`) | ofte under 5 min |
-| **Alt** | alle maler fra lav alvorlighet og opp (~15 000) | kan ta flere timer med mange porter |
-
-Mens skanningen går, viser siden fase, prosent, ca. gjenstående tid og hvor mange forespørsler Nuclei har gjort av totalt. Med **■ Stopp** avsluttes den innen et sekund, og resultatene fra forrige fullførte skanning beholdes.
-
-### Skånsom som standard
-
-- Ingen maler merket `dos`, `fuzz`, `intrusive` eller `bruteforce`. Test av standardpassord (`default-login`) er av, fordi det kan låse kontoer. Det kan slås på under **Sikkerhet → Nettverksskann**.
-- Nuclei kjører med `-ni`: ingen tilbakekall til eksterne OAST-tjenester (interactsh). Ingenting om nettet ditt sendes ut.
-- Hastigheten er begrenset (standard 300 pakker/s i nmap, maks 150 forespørsler/s i Nuclei).
-- Skanningen kjører med `nice` og idle-I/O, og har et minnetak på 1,5 GB.
-
-### Hva skriptet setter opp
-
-| Hva | Detaljer |
-|---|---|
-| `nmap`, `unzip` | fra apt |
-| `/usr/local/lib/linkportal/bin/nuclei` | lastes ned fra GitHub, SHA256-sjekksummen kontrolleres. Ny versjon: kjør `install.sh` på nytt |
-| Systembruker `linkportal-scan` | ingen innlogging. Får `CAP_NET_RAW`/`CAP_NET_ADMIN` bare mens skanne-tjenesten kjører (ingen setuid) |
-| `/var/lib/linkportal-scan` | resultater (`latest.json`, de 20 siste kjøringene i `runs/`), Nuclei-maler og logg. Portalen leser via gruppa `linkportal` |
-| `linkportal-scan.service` | kjører `bin/scan.php` med `ProtectSystem=strict`, `NoNewPrivileges` og egen `/tmp` |
-| `linkportal-scan.timer` | hvert 15. min: skanner bare hvis tidsplanen sier det. Ingen cron |
-| `linkportal-scan-now.path` | «Scan now» i admin skriver en trigger-fil som starter skanningen |
-
-PHP-FPM får aldri kjøre nmap eller Nuclei. Portalen leser bare resultatfilene. Resultatene vises bare i admin. Forsiden viser kun antall funn.
-
-```bash
-journalctl -u linkportal-scan -f        # følg en skanning
-sudo -u linkportal touch /var/lib/linkportal/scan-now.trigger   # skann nå (samme som knappen)
-sudo ./install.sh --no-scanner          # fjern (resultatene beholdes)
-```
-
-> Skann bare nett du selv har ansvar for.
+Den automatiske nmap/Nuclei-skanneren er fjernet fra Security og Monitoring. Ved neste kjøring av `install.sh` stoppes og fjernes portalens gamle skannertjenester. Eksisterende resultater i `/var/lib/linkportal-scan`, gamle funn og enheter, importerte overvåkingssjekker og målehistorikk beholdes. Manuell portskanning i **NetOps & Tools** er uendret.
 
 ---
 
@@ -940,8 +892,6 @@ Gjelder Proxmox-API-et og lokale UniFi-kontrollere med selvsignert sertifikat. F
 
 **Hva som overvåkes** (Admin → Monitoring):
 - **Alle lenker**, automatisk, både IP-adresser og vertsnavn (også eksterne som `www.google.com`). Tjenesten i adressen sjekkes (https://, ssh:// …), og ping brukes når adressen bare er et navn eller en IP. De kan slås av hver for seg, eller samlet.
-- **Fra nettverksskannet:** hver vert med tjenestene skannet fant, med forslag til type (ping, HTTP/HTTPS for webporter, TCP for resten). Huk av og trykk «Monitor selected».
-  - Lenken «Monitor →» i Sikkerhet → Nettverksskann og på en enhet går rett til den verten.
 - **Egne sjekker** med vert, type, port, sti og intervall (30 s, 1, 2 eller 5 min).
 
 **I Monitor & Map:** sjekkene er gruppert per lenkegruppe (UniFi-enheter per site), med det som er nede eller har advarsel øverst i hver gruppe. Hver sjekk viser status, svartid og sparkline, oppetidsstolper og hvor lenge statusen har vart. Klikk på en gruppe (eller Enter) for å klappe den sammen – da viser overskriften bare antall oppe/nede og vertene – eller bruk **Collapse all / Expand all**. Valget huskes i nettleseren; med søk eller filter vises alt.
@@ -985,13 +935,12 @@ Portalen passer også på seg selv: har overvåkingen, en innsamler (FortiGate, 
 
 | Fane | Innhold |
 |---|---|
-| **Overview** | Sikkerhetsscore (0–100, karakter A–E), åpne funn per alvorlighet, aktivt utnyttede (KEV), over frist, «Prioriter først», trend siste 90 dager (lagdelt per alvorlighet), tid til løst (median og snitt per alvorlighet, rødt når medianen er over fristen), åpne funn per kilde, mest utsatte enheter, dekning (maskiner uten agent, agenter som er borte), per kunde og siste hendelser |
+| **Overview** | Sikkerhetsscore (0–100, karakter A–E), åpne funn per alvorlighet, aktivt utnyttede (KEV), over frist, «Prioriter først», trend siste 90 dager (lagdelt per alvorlighet), tid til løst (median og snitt per alvorlighet, rødt når medianen er over fristen), åpne funn per kilde, mest utsatte enheter, dekning og agenter som er borte, per kunde og siste hendelser |
 | **Findings** | Alle funn fra alle kilder i én liste. Filtrer på status, alvorlighet, kilde, kunde, lokasjon, KEV, over frist og fritekst/CVE. Velg flere og godkjenn eller gjenåpne på én gang. CSV-eksport. Hvert funn har egen side med detaljer, ansvarlig, notat og historikk |
-| **Devices** | Én enhet per maskin, satt sammen fra skann og agenter. Navn, hvor kritisk den er, lokasjon, merker og notat. Viser porter sett utenfra og porter som lytter på maskinen – og hvilke som lytter men ikke nås av skannet |
-| **Network scan** | Som før (status live, Skann nå/Stopp, mål, tidsplan), nå med kolonnen **Enhet**: har IP-en en agent, vises det med lenke og antall sikkerhetsoppdateringer; ser maskinen ut som en server/PC (SSH, RDP, SMB) uten agent, står det «ingen agent». Pluss **Sammenlign skanninger** mellom to lagrede kjøringer |
+| **Devices** | Én enhet per maskin, satt sammen fra alle kilder. Navn, kritikalitet, lokasjon, merker, notat og lytteporter rapportert av agent. Eventuelle tidligere skanndata er historiske |
 | **Web → Services & TLS** | Nettjenester valgt fra **Links**, sjekket én gang i døgnet: sertifikat, TLS-versjoner, ukryptert tilgang og sikkerhetsheadere. Se [Nettjenester](#nettjenester-web-services) |
 | **Web → Traffic & Map** | Trafikk, status, angrepstegn og land for nettsidene på maskinene med agent. Se [Webtrafikk](#webtrafikk-web-traffic) |
-| **Agents** | Som før, med lenke til enheten (alle funn, også fra skann) |
+| **Agents** | Som før, med lenke til enheten (alle funn fra kildene) |
 | **Report** | Utskriftsvennlig rapport (Skriv ut / PDF) for en periode og eventuelt én kunde: score, sammendrag, nye og løste funn, viktigste åpne funn, enheter og akseptert risiko |
 | **Settings** | Frister, varsling (webhook og e-post), KEV/EPSS, leverandørsårbarheter (FortiOS, UniFi), kunder og lokasjoner, og hvilke kilder som er i bruk |
 
@@ -1001,7 +950,7 @@ Portalen passer også på seg selv: har overvåkingen, en innsamler (FortiGate, 
 
 Hvert funn har status **åpen**, **godkjent** eller **løst**, med først sett, sist sett og historikk.
 
-- Forsvinner et funn i neste skanning eller agentrapport, blir det **løst** – men bare hvis kilden faktisk så på maskinen (et skann av et annet nett løser ikke funn i dette nettet). Kommer det tilbake, blir det **gjenåpnet**.
+- Forsvinner et funn i neste rapport fra kilden, blir det **løst** – men bare hvis kilden faktisk vurderte maskinen. Kommer det tilbake, blir det **gjenåpnet**.
 - **Godkjenn** med årsak (akseptert risiko, kompenserende tiltak eller falsk positiv), kommentar og varighet (30/90/180 dager, 1 år eller for alltid). Når godkjenningen utløper, blir funnet åpent igjen og du kan få varsel.
 - **Frist** fra funnet ble oppdaget: kritisk 7, høy 30, middels 90 og lav 180 dager (kan endres). Står sårbarheten i CISA KEV med kortere frist, gjelder den.
 - Godkjenninger fra før (`accepted.json`) tas med automatisk.
@@ -1140,7 +1089,7 @@ Lag kunder og lokasjoner med nett (f.eks. `10.20.0.0/16`). Enheter knyttes autom
 
 ### Flere kilder
 
-Sikkerhet er bygget som et rammeverk: nettverksskann, agenter, FortiOS og UniFi er **kilder** (`sources/net.php`, `sources/agents.php`, `sources/fortinet.php`, `sources/unifi.php`). En ny kilde er én fil som leverer enheter og funn – resten (livsløp, frister, KEV/EPSS, enheter, varsler, rapport) får den gratis. Enheter slås sammen på MAC, IP, agent og vertsnavn, så en UniFi-enhet og et skannet IP blir samme enhet. Se [`sources/README.md`](sources/README.md).
+Sikkerhet er bygget som et rammeverk: agenter, FortiOS og UniFi er **kilder** (`sources/agents.php`, `sources/fortinet.php`, `sources/unifi.php`). En ny kilde er én fil som leverer enheter og funn – resten (livsløp, frister, KEV/EPSS, enheter, varsler, rapport) får den gratis. Enheter slås sammen på MAC, IP, agent og vertsnavn, så en UniFi-enhet og et skannet IP blir samme enhet. Se [`sources/README.md`](sources/README.md).
 
 ### Hva skriptet setter opp
 

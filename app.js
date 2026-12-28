@@ -338,7 +338,6 @@ document.querySelectorAll('[data-web-pick]').forEach((b) => b.addEventListener('
 })();
 
 (function adminLive() {
-  const scan = document.querySelector('[data-live="scan"]');
   const agent = document.querySelector('[data-live="agent"]');
   const get = async (q) => {
     const page = /security\.php$/.test(location.pathname) ? 'security.php' : 'admin.php';
@@ -346,42 +345,6 @@ document.querySelectorAll('[data-web-pick]').forEach((b) => b.addEventListener('
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return r.json();
   };
-  if (scan) {
-    const bar = document.getElementById('scan-bar');
-    const prog = scan.querySelector('.scan-prog');
-    const setBar = (p) => { if (bar) bar.style.width = Math.max(2, Math.min(100, p)) + '%'; };
-    setBar(+(bar?.dataset.pct || 0));
-    let active = scan.dataset.active === '1', seenRun = false, timer = null;
-    const tick = async () => {
-      let s;
-      try { s = await get('json=scan'); } catch (e) { return; }
-      const running = s.state === 'running';
-      seenRun = seenRun || running;
-      if (running || s.pending) {
-        scan.classList.add('running');
-        document.getElementById('scan-dot').className = 'dot wn pulse';
-        document.getElementById('scan-phase').textContent = s.pending ? 'Waiting for the scan to start …' : (s.phase || 'Scanning');
-        const el = Math.max(0, s.now - s.started);
-        const dur = (x) => (x >= 3600 ? `${Math.floor(x / 3600)} h ${Math.floor((x % 3600) / 60)} min` : `${Math.floor(x / 60)} min ${x % 60} s`);
-        // Grovt anslag på gjenstående tid når vi har litt fremdrift å regne på
-        const eta = s.pct >= 8 && s.pct < 100 ? Math.round((el * (100 - s.pct)) / s.pct) : null;
-        const stale = s.updated && s.now - s.updated > 120 ? ' · no progress for ' + dur(s.now - s.updated) : '';
-        document.getElementById('scan-sub').textContent = s.pending ? 'Starting within a few seconds'
-          : `Started ${s.started_txt} · ${dur(el)}` + (s.targets > 1 ? ` · target ${s.target} of ${s.targets}` : '') + ` · ${s.pct} %`
-            + (eta != null ? ` · approx. ${dur(eta)} left` : '') + (s.detail ? ` · ${s.detail}` : '') + stale;
-        document.getElementById('scan-btn').hidden = true;
-        const stop = document.getElementById('scan-stop'); if (stop) stop.hidden = s.pending;
-        if (prog) prog.hidden = s.pending;
-        setBar(s.pct);
-      } else if (active || seenRun) {
-        // Ferdig: last siden på nytt for å vise resultatene
-        setBar(100);
-        clearInterval(timer);
-        setTimeout(() => location.reload(), 600);
-      }
-    };
-    if (active) { tick(); timer = setInterval(tick, 2000); }
-  }
   if (agent) {
     const id = agent.dataset.id, since = +agent.dataset.since;
     const msg = document.getElementById('agent-live');
@@ -454,7 +417,7 @@ const keysOn = () => { try { return localStorage.getItem('lp.keys') !== '0'; } c
     U('p:sec', 'Security & EOL', 'Score, trend and what to fix first', 'shield', 'security.php', { main: 1, k: 'S' }),
     U('p:admin', L('top.admin'), 'Settings', 'admin', 'admin.php', { main: 1, k: 'D' }),
     ...[['agents&v=containers', 'Containers', 'Docker containers on all machines', 'docker'], ['agents&v=changes', 'What changed', 'Changes on the machines', ''], ['agents&add=1', 'Add agent', 'Install the agent on a new machine', 'new server']].map(([u, t, s, x]) => U('s:' + u, t, s, 'server', 'security.php?t=' + u, { x })),
-    ...[['funn', 'Security: Findings', 'All open findings', 'vulnerabilities cve'], ['enheter', 'Security: Devices', 'Every device found', 'assets'], ['net', 'Security: Network scan', 'Scan now, targets and schedule', 'nmap'], ['web', 'Security: Web services', 'TLS, headers and post-quantum', 'pqc certificates'],
+    ...[['funn', 'Security: Findings', 'All open findings', 'vulnerabilities cve'], ['enheter', 'Security: Devices', 'Every device found', 'assets'], ['web', 'Security: Web services', 'TLS, headers and post-quantum', 'pqc certificates'],
       ['traffic', 'Security: Web traffic', 'Visitors, errors and attacks', 'geoip map'], ['rapport', 'Security: Report', 'Print or save as PDF', ''], ['innst', 'Security: Settings', 'Deadlines, sources and customers', '']].map(([u, t, s, x]) => U('s:' + u, t, s, 'shield', 'security.php?t=' + u, { x })),
     ...[['settings', 'Admin: Settings', 'Title, password and intervals', ''], ['labels', 'Admin: Texts', 'Change menus, buttons and headings', 'labels'], ['notify', 'Admin: Notifications', 'Teams, push and e-mail', 'webhook ntfy smtp'], ['data', 'Admin: Data', 'Backup, restore and import', 'off-site export'],
       ['fgt', 'Admin: FortiGate', 'Firewalls over SNMPv3', 'fortinet'], ['unifi', 'Admin: UniFi', 'Controllers', 'hostifi ubiquiti'], ['meraki', 'Admin: Meraki', 'API keys and organisations', ''], ['snmp', 'Admin: Synology & Proxmox', 'SNMP hosts', 'nas'],
@@ -1808,7 +1771,7 @@ function portal(CFG) {
   }
 
   // -------------------------------------------------------------
-  //  Monitor: overvåking kjørt av serveren (bin/mon-check.php) – lenker, tjenester fra skann og egne sjekker
+  //  Monitor: overvåking kjørt av serveren (bin/mon-check.php) – lenker og egne sjekker
   // -------------------------------------------------------------
   let monData = [], monMaint = [], monTimer = null, monFilter = 'all', monPlat = 'all', monQ = '', monBusy = false;
   const monFold = new Set();   // sammenklappede grupper (huskes i nettleseren)

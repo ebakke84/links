@@ -36,7 +36,7 @@ SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly SRC_DIR
 # Valgfrie filer: signerte agentoppdateringer (lages med bin/sign-agent.sh på en maskin du stoler på)
 readonly OPT_FILES=(agent/signing-pub.pem agent/signing-pub.xml agent/linkportal-agent.sh.sig agent/linkportal-agent.ps1.sig)
-readonly APP_FILES=(index.php api.php admin.php lib.php dns.php fortigate.php scanner.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE vendor/world.json bin/set-password.php bin/scan.php bin/fgt-collect.php agent.php agents.php vuln.php starlink.php agent/linkportal-agent.sh agent/linkportal-agent.ps1 security.php sec_core.php sources/net.php sources/agents.php views/sec-net.php views/sec-agents.php bin/sec-maint.php CHANGELOG.md monitor.php bin/mon-check.php backup.php bin/backup.php store.php mail.php fgt_vulns.php sources/fortinet.php unifi.php sources/unifi.php bin/unifi-collect.php meraki.php sources/meraki.php bin/meraki-collect.php snmphost.php sources/snmphost.php bin/snmp-collect.php fleet.php search.php eol.php status.php bin/status-collect.php views/adm-status.php views/adm-notify.php incidents.php attention.php tlspin.php push.php offsite.php bin/offsite.php webcheck.php webserver.php sources/web.php views/sec-web.php agent_pull.php bin/agent-pull.php agent_live.php bin/agent-wait.php agent_auto.php agent_health.php agent_docker.php agent_changes.php agent_actions.php agent_diag.php webtraffic.php geoip.php views/agent-ops.php views/sec-traffic.php manifest.webmanifest icons/icon-180.png icons/icon-192.png icons/icon-512.png)
+readonly APP_FILES=(index.php api.php admin.php lib.php dns.php fortigate.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE vendor/world.json bin/set-password.php bin/fgt-collect.php agent.php agents.php vuln.php starlink.php agent/linkportal-agent.sh agent/linkportal-agent.ps1 security.php sec_core.php sources/agents.php views/sec-agents.php bin/sec-maint.php CHANGELOG.md monitor.php bin/mon-check.php backup.php bin/backup.php store.php mail.php fgt_vulns.php sources/fortinet.php unifi.php sources/unifi.php bin/unifi-collect.php meraki.php sources/meraki.php bin/meraki-collect.php snmphost.php sources/snmphost.php bin/snmp-collect.php fleet.php search.php eol.php status.php bin/status-collect.php views/adm-status.php views/adm-notify.php incidents.php attention.php tlspin.php push.php offsite.php bin/offsite.php webcheck.php webserver.php sources/web.php views/sec-web.php agent_pull.php bin/agent-pull.php agent_live.php bin/agent-wait.php agent_auto.php agent_health.php agent_docker.php agent_changes.php agent_actions.php agent_diag.php webtraffic.php geoip.php views/agent-ops.php views/sec-traffic.php manifest.webmanifest icons/icon-180.png icons/icon-192.png icons/icon-512.png)
 # Navn vi bruker i nginx sin felles http-kontekst – må ikke finnes fra før
 readonly NGINX_NAMES='linkportal_(post_key|post|admin|api|ssl|noquery|from_proxy|https)'
 
@@ -67,7 +67,6 @@ DNS_LISTEN=""          # IP-adresse(r) resolveren lytter på
 DNS_ALLOW=""           # nett som får bruke DNS (VPN-pool, LAN)
 DNS_FORWARD=""         # videresend øvrige oppslag hit (tom = slå opp selv)
 DNS_ZONE=""            # første interne sone
-SCANNER=no             # sårbarhetsskanner (nmap + Nuclei), nett velges i admin
 BACKUP=yes             # daglig full backup av datamappa (linkportal-backup.timer)
 BACKUP_DIR=/var/backups/linkportal
 BACKUP_KEEP=14
@@ -154,7 +153,7 @@ Intern DNS (valgfritt – PowerDNS, soner og A/CNAME styres fra admin)
   --dns-zone NAVN          Første interne sone, f.eks. intern.firma.no
 
 Sårbarhetsskanner (valgfritt):
-  --scanner / --no-scanner Installer / fjern skanner (nmap + Nuclei). Nett og tidsplan velges i admin.
+  --no-scanner           Kompatibilitet med eldre installasjonsskript (skanneren er fjernet).
 
 Lagrede valg: $CONF_FILE
 EOF
@@ -192,13 +191,13 @@ parse_args() {
             --dns-allow)        DNS_ALLOW=${2:?}; SET[DNS_ALLOW]=1; shift ;;
             --dns-forward)      DNS_FORWARD=${2-}; SET[DNS_FORWARD]=1; shift ;;
             --dns-zone)         DNS_ZONE=${2-}; SET[DNS_ZONE]=1; shift ;;
-            --scanner)          SCANNER=yes; SET[SCANNER]=1 ;;
+            --scanner)          die "Network Scan er fjernet; bruk NetOps & Tools for manuell portskanning" ;;
             --backup-dir)       BACKUP_DIR=${2:?}; SET[BACKUP_DIR]=1; BACKUP=yes; SET[BACKUP]=1; shift ;;
             --backup-keep)      BACKUP_KEEP=${2:?}; SET[BACKUP_KEEP]=1; shift ;;
             --backup-pass-file) BACKUP_PASS_FILE=${2:?}; shift ;;
             --no-backup)        BACKUP=no; SET[BACKUP]=1 ;;
             --restore)          RESTORE=${2:?}; shift ;;
-            --no-scanner)       SCANNER=no; SET[SCANNER]=1 ;;
+            --no-scanner)       : ;;
             --insecure-http)    INSECURE_HTTP=yes; SET[INSECURE_HTTP]=1 ;;
             -h|--help)          usage; exit 0 ;;
             *) die "ukjent valg: $1 (se --help)" ;;
@@ -270,7 +269,7 @@ confirm() {
 }
 
 # ---------- Lagrede valg ----------
-readonly SAVED_VARS=(DOMAIN TLS TLS_SAN EMAIL CERT KEY PROXY TRUSTED_PROXIES ORIGIN_LOCK SITE_ALLOW ADMIN_ALLOW AGENT_ALLOW BASIC_AUTH BASIC_USER SITE_OPEN INSECURE_HTTP PHPV DNS DNS_LISTEN DNS_ALLOW DNS_FORWARD DNS_ZONE SCANNER BACKUP BACKUP_DIR BACKUP_KEEP)
+readonly SAVED_VARS=(DOMAIN TLS TLS_SAN EMAIL CERT KEY PROXY TRUSTED_PROXIES ORIGIN_LOCK SITE_ALLOW ADMIN_ALLOW AGENT_ALLOW BASIC_AUTH BASIC_USER SITE_OPEN INSECURE_HTTP PHPV DNS DNS_LISTEN DNS_ALLOW DNS_FORWARD DNS_ZONE BACKUP BACKUP_DIR BACKUP_KEEP)
 load_conf() {
     [[ -f $CONF_FILE ]] || return 0
     INSTALLED=yes
@@ -553,7 +552,6 @@ configure() {
         [[ -n ${SET[ADMIN_ALLOW]+x} ]] || ask ADMIN_ALLOW "Begrens admin i tillegg til (valgfritt)" "$ADMIN_ALLOW"
         if [[ $BASIC_AUTH == yes && -z ${SET[BASIC_USER]+x} ]]; then ask BASIC_USER "Brukernavn for basic auth" "$BASIC_USER"; fi
         dns_configure
-        scan_configure
     fi
     TLS=${TLS:-letsencrypt}
     PROXY=${PROXY:-none}
@@ -1310,18 +1308,14 @@ summary() {
     local scheme=https g w
     [[ $TLS == none && $PROXY == none ]] && scheme=http
     info "Portal    : $scheme://$DOMAIN/"
-    info "Sikkerhet : $scheme://$DOMAIN/security.php (sårbarheter, enheter, skann og agenter)"
-    info "Admin     : $scheme://$DOMAIN/admin.php (tekster, innstillinger, import/backup, FortiGate$([[ $DNS == yes ]] && echo ", DNS")$([[ $SCANNER == yes ]] && echo ", sårbarheter"))"
+    info "Sikkerhet : $scheme://$DOMAIN/security.php (sårbarheter, enheter og agenter)"
+    info "Admin     : $scheme://$DOMAIN/admin.php (tekster, innstillinger, import/backup, FortiGate$([[ $DNS == yes ]] && echo ", DNS"))"
     [[ $BASIC_AUTH == yes ]] && info "            basic auth ('$BASIC_USER') for hele siden, deretter appens admin-passord i admin"
     info "Data      : $DATA_DIR (lenker, innstillinger, backup – ingen cron-jobber trengs)"
     if [[ $PROXY == cloudflare ]]; then
         info "Cloudflare: DNS-oppføringen må være «proxied» (oransje sky)."
         [[ $TLS != none ]] && info "            SSL/TLS-modus i Cloudflare: Full (strict)."
         info "            Kjør skriptet av og til for å oppdatere Cloudflare sine IP-nett."
-    fi
-    if [[ $SCANNER == yes ]]; then
-        info "Skanner   : velg nett og tidsplan i Security → Network scan (malene oppdateres før hver skanning)"
-        info "            ny Nuclei-versjon: kjør install.sh på nytt"
     fi
     if [[ $DNS == yes ]]; then
         info "Intern DNS: $DNS_LISTEN:53 for $DNS_ALLOW – sett denne som DNS-server i VPN-profilen"
@@ -2068,7 +2062,7 @@ restore_backup() {
     local created; created=$(tar -xzOf "$tgz" manifest.json | sed -n 's/.*"created": *\([0-9]*\).*/\1/p')
     echo "  Backup fra $(date -d "@${created:-0}" '+%d.%m.%Y %H:%M' 2>/dev/null || echo ukjent tid), $(tar -xzOf "$tgz" manifest.json | sed -n 's/.*"files": *\([0-9]*\).*/\1/p') filer"
     confirm "Erstatte datamappa $DATA_DIR med innholdet i backupen?" || die "avbrutt – ingenting er endret"
-    local timers=(linkportal-mon.timer linkportal-unifi.timer linkportal-meraki.timer linkportal-snmp.timer linkportal-agent-pull.timer linkportal-wait.service linkportal-sec.timer linkportal-fgt.timer linkportal-backup.timer linkportal-offsite.timer linkportal-scan.timer) t
+    local timers=(linkportal-mon.timer linkportal-unifi.timer linkportal-meraki.timer linkportal-snmp.timer linkportal-agent-pull.timer linkportal-wait.service linkportal-sec.timer linkportal-fgt.timer linkportal-backup.timer linkportal-offsite.timer) t
     for t in "${timers[@]}"; do systemctl stop "$t" 2>/dev/null || true; done
     local old="$DATA_DIR.pre-restore-$(date +%Y%m%d-%H%M%S)"
     mv "$DATA_DIR" "$old"
@@ -2416,16 +2410,11 @@ remove_fgt_collector() {
 }
 
 # ============================================================
-#  SÅRBARHETSSKANNER (valgfritt): nmap + Nuclei
-#   - Kjører som egen systembruker (linkportal-scan) via systemd, aldri i PHP-FPM
-#   - CAP_NET_RAW/CAP_NET_ADMIN bare for skanne-tjenesten (SYN-skann), ingen setuid
-#   - Timer hvert 15. min sjekker tidsplanen i admin; «Skann nå» trigger en path-unit (ingen cron)
-#   - Nuclei-malene (kjente sårbarheter) oppdateres før hver skanning
+#  OPPRYDDING ETTER TIDLIGERE SÅRBARHETSSKANNER
 # ============================================================
 readonly SCAN_USER=linkportal-scan
 readonly SCAN_DIR=/var/lib/linkportal-scan
 readonly SCAN_BIN_DIR=/usr/local/lib/linkportal/bin
-readonly SCAN_NUCLEI=$SCAN_BIN_DIR/nuclei
 readonly SCAN_UNIT=/etc/systemd/system/linkportal-scan.service
 readonly SCAN_TIMER=/etc/systemd/system/linkportal-scan.timer
 readonly SCAN_PATH=/etc/systemd/system/linkportal-scan-now.path
@@ -2434,198 +2423,32 @@ readonly SCAN_STOP_UNIT=/etc/systemd/system/linkportal-scan-stop.service
 readonly SCAN_STOP_TRIGGER=$DATA_DIR/scan-stop.trigger
 readonly SCAN_APP_CONF=$DATA_DIR/scanner.json
 readonly SCAN_TRIGGER=$DATA_DIR/scan-now.trigger
-SCAN_ARCH=""
-SCAN_NUCLEI_LATEST=""
-
-scan_configure() {
-    [[ -n ${SET[SCANNER]+x} ]] && return 0
-    echo
-    if ask_yn "Installere sårbarhetsskanner (nmap + Nuclei) for interne nett? Nett velges i admin." "$([[ $SCANNER == yes ]] && echo j || echo n)"; then SCANNER=yes; else SCANNER=no; fi
-}
-
 check_scanner() {
-    [[ $SCANNER == yes ]] || { has_marker "$SCAN_UNIT" && plan "fjerne sårbarhetsskanneren (tjenester; resultater beholdes i $SCAN_DIR)"; return 0; }
-    step "Sårbarhetsskanner"
-    case $(dpkg --print-architecture) in
-        amd64) SCAN_ARCH=amd64 ;; arm64) SCAN_ARCH=arm64 ;;
-        *) die "Nuclei finnes ikke for arkitekturen $(dpkg --print-architecture)" ;;
-    esac
-    if id "$SCAN_USER" >/dev/null 2>&1 && ! has_marker "$SCAN_UNIT"; then
-        die "brukeren $SCAN_USER finnes allerede, men er ikke laget av dette skriptet"
+    if has_marker "$SCAN_UNIT" || has_marker "$SCAN_TIMER" || has_marker "$SCAN_PATH" || has_marker "$SCAN_STOP_PATH" || has_marker "$SCAN_STOP_UNIT"; then
+        plan "fjerne den utgåtte sårbarhetsskanneren (tjenester; resultater beholdes i $SCAN_DIR)"
     fi
-    local f
-    for f in "$SCAN_UNIT" "$SCAN_TIMER" "$SCAN_PATH" "$SCAN_STOP_PATH" "$SCAN_STOP_UNIT"; do
-        [[ -e $f ]] && ! has_marker "$f" && die "$f finnes og er ikke laget av dette skriptet"
-    done
-    command -v nmap >/dev/null || { PKGS+=(nmap); plan "installere nmap"; }
-    command -v unzip >/dev/null || { PKGS+=(unzip); plan "installere unzip (pakker ut Nuclei)"; }
-    local mem; mem=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
-    (( mem >= 1800 )) || warn "bare ${mem} MB minne – Nuclei bør ha minst 2 GB"
-    ok "${mem} MB minne, arkitektur $SCAN_ARCH"
-    SCAN_NUCLEI_LATEST=$(curl -fsS --max-time 15 https://api.github.com/repos/projectdiscovery/nuclei/releases/latest 2>/dev/null \
-        | grep -m1 '"tag_name"' | sed -E 's/.*"v?([0-9][0-9.]*)".*/\1/' || true)
-    local have=""
-    [[ -x $SCAN_NUCLEI ]] && have=$("$SCAN_NUCLEI" -version -duc -nc 2>&1 | sed -nE 's/.*Engine Version: v?([0-9.]+).*/\1/p' | head -1)
-    if [[ -z $SCAN_NUCLEI_LATEST ]]; then
-        [[ -n $have ]] || die "fikk ikke kontakt med GitHub for å hente Nuclei (api.github.com)"
-        warn "fikk ikke sjekket ny Nuclei-versjon – beholder $have"
-    elif [[ $have != "$SCAN_NUCLEI_LATEST" ]]; then
-        plan "laste ned Nuclei $SCAN_NUCLEI_LATEST fra GitHub (sjekksum kontrolleres) til $SCAN_NUCLEI${have:+ (har $have)}"
-    else
-        ok "Nuclei $have er nyeste"; SCAN_NUCLEI_LATEST=""
-    fi
-    has_marker "$SCAN_UNIT" || plan "opprette systembruker $SCAN_USER og systemd-tjenestene linkportal-scan (.service/.timer) og linkportal-scan-now.path"
     return 0
 }
 
-scan_install_nuclei() {
-    [[ -n $SCAN_NUCLEI_LATEST ]] || return 0
-    local v=$SCAN_NUCLEI_LATEST tmp zip sum
-    tmp=$(mktemp -d)
-    zip="nuclei_${v}_linux_${SCAN_ARCH}.zip"
-    local base="https://github.com/projectdiscovery/nuclei/releases/download/v$v"
-    curl -fsSL --max-time 300 -o "$tmp/$zip" "$base/$zip" || { rm -rf "$tmp"; die "nedlasting av $zip feilet"; }
-    curl -fsSL --max-time 30 -o "$tmp/checksums.txt" "$base/nuclei_${v}_checksums.txt" || { rm -rf "$tmp"; die "fant ikke sjekksumfilen for Nuclei $v"; }
-    sum=$(awk -v f="$zip" '$2 == f {print $1}' "$tmp/checksums.txt")
-    [[ -n $sum ]] && echo "$sum  $tmp/$zip" | sha256sum -c --quiet - || { rm -rf "$tmp"; die "sjekksummen for $zip stemmer ikke – avbrutt"; }
-    unzip -q -o "$tmp/$zip" nuclei -d "$tmp" || { rm -rf "$tmp"; die "kunne ikke pakke ut $zip"; }
-    install -d -o root -g root -m 755 "$SCAN_BIN_DIR"
-    install -o root -g root -m 755 "$tmp/nuclei" "$SCAN_NUCLEI.new"
-    mv "$SCAN_NUCLEI.new" "$SCAN_NUCLEI"
-    rm -rf "$tmp"
-    ok "Nuclei $v installert (sjekksum OK)"
-}
-
-setup_scanner() {
-    step "Sårbarhetsskanner"
-    scan_install_nuclei
-    [[ -x $SCAN_NUCLEI ]] || die "$SCAN_NUCLEI mangler"
-    command -v nmap >/dev/null || die "nmap mangler etter installasjon"
-    if ! id "$SCAN_USER" >/dev/null 2>&1; then
-        useradd --system --user-group --no-create-home --home-dir "$SCAN_DIR" --shell /usr/sbin/nologin "$SCAN_USER"
-        ok "systembruker $SCAN_USER"
-    fi
-    usermod -a -G "$APP_USER" "$SCAN_USER"           # lese mål/tidsplan i $DATA_DIR
-    install -d -o "$SCAN_USER" -g "$APP_USER" -m 750 "$SCAN_DIR"   # portalen (gruppe) leser resultatene
-    chmod g+s "$SCAN_DIR"
-    find "$SCAN_DIR" -maxdepth 2 \( -name '*.json' -o -name 'runs' \) -exec chgrp "$APP_USER" {} + 2>/dev/null || true
-
-    write_file "$SCAN_UNIT" root:root 644 <<UNIT
-# $MARKER
-[Unit]
-Description=Link Portal – sårbarhetsskanning (nmap + Nuclei)
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-User=$SCAN_USER
-Group=$SCAN_USER
-SupplementaryGroups=$APP_USER
-Environment=HOME=$SCAN_DIR
-Environment=LINKPORTAL_DATA=$DATA_DIR
-WorkingDirectory=$SCAN_DIR
-ExecStart=/usr/bin/php$PHPV $APP_DIR/bin/scan.php
-# Rydder status hvis skanningen ble stoppet («Stopp» i admin) eller krasjet
-ExecStopPost=/usr/bin/php$PHPV $APP_DIR/bin/scan.php --cleanup
-KillMode=control-group
-UMask=0027
-# Bare rå nettverkspakker (SYN-skann) – ingen andre rettigheter
-AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
-CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=yes
-PrivateDevices=yes
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectControlGroups=yes
-ReadWritePaths=$SCAN_DIR
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK AF_PACKET
-# Snill mot resten av serveren
-Nice=10
-IOSchedulingClass=idle
-MemoryMax=1536M
-TimeoutStartSec=6h
-UNIT
-    write_file "$SCAN_TIMER" root:root 644 <<UNIT
-# $MARKER
-[Unit]
-Description=Link Portal – sjekk om det er tid for sårbarhetsskanning
-
-[Timer]
-OnCalendar=*:0/15
-AccuracySec=1min
-
-[Install]
-WantedBy=timers.target
-UNIT
-    write_file "$SCAN_PATH" root:root 644 <<UNIT
-# $MARKER
-[Unit]
-Description=Link Portal – «Skann nå» fra admin
-
-[Path]
-PathChanged=$SCAN_TRIGGER
-Unit=linkportal-scan.service
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-    printf '{"dir":"%s","nmap":"%s","nuclei":"%s"}\n' "$SCAN_DIR" "$(command -v nmap)" "$SCAN_NUCLEI" \
-        | write_file "$SCAN_APP_CONF" "$APP_USER:$APP_USER" 640
-    systemctl daemon-reload
-    # «Stopp» i admin skriver en trigger-fil; root stopper da hele skanne-tjenesten (nmap og Nuclei med)
-    write_file "$SCAN_STOP_UNIT" root:root 644 <<UNIT
-# $MARKER
-[Unit]
-Description=Link Portal – stopp sårbarhetsskanning («Stopp» i admin)
-
-[Service]
-Type=oneshot
-ExecStart=/bin/systemctl stop --no-block linkportal-scan.service
-UNIT
-    write_file "$SCAN_STOP_PATH" root:root 644 <<UNIT
-# $MARKER
-[Unit]
-Description=Link Portal – «Stopp» fra admin
-
-[Path]
-PathChanged=$SCAN_STOP_TRIGGER
-Unit=linkportal-scan-stop.service
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-    systemctl daemon-reload
-    systemctl enable --quiet --now linkportal-scan.timer linkportal-scan-now.path linkportal-scan-stop.path
-    # Står status som «kjører» uten at tjenesten går (f.eks. stoppet før ExecStopPost fantes), ryddes den
-    systemctl is-active --quiet linkportal-scan.service \
-        || runuser -u "$SCAN_USER" -- env LINKPORTAL_DATA="$DATA_DIR" /usr/bin/php$PHPV "$APP_DIR/bin/scan.php" --cleanup >/dev/null 2>&1 || true
-    ok "tjenester aktivert – velg nett og tidsplan i Security → Network scan"
-    # Last ned malene allerede nå, så feil (f.eks. ingen tilgang til github.com) synes ved installasjon
-    local tpl=$SCAN_DIR/nuclei-templates
-    if ! find "$tpl" -name '*.yaml' -print -quit 2>/dev/null | grep -q .; then
-        info "laster ned Nuclei-maler (første gang, 1–3 min) …"
-        if timeout 900 runuser -u "$SCAN_USER" -- env HOME="$SCAN_DIR" "$SCAN_NUCLEI" -update-templates -update-template-dir "$tpl" -nc >/dev/null 2>&1 \
-           && find "$tpl" -name '*.yaml' -print -quit | grep -q .; then
-            ok "Nuclei-maler lastet ned til $tpl ($(find "$tpl" -name '*.yaml' | wc -l) maler)"
-        else
-            warn "fikk ikke lastet ned Nuclei-maler – sjekk at serveren når github.com (prøves igjen ved hver skanning)"
-        fi
-    fi
-}
-
 remove_scanner() {
-    has_marker "$SCAN_UNIT" || return 0
+    local f managed=no
+    for f in "$SCAN_UNIT" "$SCAN_TIMER" "$SCAN_PATH" "$SCAN_STOP_PATH" "$SCAN_STOP_UNIT"; do
+        if has_marker "$f"; then managed=yes; fi
+    done
+    [[ $managed == yes ]] || return 0
     step "Fjerner sårbarhetsskanneren"
-    systemctl disable --now --quiet linkportal-scan-stop.path linkportal-scan-now.path linkportal-scan.timer 2>/dev/null || true
-    systemctl stop linkportal-scan.service 2>/dev/null || true
-    local f; for f in "$SCAN_STOP_PATH" "$SCAN_STOP_UNIT" "$SCAN_PATH" "$SCAN_TIMER" "$SCAN_UNIT"; do has_marker "$f" && rm -f "$f"; done
-    rm -f "$SCAN_APP_CONF" "$SCAN_TRIGGER"
+    for f in "$SCAN_STOP_PATH" "$SCAN_PATH" "$SCAN_TIMER"; do
+        if has_marker "$f"; then systemctl disable --now --quiet "${f##*/}" 2>/dev/null || true; fi
+    done
+    for f in "$SCAN_STOP_UNIT" "$SCAN_UNIT"; do
+        if has_marker "$f"; then systemctl stop "${f##*/}" 2>/dev/null || true; fi
+    done
+    for f in "$SCAN_STOP_PATH" "$SCAN_STOP_UNIT" "$SCAN_PATH" "$SCAN_TIMER" "$SCAN_UNIT"; do
+        if has_marker "$f"; then rm -f "$f"; fi
+    done
+    rm -f "$SCAN_APP_CONF" "$SCAN_TRIGGER" "$SCAN_STOP_TRIGGER"
     systemctl daemon-reload
-    if [[ $PURGE == yes ]]; then
+    if [[ ${1:-} == purge && $PURGE == yes ]]; then
         rm -rf "$SCAN_DIR" "$SCAN_BIN_DIR"; rmdir /usr/local/lib/linkportal 2>/dev/null || true
         userdel "$SCAN_USER" 2>/dev/null || true
         ok "tjenester, Nuclei, resultater og bruker fjernet"
@@ -2634,14 +2457,6 @@ remove_scanner() {
     fi
 }
 
-verify_scanner() {
-    [[ $SCANNER == yes ]] || return 0
-    systemctl is-active --quiet linkportal-scan.timer && ok "skanne-timeren er aktiv" || warn "linkportal-scan.timer er ikke aktiv"
-    if runuser -u "$SCAN_USER" -- env HOME="$SCAN_DIR" "$SCAN_NUCLEI" -version -duc -nc >/dev/null 2>&1; then ok "Nuclei kjører som $SCAN_USER"
-    else warn "Nuclei startet ikke som $SCAN_USER – sjekk: journalctl -u linkportal-scan"; fi
-    runuser -u "$APP_USER" -- test -r "$SCAN_DIR/." && ok "portalen kan lese resultatene" || warn "$APP_USER får ikke lest $SCAN_DIR"
-    return 0
-}
 
 # ============================================================
 #  3. AVINSTALLERING
@@ -2667,7 +2482,7 @@ uninstall() {
     done
     if has_marker "$LOGROTATE"; then rm -f "$LOGROTATE"; fi
     remove_dns
-    remove_scanner
+    remove_scanner purge
     remove_fgt_collector
     remove_sec_maint
     remove_backup
@@ -2722,6 +2537,7 @@ main() {
     dns_install_packages
     verify_php_modules
     create_user_dirs
+    remove_scanner
     deploy_code
     setup_php_fpm
     setup_tls
@@ -2733,7 +2549,6 @@ main() {
     import_links
     download_oui
     if [[ $DNS == yes ]]; then setup_dns; else remove_dns; fi
-    if [[ $SCANNER == yes ]]; then setup_scanner; else remove_scanner; fi
     setup_fgt_collector
     setup_sec_maint
     setup_monitor
@@ -2742,7 +2557,6 @@ main() {
     save_conf
     verify
     verify_dns
-    verify_scanner
     systemctl is-active --quiet linkportal-fgt.timer && ok "FortiGate-historikk logges hvert minutt" || warn "linkportal-fgt.timer er ikke aktiv"
     if systemctl is-active --quiet linkportal-sec.timer; then ok "Sikkerhet synkes hver time"; else warn "linkportal-sec.timer er ikke aktiv"; fi
     if systemctl is-active --quiet linkportal-mon.timer; then ok "Overvåkingen kjører hvert minutt"; else warn "linkportal-mon.timer er ikke aktiv"; fi

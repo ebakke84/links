@@ -1,6 +1,6 @@
 <?php
 // Link Portal – felles for sårbarheter: godkjente funn (akseptert risiko) og navn på enheter.
-// Brukes av nettverksskanneren (nøkkel «net:…») og agentene (nøkkel «agt:<agent-id>:…»).
+// Brukes for historiske skannfunn (nøkkel «net:…») og agentene (nøkkel «agt:<agent-id>:…»).
 declare(strict_types=1);
 
 const VULN_SEVERITIES = ['critical', 'high', 'medium', 'low'];
@@ -134,10 +134,9 @@ function ip_in_cidr(string $ip, string $cidr): bool {
 
 // ---------- Samlet oversikt til forsiden ----------
 function vuln_summary(): ?array {
-    $net = function_exists('scan_summary') ? scan_summary() : null;
     $agt = function_exists('agents_summary') ? agents_summary() : null;
-    if (!$net && !$agt) return null;
+    if (!$agt) return null;
     $counts = array_fill_keys(VULN_SEVERITIES, 0);
-    foreach ([$net, $agt] as $x) if ($x) foreach (VULN_SEVERITIES as $s) $counts[$s] += (int)($x['counts'][$s] ?? 0);
-    return ['net' => $net, 'agents' => $agt, 'counts' => $counts, 'accepted' => count(accepted_all())];
+    foreach (VULN_SEVERITIES as $s) $counts[$s] = (int)($agt['counts'][$s] ?? 0);
+    return ['agents' => $agt, 'counts' => $counts, 'accepted' => count(accepted_all())];
 }
