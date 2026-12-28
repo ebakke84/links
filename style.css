@@ -2165,6 +2165,8 @@ dialog.front-dlg { width:min(520px, 94vw); max-height:88dvh; overflow-y:auto; }
 .fr-foot .primary { margin-left:auto; }
 /* Bunnmeny (telefon) og sidevelgeren i Admin */
 .bnav, .adm-pick { display:none; }
+.imp-list { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:0 16px; max-height:340px; overflow-y:auto; margin:6px 0 12px; border-block:1px solid var(--line); padding:6px 0; }
+.imp-list .check { min-height:36px; margin:0; overflow-wrap:anywhere; }
 /* Endret sertifikat som venter på godkjenning */
 .pin-new { margin:0 0 12px; padding:10px 12px; border-radius:10px; white-space:normal; overflow-wrap:anywhere; border:1px solid color-mix(in srgb, var(--dn) 40%, var(--line)); background:color-mix(in srgb, var(--dn) 9%, transparent); }
 .pin-new form { margin-top:8px; }
@@ -2189,6 +2191,17 @@ dialog.front-dlg { width:min(520px, 94vw); max-height:88dvh; overflow-y:auto; }
   body:has(.bnav) .toasts { bottom:calc(70px + env(safe-area-inset-bottom)); }
   body:has(.bnav) .stickybar { bottom:calc(66px + env(safe-area-inset-bottom)); }
   .adm-pick { display:block; margin:0 0 14px; }
+  /* Sjekkene i Admin → Monitoring: én rad = ett kort, så knappene er synlige */
+  .card > table.list.admin.mon-own thead { display:none; }
+  .card > table.list.admin.mon-own, .mon-own tbody { display:block; }
+  .card > table.list.admin.mon-own tbody tr { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; padding:12px 18px; border-bottom:1px solid var(--line); }
+  .card > table.list.admin.mon-own tbody tr[hidden] { display:none; }
+  .card > table.list.admin.mon-own td { display:block; padding:0; border:0; min-width:0; }
+  .card > table.list.admin.mon-own td:nth-child(2) { flex:1; font-weight:600; overflow-wrap:anywhere; }
+  .card > table.list.admin.mon-own td:nth-child(3) { flex:1 0 100%; white-space:normal; overflow-wrap:anywhere; }
+  .card > table.list.admin.mon-own td:nth-child(4), .mon-own td:nth-child(5) { color:var(--mut); }
+  .card > table.list.admin.mon-own td.acts { flex:1 0 100%; margin-top:4px; text-align:left; }
+  .mon-own td.acts .acts-in { justify-content:flex-start; flex-wrap:wrap; }
   .adm-pick + .adm-groups { display:none; }
   .fb-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); }
   .fb { max-width:none; min-height:48px; padding:6px 12px; line-height:1.25; }

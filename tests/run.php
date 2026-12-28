@@ -720,6 +720,18 @@ test('quick search: every page it links to exists', function () use ($root) {
     preg_match_all("/k: '(\w)'/", $m[1], $k); eq(count($k[1]), count(array_unique($k[1])), 'one page per key');
 });
 
+test('network scanner is retired: old findings are closed quietly, and imported checks can be deleted together', function () {
+    $f = fn($st, $src) => ['src' => $src, 'key' => "k$st$src", 'ref' => 'r', 'asset' => 'a1', 'title' => 'x', 'severity' => 'critical', 'cves' => [], 'detail' => '', 'fix' => '', 'kind' => '', 'where' => '', 'refs' => [],
+        'last_seen' => 1, 'first_seen' => time() - 9999999, 'status' => $st, 'reopened' => 0, 'hist' => [], 'note' => '', 'owner' => ''];
+    $was = kv_all('findings'); $ev = count(sec_events(0, 1000));
+    kv_update('findings', fn($s) => $s + ['zn1' => $f('open', 'net'), 'zn2' => $f('accepted', 'net'), 'za1' => $f('open', 'agent')]); sec_store(true);
+    eq(2, sec_retire_scan()); $s = sec_store(); eq(['resolved', 'resolved', 'open'], [$s['zn1']['status'], $s['zn2']['status'], $s['za1']['status']]); eq('Scanner retired', end($s['zn1']['hist'])[2]);
+    eq(0, sec_retire_scan(), 'only once'); eq($ev, count(sec_events(0, 1000)), 'no events, so no notifications'); eq(false, isset(sec_resolution_stats()['src']['net']));
+    kv_update('findings', fn() => $was); sec_store(true);
+    $before = read_json('monitors.json', []);
+    mon_update(function ($c) { foreach (['ab01', 'ab02', 'ab03'] as $i) $c['monitors'][$i] = ['src' => 'scan'] + mon_clean(['type' => 'ping', 'host' => '192.0.2.9']); return $c; });
+    eq(2, mon_delete_many(['ab01', 'ab02', 'ab02', 'lxyz', 'unknown', ['x']])); eq([false, false, true], array_map(fn($i) => isset(mon_conf()['monitors'][$i]), ['ab01', 'ab02', 'ab03'])); write_json('monitors.json', $before);
+});
 test('network scanner is retired; legacy checks and history remain', function () use ($root) {
     $before = read_json('monitors.json', []);
     $id = 'e0ff1234'; $now = time();

@@ -2,6 +2,13 @@
 
 Changes in broad strokes, newest first. Updated for every version.
 
+## 1.44.1 – 2026-12-28
+
+- **Network scan removed** from Security and Monitoring. The next `install.sh` run stops and removes its services. The manual **Port scanner** under NetOps & Tools is unchanged.
+- **Old scan findings are closed** and marked *Scanner retired*, because nothing could close them any more. They no longer lower the security score or show as overdue, and send no notifications. They are kept in the history like other closed findings (180 days).
+- **Clean up checks from the network scan:** `Admin → Monitoring → From the old network scan` lists them, and you can delete several or all at once. They keep running until you do.
+- **Checks on phones:** *Turn off*, *Edit* and *Delete* under `Admin → Monitoring` are now visible without scrolling sideways.
+
 ## 1.44.0 – 2026-12-27
 
 - **Menu at the bottom on phones:** *Overview*, *Monitor*, *Search*, *Servers* and *More*, within reach of your thumb on every page. *More* opens the full menu.

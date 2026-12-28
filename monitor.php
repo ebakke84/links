@@ -79,6 +79,13 @@ function mon_save(string $id, array $in): void {
         return $c;
     });
 }
+/** Slett flere egne sjekker på én gang. Bare sjekker som er lagt inn her (også fra det gamle skannet); lenker og utstyr røres ikke. */
+function mon_delete_many(array $ids): int {
+    $own = mon_conf()['monitors'];
+    $ids = array_values(array_filter(array_unique(array_filter($ids, 'is_string')), fn($i) => isset($own[$i])));
+    foreach ($ids as $i) mon_delete($i);
+    return count($ids);
+}
 function mon_delete(string $id): void {
     mon_update(function ($c) use ($id) { unset($c['monitors'][$id]); return $c; });
     require_once __DIR__ . '/store.php';
