@@ -602,7 +602,7 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
 </div>
 <?php require_once __DIR__ . '/satmap.php'; $sm = sat_settings(); $ss = sat_state(); ?>
 <div class="card" id="satmap">
-  <div class="card-head"><h2>Starlink map <?= help("Shows the Starlink satellites on a world map under Monitor → Starlink map. The portal fetches orbital data from celestrak.org about every three hours, and the browser works out the positions.\nPlaces are saved with two decimals (about 1 km) and are visible to everyone who can open the front page.") ?></h2>
+  <div class="card-head"><h2>Starlink map <?= help("Shows the Starlink satellites on a world map under Monitor → Starlink map. The portal fetches orbital data from celestrak.org about every three hours, and the browser works out the positions.\nThe position is saved with two decimals (about 1 km). The name and position are visible to everyone who can open the front page, so use Home rather than an address.") ?></h2>
     <?php if ($sm['on']): ?><form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="satmap_fetch"><input type="hidden" name="p" value="settings"><button class="btn small">Fetch now</button></form><?php endif; ?></div>
   <p class="muted small"><?= $ss['t'] ? number_format((int)$ss['n']) . ' satellites · fetched ' . h(date('d.m H:i', $ss['t'])) : 'Not fetched yet' ?><?= $sm['on'] ? ' · <a href="index.php#monitor/satmap">Open the map</a>' : '' ?></p>
   <?php if ($ss['error'] !== ''): ?><p class="flash warn small">Last attempt <?= h(date('d.m H:i', $ss['tried'])) ?> failed: <?= h($ss['error']) ?></p><?php endif; ?>

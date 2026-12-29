@@ -47,7 +47,7 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `webtraffic.php`, `views/sec-traffic.php` | Security → Web → Traffic & Map: trafikk, status, angrepstegn og drill-ned for nettsidene på maskinene med agent (egen database `web.db`) |
 | `geoip.php`, `vendor/world.json` | Land og nettverk for IP-adresser fra DB-IP Lite, slått opp lokalt, og verdenskartet (Natural Earth, public domain) |
 | `satmap.php`, `satmap.js`, `bin/satmap-fetch.php` | Starlink-kartet: henting av banedata og selve kartet (systemd: `linkportal-satmap.timer`) |
-| `vendor/satellite.min.js`, `vendor/worldmap.json` | Baneberegning (satellite.js 7.2.0, MIT) og kystlinjer og grenser (Natural Earth, public domain) |
+| `vendor/satellite.min.js`, `vendor/worldmap.json` | Baneberegning (satellite.js 7.2.0, MIT) og kystlinjer, grenser og land (Natural Earth, public domain) og byer (GeoNames, CC BY 4.0) |
 | `search.php` | Innholdet i hurtigsøket (`api.php?a=search`), bare fra buffere og filer |
 | `agent_live.php`, `bin/agent-wait.php` | Den åpne linjen til agentene, så de svarer med en gang (systemd: `linkportal-wait.service`) |
 | `agent_diag.php` | Ping og traceroute fra en maskin med agent (NetOps & Tools) |
@@ -903,9 +903,12 @@ Gjelder Proxmox-API-et og lokale UniFi-kontrollere med selvsignert sertifikat. F
 **Starlink map** (`#monitor/satmap`, fane under Monitor): alle Starlink-satellittene på et verdenskart, og hvilke som er over deg nå.
 
 - **Sirkelen** viser hvor en satellitt står minst 25° over horisonten, sett fra stedet ditt. Kartet viser hva som er innen rekkevidde, ikke hvilken satellitt parabolen faktisk bruker.
+- **Within reach now** er antallet satellitter som står høyere enn minstevinkelen fra stedet ditt. **Best now** er den som står høyest på himmelen, altså med kortest vei og minst i veien, og **Next best** viser hvem som overtar og når. Tallene regnes ut på nytt hvert sekund.
+- **Follow the best** er på fra start: kartet viser alltid den beste, med en linje fra stedet ditt, og bytter av seg selv. Velger du en annen satellitt, slås følgingen av til du trykker på knappen igjen. Er en generasjon slått av, telles den ikke med.
+- Starlink bestemmer selv hvilken satellitt parabolen bruker, og oppgir det ikke. Trær og hus i veien er heller ikke regnet med.
 - **Trykk på en satellitt**, i kartet eller i lista, for å se type, høyde, fart, avstand, retning, bane (5 minutter bak, 15 fram) og når den kommer over deg eller forsvinner.
 - **Generasjonene** har hver sin farge og kan slås av og på. De er lest ut av nummeret i navnet, for CelesTrak oppgir dem ikke. Nye nummerserier vises som *Unknown* til `typeOf` i `satmap.js` er oppdatert.
-- **Sted:** legg inn inntil 8 steder under **Admin → Settings → Starlink map**, ett per linje: `Cabin, 61.12, 10.47`. De rundes av til to desimaler (rundt 1 km) og er synlige for alle som kan åpne forsiden. Uten egne steder brukes Oslo. *Use my position* bruker posisjonen til telefonen eller PC-en. Den blir i nettleseren og krever HTTPS.
+- **Sted:** legg inn inntil 8 steder under **Admin → Settings → Starlink map**, ett per linje: `Cabin, 61.12, 10.47`. Posisjonen rundes av til to desimaler (rundt 1 km). Både den og navnet er synlige for alle som kan åpne forsiden, så bruk heller «Hjemme» enn en adresse. Uten egne steder brukes Oslo. *Use my position* bruker posisjonen til telefonen eller PC-en. Den blir i nettleseren og krever HTTPS.
 - **Banedata** hentes av portalen fra `celestrak.org` i bakgrunnen omtrent hver tredje time, og nettleseren regner ut posisjonene selv. Etter en feil ventes det i 6 timer. Alderen vises under kartet, og feil vises under Admin → Settings og i systemloggen. **Fetch now** henter med en gang, men aldri oftere enn hver andre time.
 - **CelesTrak sperrer adresser som henter for ofte.** Har flere portaler eller en frittstående utgave av kartet samme offentlige IP-adresse, bør bare én av dem hente.
 - Kartet tegnes av portalen selv. Nettleseren kontakter ingen andre nettsteder, og serveren trenger bare utgående HTTPS til `celestrak.org`.

@@ -2166,11 +2166,13 @@ dialog.front-dlg { width:min(520px, 94vw); max-height:88dvh; overflow-y:auto; }
 /* Bunnmeny (telefon) og sidevelgeren i Admin */
 .bnav, .adm-pick { display:none; }
 /* Monitor → Starlink map */
-:root { --sm-sea:#dfe8f3; --sm-land:#f7f9fc; --sm-coast:#a9b8cc; --sm-border:#cdd7e4; --sm-ring:#0369a1; --sm-sel:#c2410c; --sm-v1:#64748b; --sm-v15:#2563eb; --sm-v2m:#047857; --sm-dtc:#b45309; --sm-v3:#be185d; --sm-other:#7c3aed; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { --sm-sea:#0b111d; --sm-land:#1a2336; --sm-coast:#3b4a66; --sm-border:#2a364d; --sm-ring:#7dd3fc; --sm-sel:#fde047; --sm-v1:#cbd5e1; --sm-v15:#60a5fa; --sm-v2m:#34d399; --sm-dtc:#fb923c; --sm-v3:#f472b6; --sm-other:#a78bfa; } }
-:root[data-theme=dark] { --sm-sea:#0b111d; --sm-land:#1a2336; --sm-coast:#3b4a66; --sm-border:#2a364d; --sm-ring:#7dd3fc; --sm-sel:#fde047; --sm-v1:#cbd5e1; --sm-v15:#60a5fa; --sm-v2m:#34d399; --sm-dtc:#fb923c; --sm-v3:#f472b6; --sm-other:#a78bfa; }
+:root { --sm-sea:#dfe8f3; --sm-land:#f7f9fc; --sm-coast:#a9b8cc; --sm-border:#cdd7e4; --sm-ring:#0369a1; --sm-sel:#475569; --sm-place:#c2410c; --sm-city:#64748b; --sm-v1:#64748b; --sm-v15:#2563eb; --sm-v2m:#047857; --sm-dtc:#b45309; --sm-v3:#be185d; --sm-other:#7c3aed; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { --sm-sea:#0b111d; --sm-land:#1a2336; --sm-coast:#3b4a66; --sm-border:#2a364d; --sm-ring:#7dd3fc; --sm-sel:#e2e8f0; --sm-place:#fdba74; --sm-city:#8290a8; --sm-v1:#cbd5e1; --sm-v15:#60a5fa; --sm-v2m:#34d399; --sm-dtc:#fb923c; --sm-v3:#f472b6; --sm-other:#a78bfa; } }
+:root[data-theme=dark] { --sm-sea:#0b111d; --sm-land:#1a2336; --sm-coast:#3b4a66; --sm-border:#2a364d; --sm-ring:#7dd3fc; --sm-sel:#e2e8f0; --sm-place:#fdba74; --sm-city:#8290a8; --sm-v1:#cbd5e1; --sm-v15:#60a5fa; --sm-v2m:#34d399; --sm-dtc:#fb923c; --sm-v3:#f472b6; --sm-other:#a78bfa; }
 .sm-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 16px; margin:4px 0 12px; }
-.sm-count { margin:0; font-size:15px; } .sm-count b { font-size:19px; font-variant-numeric:tabular-nums; }
+.sm-top { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:14px; margin-bottom:14px; } .sm-top .card { margin:0; padding:12px 16px; }
+.sm-top b { display:block; font-size:18px; line-height:1.35; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; } .sm-top small { display:block; min-height:1.4em; font-size:12.5px; color:var(--mut); font-variant-numeric:tabular-nums; }
+#sm-follow.on { border-color:var(--line-hi); background:var(--chgb); color:var(--chg); }
 .sm-pl { display:flex; align-items:center; gap:8px; margin:0; } .sm-pl select { width:auto; max-width:220px; }
 .sm { display:grid; grid-template-columns:minmax(0, 1fr) 320px; gap:14px; align-items:start; margin-bottom:10px; }
 .sm-map { position:relative; padding:0; margin:0; height:min(70vh, 720px); min-height:340px; overflow:hidden; background:var(--sm-sea); }
@@ -2185,6 +2187,7 @@ dialog.front-dlg { width:min(520px, 94vw); max-height:88dvh; overflow-y:auto; }
 .sm-list { list-style:none; margin:0; padding:8px 0 0; border-top:1px solid var(--line); } .sm-list button { display:flex; align-items:center; gap:9px; width:100%; min-height:36px; padding:4px 6px; border:0; background:none; box-shadow:none; color:var(--fg); font:inherit; font-size:13px; text-align:left; }
 .sm-list button:hover { background:var(--hov); } .sm-list button[aria-pressed=true] { background:var(--chgb); } .sm-list span:last-child { margin-left:auto; color:var(--mut); font-variant-numeric:tabular-nums; }
 #sm-age.bad { color:var(--wn); }
+@media (max-width:600px) { .sm-top { grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px; } .sm-top .card { padding:10px 12px; } .sm-top .card:first-child { grid-column:1 / -1; } .sm-top b { font-size:15.5px; } .sm-top .card:first-child b { font-size:20px; } }
 @media (max-width:960px) { .sm { grid-template-columns:minmax(0, 1fr); } .sm-map { height:52vh; height:52dvh; min-height:300px; } .sm-side { max-height:none; } }
 .imp-list { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:0 16px; max-height:340px; overflow-y:auto; margin:6px 0 12px; border-block:1px solid var(--line); padding:6px 0; }
 .imp-list .check { min-height:36px; margin:0; overflow-wrap:anywhere; }
