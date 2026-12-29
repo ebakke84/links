@@ -296,15 +296,24 @@ window.SatMap = (function () {
   function pickPlace(v, saveIt = true) {
     if (v === 'gps') {
       if (!window.isSecureContext || !navigator.geolocation) { note('Your position needs HTTPS and a browser that can share it.'); syncPlace(); return; }
-      note('Finding your position …');
-      navigator.geolocation.getCurrentPosition((p) => { note(''); save('lp.satplace', 'gps'); setPlace({ name: 'My position', lat: p.coords.latitude, lon: p.coords.longitude, gps: true }); syncPlace(); },
-        (e) => { note(e.code === 1 ? 'The browser was not allowed to share your position.' : 'Could not find your position. Try again.'); if (e.code === 1) save('lp.satplace', null); syncPlace(); }, { timeout: 15000, maximumAge: 300000 });
+      note('Finding your position …'); stopWatch();
+      // Følger posisjonen så lenge kartet er åpent, for eksempel i bil. Kartutsnittet flyttes bare første gang.
+      watch = navigator.geolocation.watchPosition((p) => {
+        const la = p.coords.latitude, lo = p.coords.longitude, first = !place.gps;
+        if (!first && Math.hypot(la - place.lat, (lo - place.lon) * Math.cos(la * RAD)) < .005) return;   // under en halv kilometer
+        note(''); save('lp.satplace', 'gps'); setPlace({ name: 'My position', lat: la, lon: lo, gps: true }, first);
+        syncPlace();
+      },
+        (e) => { if (place.gps && e.code !== 1) return; stopWatch(); if (place.gps) { setPlace(cfg.places[0]); } note(e.code === 1 ? 'The browser was not allowed to share your position.' : 'Could not find your position. Try again.'); if (e.code === 1) save('lp.satplace', null); syncPlace(); }, { timeout: 15000, maximumAge: 300000 });
       return;
     }
+    stopWatch();
     const p = cfg.places[+v] || cfg.places[0]; note('');
     if (saveIt) save('lp.satplace', p.name);
     setPlace(p); syncPlace();
   }
+  let watch = null;
+  const stopWatch = () => { if (watch !== null) navigator.geolocation.clearWatch(watch); watch = null; };
   const syncPlace = () => { $('sm-place').value = place.gps ? 'gps' : String(Math.max(0, cfg.places.indexOf(place))); };
   const note = (t) => { $('sm-note').textContent = t; $('sm-note').hidden = !t; };
   function paintAge() {
@@ -393,9 +402,10 @@ window.SatMap = (function () {
       try { const r = await fetch(cfg.world); if (!r.ok) throw new Error(`HTTP ${r.status}`); paths(await r.json()); } catch (e) { note('The map could not be loaded: ' + e.message); }
     }
     resize(); if (!on) return;
+    if (place.gps && watch === null) pickPlace('gps');   // tilbake til fanen: følg posisjonen igjen
     getSats(); calc(true); draw();
     timers = [setInterval(() => { if (!document.hidden) calc(); }, 1000), setInterval(getSats, 1800000), setInterval(paintAge, 60000)];
   }
-  function hide() { if (!on) return; on = false; cancelAnimationFrame(raf); timers.forEach(clearInterval); timers = []; }
+  function hide() { if (!on) return; on = false; stopWatch(); cancelAnimationFrame(raf); timers.forEach(clearInterval); timers = []; }
   return { show, hide };
 })();
