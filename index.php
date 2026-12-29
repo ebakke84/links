@@ -31,6 +31,10 @@ if (setting('fgt_front', true) && $fgtFront) {
 }
 // Alle med Starlink (Monitor → Starlink viser alle, uansett stjerne)
 $jsCfg['starlink'] = array_values(array_map(fn($d) => ['id' => $d['id'], 'name' => $d['name'], 'site' => (string)($d['site'] ?? ''), 'sl' => true], array_filter(fgt_devices(), fn($d) => (bool)fgt_starlink($d))));
+require_once __DIR__ . '/satmap.php';
+$sat = sat_settings();
+$jsCfg['satmap'] = $sat['on'] ? ['min' => $sat['min'], 'places' => $sat['places'], 'world' => 'vendor/worldmap.json?v=' . asset_v('vendor/worldmap.json'),
+    'js' => ['vendor/satellite.min.js?v=' . asset_v('vendor/satellite.min.js'), 'satmap.js?v=' . asset_v('satmap.js')]] : null;
 $jsCfg['fleet'] = ['total' => count(fgt_devices()) + count(snmph_hosts()) + array_sum(array_map(fn($c) => count($c['sites']), unifi_public())) + array_sum(array_map(fn($a) => count($a['networks']), meraki_public()))];
 require_once __DIR__ . '/unifi.php';
 $ufFront = array_filter(unifi_controllers(), function ($c) use ($pins) { foreach (array_keys($pins) as $p) if (str_starts_with($p, 'uf:' . $c['id'] . ':')) return true; return false; });
@@ -215,6 +219,7 @@ page_head('Overview', '', $right, [
     <button type="button" data-sub="map"><?= icon('topo') ?> Topology Map</button>
     <button type="button" data-sub="incidents"><?= icon('warn') ?> Incidents</button>
     <button type="button" data-sub="starlink" id="mon-tab-sl" hidden>✦ Starlink</button>
+    <?php if ($sat['on']): ?><button type="button" data-sub="satmap"><?= icon('globe') ?> Starlink map</button><?php endif; ?>
   </nav>
   <div data-pane="monitor-checks">
     <a class="inc-banner" id="inc-banner" href="#monitor/incidents" hidden></a>
@@ -296,6 +301,35 @@ page_head('Overview', '', $right, [
     </div>
     <div id="sl-list"></div>
   </div>
+  <?php if ($sat['on']): ?>
+  <div data-pane="monitor-satmap" hidden>
+    <div class="sm-bar">
+      <p id="sm-count" class="sm-count">Loading satellites …</p>
+      <label class="sm-pl">Place <select id="sm-place"></select></label>
+    </div>
+    <p id="sm-note" class="flash warn small" role="status" hidden></p>
+    <div class="sm">
+      <div class="card sm-map" id="sm-map">
+        <canvas id="sm-cv" tabindex="0" role="application" aria-label="Map of Starlink satellites right now. Arrow keys move, plus and minus zoom. The satellites above you are listed next to the map."></canvas>
+        <div class="sm-zoom"><button type="button" class="icon" id="sm-in" aria-label="Zoom in"><?= icon('plus') ?></button><button type="button" class="icon" id="sm-out" aria-label="Zoom out"><span aria-hidden="true">−</span></button><button type="button" class="icon" id="sm-home" aria-label="Back to the place"><?= icon('site') ?></button></div>
+      </div>
+      <div class="sm-side" id="sm-side" hidden>
+        <div class="card" id="sm-card" hidden>
+          <div class="keys-head"><h2 id="sm-name"></h2><button type="button" class="icon ghost" id="sm-close" aria-label="Close"><?= icon('x') ?></button></div>
+          <p id="sm-state" class="sm-state"></p>
+          <dl id="sm-facts" class="sm-facts"></dl>
+        </div>
+        <div class="card">
+          <h2>Above now</h2>
+          <div id="sm-types" class="sm-types"></div>
+          <ol id="sm-list" class="sm-list"></ol>
+          <p id="sm-none" class="muted small" hidden>None of the selected types right now.</p>
+        </div>
+      </div>
+    </div>
+    <p class="muted small"><span id="sm-age"></span> The circle shows where a satellite is at least <?= (int)$sat['min'] ?>° above the horizon. It shows what is within reach, not which satellite a dish uses. Data: CelesTrak. Map: Natural Earth.</p>
+  </div>
+  <?php endif; ?>
 </section>
 <dialog id="mon-dlg" class="fw-dlg" aria-label="Monitoring">
   <div class="fd-head">

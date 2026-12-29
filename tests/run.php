@@ -695,6 +695,31 @@ test('front page: the layout is cleaned, and old layouts still work', function (
     eq($r, dash_clean($r)); eq(12, count(dash_clean(['front' => ['btn' => array_map(fn($i) => "ln:$i", range(1, 50))]])['front']['btn'])); eq(false, isset(dash_clean(['front' => ['order' => []]])['front']['btn']), 'no choice made');
 });
 
+echo "Starlink map\n";
+test('starlink map: fetches rarely, keeps the old data when it fails, and lets only orbital data through', function () {
+    require_once dirname(__DIR__) . '/satmap.php'; save_settings(['satmap' => ['on' => true]]); $n = 0; $t = 1800000000; $h = 3600;
+    $ok = function () use (&$n) { $n++; return sat_mock(500); }; $bad = function () use (&$n) { $n++; throw new RuntimeException('HTTP 403'); };
+    $st = fn() => sat_state();
+    eq(true, str_contains(sat_run(false, $ok, $t), 'satellites')); eq('fresh', sat_run(false, $ok, $t + 2 * $h)); eq('fresh', sat_run(true, $ok, $t + $h), 'Fetch now cannot go under two hours'); eq(1, $n);
+    $was = gzdecode(file_get_contents(data_file(SAT_FILE))); $e = ''; try { sat_run(false, $bad, $t + 4 * $h); } catch (RuntimeException $x) { $e = $x->getMessage(); }
+    eq(['HTTP 403', 2, $t], [$e, $n, $st()['t']]); eq($was, gzdecode(file_get_contents(data_file(SAT_FILE))), 'the old data are kept');
+    eq('waiting', sat_run(false, $ok, $t + 9 * $h), 'six hours after an error'); eq('waiting', sat_run(true, $ok, $t + 4 * $h + 60)); eq(2, $n);
+    sat_run(false, $ok, $t + 11 * $h); eq(['', $t + 11 * $h], [$st()['error'], $st()['t']]);
+    save_settings(['satmap' => ['on' => false]]); eq('off', sat_run(true, $ok, $t + 99 * $h)); save_settings(['satmap' => null]);
+    // Bare linjer med gyldig navn og tall slipper gjennom, og rekkefølgen på kolonnene spiller ingen rolle
+    $c = sat_mock(300); $rows = explode("\n", trim($c)); $k = count($rows) - 1;
+    [$x, $m] = sat_convert("\xEF\xBB\xBF" . $c . "<script>,2025-1A,2026-01-01T00:00:00,1,1,1,1,1,1,1,1,1,1\nSTARLINK-1,2025-1A,2026-01-01T00:00:00,x,1,1,1,1,1,1,1,1,1\n"); eq($k, $m); eq(false, str_contains($x, '<'));
+    $rev = implode("\n", array_map(fn($l) => implode(',', array_reverse(explode(',', $l))), $rows)); eq([$x, $k], sat_convert($rev));
+    foreach (['<html>Blocked</html>', '', $rows[0] . "\n" . $rows[1]] as $b) { $e = ''; try { sat_convert($b); } catch (RuntimeException $q) { $e = $q->getMessage(); } eq(true, $e !== ''); }
+});
+test('starlink map: places are checked, and rounded so the front page does not show an address', function () {
+    eq([['name' => 'Home', 'lat' => 59.91, 'lon' => 10.75], ['name' => 'South, west', 'lat' => -33.87, 'lon' => -70.0]], sat_places_parse("Home, 59.913868, 10.752245\n\nSouth, west; -33.8688; -70"));
+    foreach (['Home', 'Home, 91, 10', 'Home, 59, 181', 'Home, north, 10', implode("\n", array_fill(0, 9, 'a, 1, 1'))] as $b) { $e = ''; try { sat_places_parse($b); } catch (RuntimeException $q) { $e = $q->getMessage(); } eq(true, $e !== '', $b); }
+    eq([5, true, []], [sat_settings()['min'] - 20, sat_settings()['on'], sat_settings()['places']]);
+    $w = json_decode(file_get_contents(dirname(__DIR__) . '/vendor/worldmap.json'), true); eq(true, count($w['land']) > 1000 && count($w['borders']) > 100);
+    foreach ($w['land'] as $a) for ($i = 2; $i < count($a); $i += 2) if (abs($a[$i]) > 3000 && $a[$i + 1] !== 0) throw new RuntimeException('a line across the whole map');
+});
+
 echo "Quick search\n";
 test('quick search: machines only when logged in, nothing sensitive, and one broken source does not stop the rest', function () use ($root) {
     require_once "$root/search.php"; $id = 'e0000000000a';

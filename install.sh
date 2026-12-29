@@ -36,7 +36,7 @@ SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly SRC_DIR
 # Valgfrie filer: signerte agentoppdateringer (lages med bin/sign-agent.sh på en maskin du stoler på)
 readonly OPT_FILES=(agent/signing-pub.pem agent/signing-pub.xml agent/linkportal-agent.sh.sig agent/linkportal-agent.ps1.sig)
-readonly APP_FILES=(index.php api.php admin.php lib.php dns.php fortigate.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE vendor/world.json bin/set-password.php bin/fgt-collect.php agent.php agents.php vuln.php starlink.php agent/linkportal-agent.sh agent/linkportal-agent.ps1 security.php sec_core.php sources/agents.php views/sec-agents.php bin/sec-maint.php CHANGELOG.md monitor.php bin/mon-check.php backup.php bin/backup.php store.php mail.php fgt_vulns.php sources/fortinet.php unifi.php sources/unifi.php bin/unifi-collect.php meraki.php sources/meraki.php bin/meraki-collect.php snmphost.php sources/snmphost.php bin/snmp-collect.php fleet.php search.php eol.php status.php bin/status-collect.php views/adm-status.php views/adm-notify.php incidents.php attention.php tlspin.php push.php offsite.php bin/offsite.php webcheck.php webserver.php sources/web.php views/sec-web.php agent_pull.php bin/agent-pull.php agent_live.php bin/agent-wait.php agent_auto.php agent_health.php agent_docker.php agent_changes.php agent_actions.php agent_diag.php webtraffic.php geoip.php views/agent-ops.php views/sec-traffic.php manifest.webmanifest icons/icon-180.png icons/icon-192.png icons/icon-512.png)
+readonly APP_FILES=(index.php api.php admin.php lib.php dns.php fortigate.php config.php app.js theme.js style.css vendor/diff.min.js vendor/diff.LICENSE vendor/world.json vendor/worldmap.json vendor/satellite.min.js vendor/satellite.LICENSE satmap.js satmap.php bin/satmap-fetch.php bin/set-password.php bin/fgt-collect.php agent.php agents.php vuln.php starlink.php agent/linkportal-agent.sh agent/linkportal-agent.ps1 security.php sec_core.php sources/agents.php views/sec-agents.php bin/sec-maint.php CHANGELOG.md monitor.php bin/mon-check.php backup.php bin/backup.php store.php mail.php fgt_vulns.php sources/fortinet.php unifi.php sources/unifi.php bin/unifi-collect.php meraki.php sources/meraki.php bin/meraki-collect.php snmphost.php sources/snmphost.php bin/snmp-collect.php fleet.php search.php eol.php status.php bin/status-collect.php views/adm-status.php views/adm-notify.php incidents.php attention.php tlspin.php push.php offsite.php bin/offsite.php webcheck.php webserver.php sources/web.php views/sec-web.php agent_pull.php bin/agent-pull.php agent_live.php bin/agent-wait.php agent_auto.php agent_health.php agent_docker.php agent_changes.php agent_actions.php agent_diag.php webtraffic.php geoip.php views/agent-ops.php views/sec-traffic.php manifest.webmanifest icons/icon-180.png icons/icon-192.png icons/icon-512.png)
 # Navn vi bruker i nginx sin felles http-kontekst – må ikke finnes fra før
 readonly NGINX_NAMES='linkportal_(post_key|post|admin|api|ssl|noquery|from_proxy|https)'
 
@@ -919,6 +919,9 @@ app_server_body() {
     echo "    location = /app.js             { expires 1h; }"
     echo "    location = /theme.js           { expires 1h; }"
     echo "    location = /vendor/diff.min.js { expires 7d; }"
+    echo "    location = /satmap.js          { expires 1h; }"
+    echo "    location = /vendor/satellite.min.js { expires 7d; }"
+    echo "    location = /vendor/worldmap.json { gzip on; gzip_types application/json; expires 7d; }"
     echo "    location = /manifest.webmanifest { default_type application/manifest+json; expires 1h; }"
     echo "    # App-ikonet: telefonen henter det uten innlogging (bare et bilde)"
     echo "    location ~ ^/icons/icon-(180|192|512)\\.png\$ { auth_basic off; expires 7d; }"
@@ -1279,7 +1282,7 @@ verify() {
     [[ $TLS == selfsigned ]] && k=(--cacert "$TLS_DIR/ca.crt")
     local base="$scheme://$DOMAIN"
     _get() { curl -s "${k[@]}" --resolve "$DOMAIN:$port:127.0.0.1" -o /dev/null -w '%{http_code}' --max-time 10 "$base/$1" 2>/dev/null || true; }
-    for f in lib.php agent_pull.php agent_auto.php agent_health.php agent_docker.php agent_changes.php agent_actions.php agent_diag.php agent_live.php webtraffic.php geoip.php views/agent-ops.php views/sec-traffic.php config.php bin/set-password.php .git/config README.md install.sh deploy/php-fpm-linkportal.conf links.json settings.json dns.json dns.php fortigate.php fortigate.json scanner.php scan.json bin/scan.php agents.php agents.json accepted.json vuln.php bin/fgt-collect.php starlink.php sec_core.php sources/net.php views/sec-net.php bin/sec-maint.php sec-findings.json monitor.php monitors.json bin/mon-check.php backup.php bin/backup.php backup.json store.php linkportal.db mail.php mail.json fgt_vulns.php sources/fortinet.php nvd.json unifi.php sources/unifi.php unifi.json bin/unifi-collect.php meraki.php sources/meraki.php meraki.json bin/meraki-collect.php snmphost.php sources/snmphost.php snmphosts.json bin/snmp-collect.php fleet.php eol.php eol.json status.php bin/status-collect.php views/adm-status.php views/adm-notify.php incidents.php sys-status.json attention.php tlspin.php tls-pins.json push.php push.json push-queue.json offsite.php offsite.json offsite-state.json offsite_key offsite_key.pub offsite_known_hosts bin/offsite.php webcheck.php webserver.php web-check.json sources/web.php views/sec-web.php; do
+    for f in lib.php agent_pull.php agent_auto.php agent_health.php agent_docker.php agent_changes.php agent_actions.php agent_diag.php agent_live.php webtraffic.php geoip.php satmap.php bin/satmap-fetch.php satmap.json views/agent-ops.php views/sec-traffic.php config.php bin/set-password.php .git/config README.md install.sh deploy/php-fpm-linkportal.conf links.json settings.json dns.json dns.php fortigate.php fortigate.json scanner.php scan.json bin/scan.php agents.php agents.json accepted.json vuln.php bin/fgt-collect.php starlink.php sec_core.php sources/net.php views/sec-net.php bin/sec-maint.php sec-findings.json monitor.php monitors.json bin/mon-check.php backup.php bin/backup.php backup.json store.php linkportal.db mail.php mail.json fgt_vulns.php sources/fortinet.php nvd.json unifi.php sources/unifi.php unifi.json bin/unifi-collect.php meraki.php sources/meraki.php meraki.json bin/meraki-collect.php snmphost.php sources/snmphost.php snmphosts.json bin/snmp-collect.php fleet.php eol.php eol.json status.php bin/status-collect.php views/adm-status.php views/adm-notify.php incidents.php sys-status.json attention.php tlspin.php tls-pins.json push.php push.json push-queue.json offsite.php offsite.json offsite-state.json offsite_key offsite_key.pub offsite_known_hosts bin/offsite.php webcheck.php webserver.php web-check.json sources/web.php views/sec-web.php; do
         code=$(_get "$f"); if [[ $code == 200 ]]; then warn "/$f svarer 200 – skal ikke være tilgjengelig!"; bad=1; fi
     done
     (( bad == 0 )) && ok "interne filer er ikke tilgjengelige"
@@ -2062,7 +2065,7 @@ restore_backup() {
     local created; created=$(tar -xzOf "$tgz" manifest.json | sed -n 's/.*"created": *\([0-9]*\).*/\1/p')
     echo "  Backup fra $(date -d "@${created:-0}" '+%d.%m.%Y %H:%M' 2>/dev/null || echo ukjent tid), $(tar -xzOf "$tgz" manifest.json | sed -n 's/.*"files": *\([0-9]*\).*/\1/p') filer"
     confirm "Erstatte datamappa $DATA_DIR med innholdet i backupen?" || die "avbrutt – ingenting er endret"
-    local timers=(linkportal-mon.timer linkportal-unifi.timer linkportal-meraki.timer linkportal-snmp.timer linkportal-agent-pull.timer linkportal-wait.service linkportal-sec.timer linkportal-fgt.timer linkportal-backup.timer linkportal-offsite.timer) t
+    local timers=(linkportal-mon.timer linkportal-unifi.timer linkportal-meraki.timer linkportal-snmp.timer linkportal-satmap.timer linkportal-agent-pull.timer linkportal-wait.service linkportal-sec.timer linkportal-fgt.timer linkportal-backup.timer linkportal-offsite.timer) t
     for t in "${timers[@]}"; do systemctl stop "$t" 2>/dev/null || true; done
     local old="$DATA_DIR.pre-restore-$(date +%Y%m%d-%H%M%S)"
     mv "$DATA_DIR" "$old"
@@ -2091,6 +2094,8 @@ readonly MERAKI_UNIT=/etc/systemd/system/linkportal-meraki.service
 readonly MERAKI_TIMER=/etc/systemd/system/linkportal-meraki.timer
 readonly SNMP_UNIT=/etc/systemd/system/linkportal-snmp.service
 readonly SNMP_TIMER=/etc/systemd/system/linkportal-snmp.timer
+readonly SATMAP_UNIT=/etc/systemd/system/linkportal-satmap.service
+readonly SATMAP_TIMER=/etc/systemd/system/linkportal-satmap.timer
 readonly PULL_UNIT=/etc/systemd/system/linkportal-agent-pull.service
 readonly PULL_TIMER=/etc/systemd/system/linkportal-agent-pull.timer
 readonly PULL_PATH=/etc/systemd/system/linkportal-agent-pull.path
@@ -2102,7 +2107,7 @@ readonly STATUS_TIMER=/etc/systemd/system/linkportal-status.timer
 setup_monitor() {
     step "Overvåking"
     local f
-    for f in "$MON_UNIT" "$MON_TIMER" "$UNIFI_UNIT" "$UNIFI_TIMER" "$MERAKI_UNIT" "$MERAKI_TIMER" "$SNMP_UNIT" "$SNMP_TIMER" "$PULL_UNIT" "$PULL_TIMER" "$PULL_PATH" "$STATUS_UNIT" "$STATUS_TIMER"; do
+    for f in "$MON_UNIT" "$MON_TIMER" "$UNIFI_UNIT" "$UNIFI_TIMER" "$MERAKI_UNIT" "$MERAKI_TIMER" "$SNMP_UNIT" "$SNMP_TIMER" "$SATMAP_UNIT" "$SATMAP_TIMER" "$PULL_UNIT" "$PULL_TIMER" "$PULL_PATH" "$STATUS_UNIT" "$STATUS_TIMER"; do
         [[ -e $f ]] && ! has_marker "$f" && die "$f finnes og er ikke laget av dette skriptet"
     done
     write_file "$MON_UNIT" root:root 644 <<UNIT
@@ -2212,6 +2217,44 @@ Description=Link Portal – Meraki hvert minutt (henter når intervallet i Admin
 [Timer]
 OnCalendar=*:*:42
 AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+UNIT
+    # Starlink-kartet: banedata fra celestrak.org. Tilfeldig minutt, så ikke alle portaler spør samtidig.
+    write_file "$SATMAP_UNIT" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – henter banedata til Starlink-kartet (CelesTrak)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=$APP_USER
+Group=$APP_USER
+Environment=LINKPORTAL_DATA=$DATA_DIR
+ExecStart=/usr/bin/php$PHPV $APP_DIR/bin/satmap-fetch.php
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+ReadWritePaths=$DATA_DIR
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+Nice=5
+TimeoutStartSec=120
+UNIT
+    write_file "$SATMAP_TIMER" root:root 644 <<UNIT
+# $MARKER
+[Unit]
+Description=Link Portal – Starlink-kartet hver time (henter når dataene er rundt tre timer gamle)
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=50min
+Persistent=yes
 
 [Install]
 WantedBy=timers.target
@@ -2381,6 +2424,8 @@ UNIT
     systemctl enable --quiet --now linkportal-unifi.timer
     systemctl enable --quiet --now linkportal-meraki.timer
     systemctl enable --quiet --now linkportal-snmp.timer
+    systemctl enable --quiet --now linkportal-satmap.timer
+    systemctl start --no-block linkportal-satmap.service 2>/dev/null || true   # henter bare hvis det mangler eller er gammelt
     systemctl enable --quiet --now linkportal-agent-pull.timer linkportal-agent-pull.path
     systemctl enable --quiet linkportal-wait.service
     systemctl restart linkportal-wait.service || warn "linkportal-wait.service startet ikke – agentene svarer da bare hvert minutt (journalctl -u linkportal-wait)"
@@ -2390,6 +2435,7 @@ UNIT
     ok "linkportal-unifi.timer: leser UniFi-kontrollerne fra Admin → UniFi (hvert 2. minutt som standard)"
     ok "linkportal-meraki.timer: leser Cisco Meraki fra Admin → Meraki (hvert 5. minutt som standard)"
     ok "linkportal-snmp.timer: leser Synology og Proxmox fra Admin → Synology & Proxmox hvert minutt"
+    ok "linkportal-satmap.timer: henter banedata til Starlink-kartet omtrent hver tredje time (celestrak.org)"
     ok "linkportal-agent-pull.timer: kobler til agentene som ikke når portalen, hvert minutt (gjør ingenting uten slike)"
     ok "linkportal-wait.service: holder linjen til agentene åpen, så de svarer med en gang"
     ok "linkportal-status.timer: status for jobber og tjenester til Admin → Status hvert minutt"
@@ -2397,8 +2443,8 @@ UNIT
 
 remove_monitor() {
     has_marker "$MON_UNIT" || return 0
-    systemctl disable --now --quiet linkportal-mon.timer linkportal-unifi.timer linkportal-meraki.timer linkportal-snmp.timer linkportal-agent-pull.path linkportal-agent-pull.timer linkportal-wait.service linkportal-status.timer 2>/dev/null || true
-    local f; for f in "$MON_TIMER" "$MON_UNIT" "$UNIFI_TIMER" "$UNIFI_UNIT" "$MERAKI_TIMER" "$MERAKI_UNIT" "$SNMP_TIMER" "$SNMP_UNIT" "$PULL_PATH" "$PULL_TIMER" "$PULL_UNIT" "$WAIT_UNIT" "$WAIT_TMPF" "$STATUS_TIMER" "$STATUS_UNIT"; do has_marker "$f" && rm -f "$f"; done
+    systemctl disable --now --quiet linkportal-mon.timer linkportal-unifi.timer linkportal-meraki.timer linkportal-snmp.timer linkportal-satmap.timer linkportal-agent-pull.path linkportal-agent-pull.timer linkportal-wait.service linkportal-status.timer 2>/dev/null || true
+    local f; for f in "$MON_TIMER" "$MON_UNIT" "$UNIFI_TIMER" "$UNIFI_UNIT" "$MERAKI_TIMER" "$MERAKI_UNIT" "$SNMP_TIMER" "$SNMP_UNIT" "$SATMAP_TIMER" "$SATMAP_UNIT" "$PULL_PATH" "$PULL_TIMER" "$PULL_UNIT" "$WAIT_UNIT" "$WAIT_TMPF" "$STATUS_TIMER" "$STATUS_UNIT"; do has_marker "$f" && rm -f "$f"; done
     systemctl daemon-reload
 }
 

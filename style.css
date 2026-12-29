@@ -2165,6 +2165,27 @@ dialog.front-dlg { width:min(520px, 94vw); max-height:88dvh; overflow-y:auto; }
 .fr-foot .primary { margin-left:auto; }
 /* Bunnmeny (telefon) og sidevelgeren i Admin */
 .bnav, .adm-pick { display:none; }
+/* Monitor → Starlink map */
+:root { --sm-sea:#dfe8f3; --sm-land:#f7f9fc; --sm-coast:#a9b8cc; --sm-border:#cdd7e4; --sm-ring:#0369a1; --sm-sel:#c2410c; --sm-v1:#64748b; --sm-v15:#2563eb; --sm-v2m:#047857; --sm-dtc:#b45309; --sm-v3:#be185d; --sm-other:#7c3aed; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { --sm-sea:#0b111d; --sm-land:#1a2336; --sm-coast:#3b4a66; --sm-border:#2a364d; --sm-ring:#7dd3fc; --sm-sel:#fde047; --sm-v1:#cbd5e1; --sm-v15:#60a5fa; --sm-v2m:#34d399; --sm-dtc:#fb923c; --sm-v3:#f472b6; --sm-other:#a78bfa; } }
+:root[data-theme=dark] { --sm-sea:#0b111d; --sm-land:#1a2336; --sm-coast:#3b4a66; --sm-border:#2a364d; --sm-ring:#7dd3fc; --sm-sel:#fde047; --sm-v1:#cbd5e1; --sm-v15:#60a5fa; --sm-v2m:#34d399; --sm-dtc:#fb923c; --sm-v3:#f472b6; --sm-other:#a78bfa; }
+.sm-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 16px; margin:4px 0 12px; }
+.sm-count { margin:0; font-size:15px; } .sm-count b { font-size:19px; font-variant-numeric:tabular-nums; }
+.sm-pl { display:flex; align-items:center; gap:8px; margin:0; } .sm-pl select { width:auto; max-width:220px; }
+.sm { display:grid; grid-template-columns:minmax(0, 1fr) 320px; gap:14px; align-items:start; margin-bottom:10px; }
+.sm-map { position:relative; padding:0; margin:0; height:min(70vh, 720px); min-height:340px; overflow:hidden; background:var(--sm-sea); }
+#sm-cv { position:absolute; inset:0; width:100%; height:100%; touch-action:none; cursor:grab; }
+#sm-cv:active { cursor:grabbing; } #sm-cv:focus-visible { outline:2px solid var(--blue); outline-offset:-2px; }
+.sm-zoom { position:absolute; top:12px; left:12px; display:grid; gap:6px; } .sm-zoom button { background:var(--card-solid); }
+.sm-side { display:grid; gap:14px; max-height:min(70vh, 720px); overflow-y:auto; } .sm-side .card { margin:0; } .sm-side h2 { margin:0; }
+.sm-state { margin:6px 0 10px; }
+.sm-facts { display:grid; grid-template-columns:auto minmax(0, 1fr); gap:4px 14px; margin:0; font-size:13px; font-variant-numeric:tabular-nums; } .sm-facts dt { color:var(--mut); } .sm-facts dd { margin:0; text-align:right; }
+.sm-types { margin:8px 0; } .sm-types label { display:flex; align-items:center; gap:9px; min-height:32px; margin:0; font-size:13px; color:var(--fg); cursor:pointer; } .sm-types input { width:auto; margin:0; accent-color:var(--blue); } .sm-types output { margin-left:auto; color:var(--mut); font-variant-numeric:tabular-nums; }
+.sm-dot { flex:none; width:10px; height:10px; border-radius:50%; background:var(--sm-other); } .sm-dot.v1 { background:var(--sm-v1); } .sm-dot.v15 { background:var(--sm-v15); } .sm-dot.v2m { background:var(--sm-v2m); } .sm-dot.dtc { background:var(--sm-dtc); } .sm-dot.v3 { background:var(--sm-v3); }
+.sm-list { list-style:none; margin:0; padding:8px 0 0; border-top:1px solid var(--line); } .sm-list button { display:flex; align-items:center; gap:9px; width:100%; min-height:36px; padding:4px 6px; border:0; background:none; box-shadow:none; color:var(--fg); font:inherit; font-size:13px; text-align:left; }
+.sm-list button:hover { background:var(--hov); } .sm-list button[aria-pressed=true] { background:var(--chgb); } .sm-list span:last-child { margin-left:auto; color:var(--mut); font-variant-numeric:tabular-nums; }
+#sm-age.bad { color:var(--wn); }
+@media (max-width:960px) { .sm { grid-template-columns:minmax(0, 1fr); } .sm-map { height:52vh; height:52dvh; min-height:300px; } .sm-side { max-height:none; } }
 .imp-list { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:0 16px; max-height:340px; overflow-y:auto; margin:6px 0 12px; border-block:1px solid var(--line); padding:6px 0; }
 .imp-list .check { min-height:36px; margin:0; overflow-wrap:anywhere; }
 /* Endret sertifikat som venter på godkjenning */

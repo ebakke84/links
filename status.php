@@ -22,6 +22,7 @@ const STATUS_UNITS = [
     'linkportal-agent-pull' => ['Agent connections', 'Connects to the agents that cannot contact the portal themselves', 'agent'],
     'linkportal-wait' => ['Agent live line', 'Holds a connection open to every agent, so they answer at once', 'agent'],
     'linkportal-snmp'      => ['Synology & Proxmox collector', 'Reads Synology NAS and Proxmox VE over SNMP (and the Proxmox API)', 'snmp'],
+    'linkportal-satmap'    => ['Starlink map', 'Fetches orbital data for the Starlink map from CelesTrak, about every three hours', 'starlink'],
     'linkportal-sec'       => ['Security maintenance', 'Syncs findings, CISA KEV/EPSS, deadlines and alerts', 'sikkerhet'],
     'linkportal-backup'    => ['Backup', 'Full backup of the data folder', 'system:backup'],
     'linkportal-offsite'   => ['Off-site backup', 'Sends the backup to another machine over SFTP and tests that it can be read back', 'system:off-site'],
@@ -152,7 +153,7 @@ function status_badge(): string {
 }
 
 // ---- Vakthund: si fra når en bakgrunnsjobb stopper ----
-const WATCH_UNITS = ['linkportal-mon', 'linkportal-fgt', 'linkportal-unifi', 'linkportal-meraki', 'linkportal-snmp', 'linkportal-agent-pull', 'linkportal-sec', 'linkportal-backup', 'linkportal-offsite'];
+const WATCH_UNITS = ['linkportal-mon', 'linkportal-fgt', 'linkportal-unifi', 'linkportal-meraki', 'linkportal-snmp', 'linkportal-agent-pull', 'linkportal-satmap', 'linkportal-sec', 'linkportal-backup', 'linkportal-offsite'];
 const WATCH_AFTER = 300;   // må ha vart så lenge, så én mislykket kjøring eller en oppgradering ikke varsler
 
 /** Det som er galt nå: [nøkkel => tekst]. Bare stoppet, feilet eller forsinket – ikke utstyr som er nede. */

@@ -46,6 +46,8 @@ Intern lenkeside til tjenester og kunder, med monitor, kalkulatorer, nettverksve
 | `agent_health.php`, `agent_docker.php`, `agent_changes.php`, `agent_actions.php`, `views/agent-ops.php` | Helse og varsler, containere, endringslogg og handlinger for maskinene med agent |
 | `webtraffic.php`, `views/sec-traffic.php` | Security → Web → Traffic & Map: trafikk, status, angrepstegn og drill-ned for nettsidene på maskinene med agent (egen database `web.db`) |
 | `geoip.php`, `vendor/world.json` | Land og nettverk for IP-adresser fra DB-IP Lite, slått opp lokalt, og verdenskartet (Natural Earth, public domain) |
+| `satmap.php`, `satmap.js`, `bin/satmap-fetch.php` | Starlink-kartet: henting av banedata og selve kartet (systemd: `linkportal-satmap.timer`) |
+| `vendor/satellite.min.js`, `vendor/worldmap.json` | Baneberegning (satellite.js 7.2.0, MIT) og kystlinjer og grenser (Natural Earth, public domain) |
 | `search.php` | Innholdet i hurtigsøket (`api.php?a=search`), bare fra buffere og filer |
 | `agent_live.php`, `bin/agent-wait.php` | Den åpne linjen til agentene, så de svarer med en gang (systemd: `linkportal-wait.service`) |
 | `agent_diag.php` | Ping og traceroute fra en maskin med agent (NetOps & Tools) |
@@ -897,6 +899,19 @@ Gjelder Proxmox-API-et og lokale UniFi-kontrollere med selvsignert sertifikat. F
 **I Monitor & Map:** sjekkene er gruppert per lenkegruppe (UniFi-enheter per site), med det som er nede eller har advarsel øverst i hver gruppe. Hver sjekk viser status, svartid og sparkline, oppetidsstolper og hvor lenge statusen har vart. Klikk på en gruppe (eller Enter) for å klappe den sammen – da viser overskriften bare antall oppe/nede og vertene – eller bruk **Collapse all / Expand all**. Valget huskes i nettleseren; med søk eller filter vises alt.
 
 **Starlink** (eget valg i sidemenyen, vises når en FortiGate har Starlink): ett fullt panel per parabol – tilgjengelighet, ping, blokkert andel, ned/opp, GPS og firmware, grafer for trafikk, ping og pakketap/hindringer, og himmelkartet med Rotation og Tilt. Velg periode (1 t–7 d); siden oppdaterer seg hvert minutt, og himmelkartet hentes høyst hvert 10. minutt. **FortiGate details** åpner hele brannmurvisningen. Direktelenke: `#monitor/starlink`, eller søk «Starlink» med Ctrl+K.
+
+**Starlink map** (`#monitor/satmap`, fane under Monitor): alle Starlink-satellittene på et verdenskart, og hvilke som er over deg nå.
+
+- **Sirkelen** viser hvor en satellitt står minst 25° over horisonten, sett fra stedet ditt. Kartet viser hva som er innen rekkevidde, ikke hvilken satellitt parabolen faktisk bruker.
+- **Trykk på en satellitt**, i kartet eller i lista, for å se type, høyde, fart, avstand, retning, bane (5 minutter bak, 15 fram) og når den kommer over deg eller forsvinner.
+- **Generasjonene** har hver sin farge og kan slås av og på. De er lest ut av nummeret i navnet, for CelesTrak oppgir dem ikke. Nye nummerserier vises som *Unknown* til `typeOf` i `satmap.js` er oppdatert.
+- **Sted:** legg inn inntil 8 steder under **Admin → Settings → Starlink map**, ett per linje: `Cabin, 61.12, 10.47`. De rundes av til to desimaler (rundt 1 km) og er synlige for alle som kan åpne forsiden. Uten egne steder brukes Oslo. *Use my position* bruker posisjonen til telefonen eller PC-en. Den blir i nettleseren og krever HTTPS.
+- **Banedata** hentes av portalen fra `celestrak.org` i bakgrunnen omtrent hver tredje time, og nettleseren regner ut posisjonene selv. Etter en feil ventes det i 6 timer. Alderen vises under kartet, og feil vises under Admin → Settings og i systemloggen. **Fetch now** henter med en gang, men aldri oftere enn hver andre time.
+- **CelesTrak sperrer adresser som henter for ofte.** Har flere portaler eller en frittstående utgave av kartet samme offentlige IP-adresse, bør bare én av dem hente.
+- Kartet tegnes av portalen selv. Nettleseren kontakter ingen andre nettsteder, og serveren trenger bare utgående HTTPS til `celestrak.org`.
+- Slå av kartet og hentingen med *Show the map and fetch orbital data*.
+
+`vendor/satellite.min.js` er et utdrag av satellite.js 7.2.0, bygget med esbuild 0.28.2 (SHA-256 `5b4996351d307a04151d9dc418796e31a328438bc1decdedd617f252502bd6ee`). Lisensen ligger i `vendor/satellite.LICENSE`.
 
 **Starlink-kalender:** under hvert parabolpanel vises en kalender med én rute per time og én rad per dag (nyeste øverst), for siste **30 d** eller **90 d**. Velg **Outages** (minutter uten Starlink i timen), **Obstruction** (snitt blokkert andel) eller **Ping**. Til høyre står minutter ute per dag, og nederst en døgnprofil som summerer alle dagene per klokketime – et utfall som gjentar seg samme tid hver dag (et tre, et bygg eller solens bane) blir da lett å se, og portalen skriver det i klartekst når over 20 % av utfallene skjer i samme time. Hold musa over en rute for detaljer. Grunnlaget er et timessammendrag per parabol i `fgt-hist/<id>/sl-hourly.json` som innsamlingen oppdaterer hvert minutt og som beholdes i 90 dager (minuttdataene beholdes fortsatt i 7). Første gang fylles det fra minuttfilene som finnes; dager før det vises ikke.
 
