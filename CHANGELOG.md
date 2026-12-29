@@ -4,7 +4,7 @@ Changes in broad strokes, newest first. Updated for every version.
 
 ## 1.45.0 – 2026-12-29
 
-- **Starlink map:** a new tab under *Monitor* shows all Starlink satellites on a world map, moving in real time, and which ones are above you right now. Select one to see its height, speed, direction, path, and when it comes above you or disappears. Turn the generations (v1.0 to v3) on and off.
+- **Starlink map:** a new tab under *Monitor* shows all Starlink satellites on a world map, moving in real time, and which ones are above you right now. Select one to see its height, speed, direction, path, and when it comes above you or disappears. The generation, such as *v1.5* or *v2 mini*, is shown under each satellite within reach, and can be turned on and off.
 - **The best satellite, all the time:** the map follows the one that is highest in the sky from your place, draws a line to it, and shows which one takes over and when. *Within reach now* counts the satellites your dish can see. Everything is updated every second.
 - **Your places:** add places such as *Home* and *Cabin* under `Admin → Settings → Starlink map`, or use the position of your phone, which is followed as you move. Places are rounded to about 1 km, and your phone’s position never leaves the browser.
 - **Updated automatically:** the portal fetches orbital data from CelesTrak about every three hours in the background (new job `linkportal-satmap.timer`, shown under `Admin → Status`). If it fails, the last data are used and their age is shown.

@@ -99,14 +99,43 @@ window.SatMap = (function () {
       b.beginPath(); b.arc(x, y, 3, 0, 7); b.fill();
     }
   }
-  // Navnelapp på kartet: stedet og den valgte satellitten. Snur til den andre siden når den ellers ville havnet utenfor.
-  function label(t, x, y, color, below) {
-    ctx.font = `650 14px ${col.font}`; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+  // Generasjonen under hver satellitt innen rekkevidde. Samme rekkefølge hver gang, så lappene ikke blinker når to er nær hverandre.
+  function typeNames(dots, halo, taken) {
+    const used = [...taken], [px, py] = toScreen(mx(place.lon), my(place.lat)), hit = (a, b) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+    ctx.font = `650 13px ${col.font}`; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round'; ctx.lineWidth = 4; ctx.strokeStyle = col.sea;
+    used.push([px - 10, py - 10, px + 10, py + 10]);
+    dots.sort((a, b) => (a[3].id < b[3].id ? -1 : 1));
+    for (const [x, y, c, s] of dots) {
+      if (s === sel) continue;   // den valgte har allerede navn og type
+      const t = s.type.id === 'dtc' ? 'v2 mini mobile' : s.type.name, w = ctx.measureText(t).width / 2, ty = y + halo + 10, box = [x - w - 2, ty - 8, x + w + 2, ty + 8];
+      if (used.some((u) => hit(u, box))) continue;
+      used.push(box); ctx.strokeText(t, x - w, ty); ctx.fillStyle = c; ctx.fillText(t, x - w, ty);
+    }
+  }
+  // Navnelapper på kartet: stedet og den valgte satellitten. De legges på hver sin side av hverandre, for den beste er ofte like ved.
+  function placeLabel(t, x, y, color, dx, dy) {   // dx: -1 venstre, 0 midt under/over, 1 høyre
+    ctx.font = `650 14px ${col.font}`;
     let s = t; if (ctx.measureText(s).width > W * .6) { while (s.length > 4 && ctx.measureText(s + '…').width > W * .6) s = s.slice(0, -1); s = s.trimEnd() + '…'; }
-    const w = ctx.measureText(s).width; let lx = below ? x - w / 2 : x + 18, ly = below ? y + 24 : y - 16;
-    if (!below && lx + w > W - 6) lx = x - w - 18;
-    lx = Math.max(6, Math.min(W - w - 6, lx)); ly = Math.max(12, Math.min(H - 12, ly));
-    ctx.lineWidth = 4; ctx.strokeStyle = col.sea; ctx.strokeText(s, lx, ly); ctx.fillStyle = color; ctx.fillText(s, lx, ly);
+    const w = ctx.measureText(s).width; let lx = dx === 0 ? x - w / 2 : dx > 0 ? x + 18 : x - w - 18;
+    if (dx > 0 && lx + w > W - 6) lx = x - w - 18; else if (dx < 0 && lx < 6) lx = x + 18;
+    lx = Math.max(6, Math.min(W - w - 6, lx)); const ly = Math.max(12, Math.min(H - 12, y + dy));
+    return { s, x: lx, y: ly, color, box: [lx - 4, ly - 10, lx + w + 4, ly + 10] };
+  }
+  function labels() {
+    const out = [], [px, py] = toScreen(mx(place.lon), my(place.lat)), inside = (x, y) => x > 0 && y > 0 && x < W && y < H;
+    const [sx, sy] = sel && sel.b ? at(sel, frac()) : [-1e4, -1e4], up = sy <= py;
+    if (inside(px, py)) out.push(placeLabel(place.name, px, py, col.place, 0, up || Math.hypot(sx - px, sy - py) > 90 ? 24 : -24));
+    if (inside(sx, sy)) {
+      const l = placeLabel(`${sel.name.replace(' [DTC]', '')} · ${sel.type.name}`, sx, sy, col.fg, sx >= px ? 1 : -1, up ? -16 : 18);
+      // Ble den likevel liggende over stedet, flyttes den loddrett klar av det
+      if (l.box[0] < px + 14 && l.box[2] > px - 14 && l.box[1] < py + 12 && l.box[3] > py - 12) { l.y = Math.max(12, Math.min(H - 12, up ? py - 28 : py + 28)); l.box[1] = l.y - 10; l.box[3] = l.y + 10; }
+      out.push(l);
+    }
+    return out;
+  }
+  function drawLabels(list) {
+    ctx.font = `650 14px ${col.font}`; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round'; ctx.lineWidth = 4; ctx.strokeStyle = col.sea;
+    for (const l of list) { ctx.strokeText(l.s, l.x, l.y); ctx.fillStyle = l.color; ctx.fillText(l.s, l.x, l.y); }
   }
 
   // ---- Regne ut hvor satellittene er ----
@@ -222,22 +251,22 @@ window.SatMap = (function () {
         if (s.type !== t || !s.b || s.seen !== near) continue;
         const [x, y] = at(s, k); if (x < -5 || y < -5 || x > W + 5 || y > H + 5) continue;
         const q = near ? halo : rad; ctx.moveTo(x + q, y); ctx.arc(x, y, q, 0, 7);
-        if (near) dots.push([x, y, t.color]);
+        if (near) dots.push([x, y, t.color, s]);
       }
       ctx.globalAlpha = near ? .32 : .6; ctx.fillStyle = t.color; ctx.fill(); ctx.globalAlpha = 1;
     }
     for (const [x, y, c] of dots) {   // innen rekkevidde: lys sone, mørk kant og en tydelig prikk
       ctx.beginPath(); ctx.arc(x, y, halo * .5, 0, 7); ctx.fillStyle = c; ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = col.sea; ctx.stroke();
     }
+    const names2 = labels();
+    if (view.z >= 3.4) typeNames(dots, halo, names2.map((l) => l.box));
     ctx.globalAlpha = 1;
     if (sel && sel.b) {
       const [x, y] = at(sel, k);
       ctx.beginPath(); ctx.arc(x, y, 5, 0, 7); ctx.fillStyle = sel.type.color; ctx.fill();
       ctx.beginPath(); ctx.arc(x, y, 11, 0, 7); ctx.strokeStyle = col.fg; ctx.lineWidth = 3; ctx.stroke();
-      if (x > 0 && y > 0 && x < W && y < H) label(`${sel.name.replace(' [DTC]', '')} · ${sel.type.name}`, x, y, col.fg);
     }
-    const [px, py] = toScreen(mx(place.lon), my(place.lat));
-    if (px > 0 && py > 0 && px < W && py < H) label(place.name, px, py, col.place, true);
+    drawLabels(names2);
   }
 
   // ---- Valgt satellitt ----
