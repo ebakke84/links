@@ -403,6 +403,11 @@ if ($a !== '') {
                 mon_delete((string)($_POST['id'] ?? ''));
                 flash('The check and its history have been deleted.');
                 break;
+            case 'mon_delete_many':
+                $n = mon_delete_many((array)($_POST['ids'] ?? []));
+                if (!$n) throw new RuntimeException('Choose at least one check.');
+                flash($n === 1 ? 'The check and its history have been deleted.' : "$n checks and their history have been deleted.");
+                break;
             case 'mon_settings':
                 mon_update(function ($c) {
                     $c['settings'] = ['links' => isset($_POST['links']), 'notify' => isset($_POST['notify']), 'deps' => isset($_POST['deps']),
@@ -903,10 +908,23 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
   </form>
 </div>
 
+<?php $imported = array_filter($mons, fn($m) => $m['src'] === 'scan'); if ($imported): ?>
+<form method="post" class="card" id="imported" data-bulk data-confirm="Delete the selected checks and their history?">
+  <h2>From the old network scan <span class="muted">– <?= count($imported) ?></span></h2>
+  <p class="muted small">The network scan is gone, but these checks still run. Select the ones you do not need. The rest keep working, and you can edit them in the list below.</p>
+  <?= csrf_field() ?><input type="hidden" name="a" value="mon_delete_many"><input type="hidden" name="p" value="mon">
+  <label class="check imp-all"><input type="checkbox" class="bulk-all"> Select all</label>
+  <div class="imp-list"><?php foreach ($imported as $id => $m): $tg = mon_target($m); $nm = $m['name'] !== '' ? $m['name'] : $tg; ?>
+    <label class="check"><input type="checkbox" name="ids[]" value="<?= h((string)$id) ?>" class="bulk-cb"> <span><?= h($nm) ?> <span class="muted small"><?= strtoupper(h((string)$m['type'])) ?><?= $nm !== $tg ? ' · ' . h($tg) : '' ?></span></span></label><?php endforeach; ?>
+  </div>
+  <div class="form-actions"><button class="btn danger">Delete selected</button></div>
+</form>
+<?php endif; ?>
+
 <div class="card">
   <h2>Checks <span class="muted">– <?= count($mons) ?></span></h2>
   <?php if (!$mons): ?><p class="muted small">No checks yet. Add a check above.</p><?php else: ?>
-  <table class="list admin tt" data-filter="Filter checks: name, target, status …">
+  <table class="list admin tt mon-own" data-filter="Filter checks: name, target, status …">
     <thead><tr><th>Status</th><th>Name</th><th>Target</th><th>Source</th><th>Interval</th><th class="nosort"></th></tr></thead>
     <tbody>
     <?php foreach ($mons as $id => $m): $s = $mst[$id] ?? []; $st = empty($m['enabled']) ? 'off' : (string)($s['st'] ?? 'unknown'); ?>

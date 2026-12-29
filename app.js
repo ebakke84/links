@@ -304,7 +304,7 @@ document.querySelectorAll('[data-web-pick]').forEach((b) => b.addEventListener('
 
 // Sikkerhet: velg flere funn, skriv ut rapport
 (function secPage() {
-  const bulk = document.getElementById('bulk');
+  const bulk = document.getElementById('bulk') || document.querySelector('[data-bulk]');
   if (bulk) {
     const bar = bulk.querySelector('.bulk-bar');
     const n = bulk.querySelector('.bulk-n');
@@ -317,7 +317,7 @@ document.querySelectorAll('[data-web-pick]').forEach((b) => b.addEventListener('
       if (all) { all.checked = k > 0 && k === cbs().length; all.indeterminate = k > 0 && k < cbs().length; }
     };
     bulk.addEventListener('change', (e) => {
-      if (e.target === all) cbs().forEach((c) => { if (!c.closest('tr').hidden) c.checked = all.checked; });
+      if (e.target === all) cbs().forEach((c) => { if (!c.closest('tr')?.hidden) c.checked = all.checked; });
       upd();
     });
     upd();

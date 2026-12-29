@@ -452,7 +452,7 @@ Hentes: sysName, FortiOS-versjon, serienummer, oppetid, CPU, minne, disk, sesjon
 
 ## Tidligere Network Scan
 
-Den automatiske nmap/Nuclei-skanneren er fjernet fra Security og Monitoring. Ved neste kjøring av `install.sh` stoppes og fjernes portalens gamle skannertjenester. Eksisterende resultater i `/var/lib/linkportal-scan`, gamle funn og enheter, importerte overvåkingssjekker og målehistorikk beholdes. Manuell portskanning i **NetOps & Tools** er uendret.
+Den automatiske nmap/Nuclei-skanneren er fjernet fra Security og Monitoring. Ved neste kjøring av `install.sh` stoppes og fjernes portalens gamle skannertjenester. Eksisterende resultater i `/var/lib/linkportal-scan`, enheter, importerte overvåkingssjekker og målehistorikk beholdes. Åpne og godtatte funn fra skanneren lukkes automatisk med merknaden «Scanner retired», så de ikke lenger teller i karakteren. Sjekkene som ble hentet fra skannet, fortsetter å gå til du sletter dem samlet under **Admin → Monitoring → From the old network scan**. Manuell portskanning i **NetOps & Tools** er uendret.
 
 ---
 

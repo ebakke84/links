@@ -184,6 +184,7 @@ function sec_store(bool $reload = false): array {
  * $only lar en kilde synke én referanse (f.eks. én agent etter rapport).
  */
 function sec_sync(?string $srcId = null, ?string $only = null, bool $force = false): array {
+    sec_retire_scan();
     $events = [];
     $state = read_json('sec-state.json', []);
     foreach (sec_sources() as $id => $src) {
@@ -778,6 +779,28 @@ function sec_trend_svg(array $trend, int $days): string {
 }
 
 /**
+ * Nettverksskanneren er fjernet, så ingenting kan lenger lukke funnene fra den. De lukkes her, og ligger i historikken som andre lukkede funn.
+ * Ingen hendelser eller varsler: de er ikke rettet, bare ikke fulgt opp lenger (derfor heller ikke med i «tid til løst»).
+ */
+function sec_retire_scan(): int {
+    $old = fn($e) => ($e['src'] ?? '') === 'net' && $e['status'] !== 'resolved';
+    if (!array_filter(sec_store(), $old)) return 0;
+    $n = 0; $now = time();
+    kv_update('findings', function ($st) use ($old, $now, &$n) {
+        $n = 0;
+        foreach ($st as &$e) {
+            if (!$old($e)) continue;
+            $e['status'] = 'resolved'; $e['resolved_at'] = $now; $e['retired'] = true; $e['hist'][] = [$now, 'resolved', 'Scanner retired']; $n++;
+        }
+        unset($e);
+        return $st;
+    });
+    sec_store(true);
+    lplog('sikkerhet', 'info', "Closed $n findings from the retired network scan");
+    return $n;
+}
+
+/**
  * Tid til løst (MTTR) for funn løst de siste $days dagene, per alvorlighet, og åpne funn per kilde.
  * Tiden regnes fra siste gang funnet ble åpnet (ny eller gjenåpnet) til det ble løst.
  */
@@ -791,7 +814,7 @@ function sec_resolution_stats(int $days = 90): array {
             $src[$sid] ??= array_fill_keys(VULN_SEVERITIES, 0);
             $src[$sid][$e['severity']] = ($src[$sid][$e['severity']] ?? 0) + 1;
         }
-        if ($e['status'] !== 'resolved' || (int)($e['resolved_at'] ?? 0) < $since) continue;
+        if ($e['status'] !== 'resolved' || !empty($e['retired']) || (int)($e['resolved_at'] ?? 0) < $since) continue;
         $opened = (int)($e['first_seen'] ?? 0);
         foreach ((array)($e['hist'] ?? []) as $h) if (in_array($h[1] ?? '', ['new', 'reopened'], true) && (int)$h[0] <= (int)$e['resolved_at']) $opened = (int)$h[0];
         if (!$opened) continue;
