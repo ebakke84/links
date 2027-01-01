@@ -86,6 +86,7 @@ function toast(msg, type = 'ok', ms = 2600) {
     const list = ['links', 'monitor/checks'];
     const slBtn = document.getElementById('rail-starlink');
     if (slBtn && !slBtn.hidden) list.push('monitor/starlink');
+    if (document.querySelector('[data-sub="satmap"]')) list.push('monitor/satmap');
     return list;
   };
   const paintTvRot = () => {
@@ -413,6 +414,7 @@ const keysOn = () => { try { return localStorage.getItem('lp.keys') !== '0'; } c
     V('p:map', 'Topology Map', 'What depends on what', 'topo', { view: 'monitor', sub: 'map' }),
     V('p:inc', 'Incidents', 'Ongoing and earlier incidents', 'warn', { view: 'monitor', sub: 'incidents' }, { main: 1, k: 'I' }),
     ...(CFG.starlink ? [V('p:starlink', 'Starlink', 'Dish status, sky map and alignment', 'dish', { view: 'monitor', sub: 'starlink' })] : []),
+    ...(CFG.satmap ? [V('p:satmap', 'Starlink map', 'Satellites above you right now', 'globe', { view: 'monitor', sub: 'satmap' }, { x: 'world map satellites' })] : []),
     V('p:tools', 'NetOps & Tools', 'Network tools and calculators', 'term', { view: 'tools' }, { main: 1, k: 'T' }),
     U('p:sec', 'Security & EOL', 'Score, trend and what to fix first', 'shield', 'security.php', { main: 1, k: 'S' }),
     U('p:admin', L('top.admin'), 'Settings', 'admin', 'admin.php', { main: 1, k: 'D' }),
@@ -754,14 +756,14 @@ function portal(CFG) {
   function syncRail() {
     document.querySelectorAll('#rail-nav [data-view]').forEach((b) => {
       const match = b.dataset.view === view && (!b.dataset.vsub || b.dataset.vsub === subState[view]
-        || (view === 'monitor' && b.dataset.vsub === 'checks' && (subState.monitor === 'map' || subState.monitor === 'incidents')));
+        || (view === 'monitor' && b.dataset.vsub === 'checks' && (subState.monitor === 'map' || subState.monitor === 'incidents' || subState.monitor === 'satmap')));
       b.classList.toggle('on', match);
     });
     document.querySelectorAll('.bnav [data-bn]').forEach((b) => { const on = b.dataset.bn === view; b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
     const h = $('page-heading');
     if (h) {
       h.textContent = view === 'monitor'
-        ? (subState.monitor === 'starlink' ? 'Starlink' : subState.monitor === 'incidents' ? 'Incidents' : subState.monitor === 'map' ? 'Topology Map' : 'Monitor & Map')
+        ? (subState.monitor === 'starlink' ? 'Starlink' : subState.monitor === 'satmap' ? 'Starlink map' : subState.monitor === 'incidents' ? 'Incidents' : subState.monitor === 'map' ? 'Topology Map' : 'Monitor & Map')
         : view === 'tools' ? 'NetOps & Tools' : view === 'fleet' ? 'Fleet' : view === 'library' ? 'Links' : 'Overview';
     }
     const sb = $('site-bar');
@@ -795,6 +797,7 @@ function portal(CFG) {
     document.querySelectorAll('#nav [data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
     document.querySelectorAll('main > section').forEach((s) => { s.hidden = s.id !== 'v-' + v; });
     if (subState[v]) setSub(v, sub || subState[v], false);
+    if (v !== 'monitor' && window.SatMap) SatMap.hide();
     syncRail();
     history.replaceState(null, '', '#' + v + (subState[v] ? '/' + subState[v] : ''));
     stopMonitor();
@@ -807,6 +810,7 @@ function portal(CFG) {
     if (!nav.querySelector(`[data-sub="${sub}"]`)) sub = nav.querySelector('[data-sub]').dataset.sub;
     subState[group] = sub;
     nav.querySelectorAll('[data-sub]').forEach((b) => b.classList.toggle('on', b.dataset.sub === sub));
+    if (nav.scrollWidth > nav.clientWidth) { const b = nav.querySelector('[data-sub].on'); nav.scrollLeft = b.offsetLeft - (nav.clientWidth - b.offsetWidth) / 2; }   // telefon: vis den valgte fanen
     document.querySelectorAll(`[data-pane^="${group}-"]`).forEach((p) => { p.hidden = p.dataset.pane !== `${group}-${sub}`; });
     if (updateHash) history.replaceState(null, '', `#${group}/${sub}`);
     syncRail();
@@ -2371,6 +2375,7 @@ function portal(CFG) {
     monQueue = [];
     clearInterval(monTimer);
     slProbe();
+    if (subState.monitor !== 'satmap' && window.SatMap) SatMap.hide();
     if (subState.monitor === 'incidents') {
       renderIncidents();
       monTimer = setInterval(() => { if (view === 'monitor' && subState.monitor === 'incidents' && !document.hidden) renderIncidents(); else if (view !== 'monitor') clearInterval(monTimer); }, 30000);
@@ -2382,9 +2387,19 @@ function portal(CFG) {
       monTimer = setInterval(() => { if (view === 'monitor' && subState.monitor === 'starlink' && !document.hidden) renderStarlink(); else if (view !== 'monitor') clearInterval(monTimer); }, 60000);
       return;
     }
+    if (subState.monitor === 'satmap') { showSatmap(); return; }
     if (subState.monitor === 'map') topoAutoFit = true;
     loadMonitor();
     monTimer = setInterval(() => { if (view === 'monitor' && (subState.monitor === 'checks' || subState.monitor === 'map') && !document.hidden) loadMonitor(); else if (view !== 'monitor') clearInterval(monTimer); }, 20000);
+  }
+
+  // ---- Monitor → Starlink map: eget skript (satmap.js), som først lastes når fanen åpnes ----
+  let satLoad = null;
+  function showSatmap() {
+    const add = (src) => new Promise((ok, no) => { const e = document.createElement('script'); e.src = src; e.onload = ok; e.onerror = () => no(new Error('could not load ' + src.split('?')[0])); document.head.appendChild(e); });
+    satLoad ??= CFG.satmap.js.reduce((p, src) => p.then(() => add(src)), Promise.resolve());
+    satLoad.then(() => { if (view === 'monitor' && subState.monitor === 'satmap') SatMap.show(CFG.satmap); })
+      .catch((e) => { satLoad = null; $('sm-count').textContent = 'The map ' + e.message; });
   }
 
   // ---- Monitor → Incidents: statusendringer samlet til hendelser med rotårsak (incidents.php) ----

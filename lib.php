@@ -394,7 +394,7 @@ function flash(?string $msg = null, string $type = 'ok') {
 // ---------------------------------------------------------------------
 const LOG_KEEP_DAYS = 30;
 const LOG_SOURCES = ['admin' => 'Admin', 'sikkerhet' => 'Security', 'skann' => 'Historical scan', 'agent' => 'Agents',
-                     'fortigate' => 'FortiGate', 'unifi' => 'UniFi', 'meraki' => 'Meraki', 'snmp' => 'Synology & Proxmox', 'monitor' => 'Monitoring', 'dns' => 'DNS', 'system' => 'System'];
+                     'fortigate' => 'FortiGate', 'unifi' => 'UniFi', 'meraki' => 'Meraki', 'snmp' => 'Synology & Proxmox', 'monitor' => 'Monitoring', 'starlink' => 'Starlink map', 'dns' => 'DNS', 'system' => 'System'];
 const LOG_LEVELS = ['info' => 'Info', 'ok' => 'OK', 'warn' => 'Warning', 'err' => 'Error'];
 
 /**
@@ -816,7 +816,7 @@ function page_head(string $title, string $nav = '', string $right = '', array $o
       </div>
       <?= $nav ?>
       <div class="top-right">
-        <?php if ($opts['search'] ?? true): if (!function_exists('dns_enabled')) require_once __DIR__ . '/dns.php'; $GLOBALS['LP_SEARCH'] = ['starlink' => $railStarlink, 'dns' => dns_enabled()]; ?><button type="button" id="cmd-open" class="cmd-btn" title="Quick search (Ctrl+K, ⌘K or /)" aria-label="Quick search"><?= icon('search') ?><span class="cmd-lbl">Search everything …</span><kbd>⌘K</kbd></button><?php endif; ?>
+        <?php if ($opts['search'] ?? true): if (!function_exists('dns_enabled')) require_once __DIR__ . '/dns.php'; $GLOBALS['LP_SEARCH'] = ['starlink' => $railStarlink, 'satmap' => (bool)(((array)setting('satmap', []))['on'] ?? true), 'dns' => dns_enabled()]; ?><button type="button" id="cmd-open" class="cmd-btn" title="Quick search (Ctrl+K, ⌘K or /)" aria-label="Quick search"><?= icon('search') ?><span class="cmd-lbl">Search everything …</span><kbd>⌘K</kbd></button><?php endif; ?>
         <?= $right ?>
         <button type="button" id="tv-toggle" class="tv-btn" title="TV / Wallboard mode (T)" aria-label="TV / Wallboard mode"><?= icon('tv') ?><span class="tv-lbl">TV Mode</span></button>
         <button type="button" id="theme" class="icon" title="<?= h(t('top.theme')) ?>"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg></button>

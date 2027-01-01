@@ -309,6 +309,20 @@ if ($api === 'search') {   // hurtigsøket: maskiner med agent bare for innlogge
     require_once __DIR__ . '/search.php';
     out(search_items($adm) + ['expired' => !$adm && isset($_GET['admin'])]);
 }
+if ($api === 'satmap') {   // banedata til Starlink-kartet: ferdig pakket CSV (satmap.php). Hentes av bakgrunnsjobben, aldri herfra
+    require_once __DIR__ . '/satmap.php';
+    if (!sat_settings()['on']) fail(404, 'The Starlink map is turned off.');
+    $f = data_file(SAT_FILE); $s = sat_state();
+    if (!is_file($f)) fail(503, $s['error'] !== '' ? 'No orbital data yet: ' . $s['error'] . '. The portal tries again by itself.' : 'No orbital data yet. The portal fetches them in the background, usually within an hour.');
+    $tag = '"' . $s['t'] . '-' . filesize($f) . '"';
+    header('ETag: ' . $tag); header('X-Satmap-Time: ' . (int)$s['t']);
+    if ($s['error'] !== '') header('X-Satmap-Error: ' . rawurlencode($s['error']));
+    if (str_replace('W/', '', $_SERVER['HTTP_IF_NONE_MATCH'] ?? '') === $tag) { http_response_code(304); exit; }
+    header('Content-Type: text/csv; charset=utf-8');
+    if (str_contains($_SERVER['HTTP_ACCEPT_ENCODING'] ?? '', 'gzip') && !ini_get('zlib.output_compression')) { header('Content-Encoding: gzip'); header('Content-Length: ' . filesize($f)); readfile($f); }
+    else readgzfile($f);
+    exit;
+}
 if ($api === 'attention') {   // øverst på forsiden: bare navn og feil som også vises i Fleet og Monitor
     require_once __DIR__ . '/vuln.php';
     require_once __DIR__ . '/sec_core.php';

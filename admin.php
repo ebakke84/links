@@ -114,6 +114,17 @@ if ($a !== '') {
                 flash('Settings saved.');
                 break;
 
+            case 'satmap_save':
+                require_once __DIR__ . '/satmap.php';
+                save_settings(['satmap' => ['on' => isset($_POST['on']), 'min' => max(5, min(60, (int)($_POST['min'] ?? 25))), 'places' => sat_places_parse((string)($_POST['places'] ?? ''))]]);
+                flash('Starlink map saved.');
+                break;
+            case 'satmap_fetch':
+                require_once __DIR__ . '/satmap.php';
+                $r = sat_run(true);
+                flash(match ($r) { 'fresh' => 'The data are less than two hours old. CelesTrak does not allow fetching more often.', 'waiting' => 'The last attempt was less than 10 minutes ago. Wait a little.', 'busy' => 'The data are being fetched right now.', 'off' => 'The map is turned off.', default => "Orbital data fetched: $r." });
+                break;
+
             case 'password_change':
                 $pw = (string)($_POST['pw'] ?? '');
                 if (!password_verify((string)($_POST['old'] ?? ''), $hash)) throw new RuntimeException('The current password is wrong.');
@@ -586,6 +597,20 @@ foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></d
     <label>Monitor, every (sec)<input type="number" name="monitor_interval" min="3" max="600" value="<?= (int)setting('monitor_interval', 5) ?>"></label>
     <div class="s2 checks"><label class="check"><input type="checkbox" name="lock_default" <?= setting('lock_default', true) ? 'checked' : '' ?>> Links are locked when the page opens</label>
     <label class="check"><input type="checkbox" name="live_default" <?= setting('live_default', true) ? 'checked' : '' ?>> Live status on by default</label></div>
+    <div class="wide"><button class="btn primary">Save</button></div>
+  </form>
+</div>
+<?php require_once __DIR__ . '/satmap.php'; $sm = sat_settings(); $ss = sat_state(); ?>
+<div class="card" id="satmap">
+  <div class="card-head"><h2>Starlink map <?= help("Shows the Starlink satellites on a world map under Monitor → Starlink map. The portal fetches orbital data from celestrak.org about every three hours, and the browser works out the positions.\nThe position is saved with two decimals (about 1 km). The name and position are visible to everyone who can open the front page, so use Home rather than an address.") ?></h2>
+    <?php if ($sm['on']): ?><form method="post" class="inline"><?= csrf_field() ?><input type="hidden" name="a" value="satmap_fetch"><input type="hidden" name="p" value="settings"><button class="btn small">Fetch now</button></form><?php endif; ?></div>
+  <p class="muted small"><?= $ss['t'] ? number_format((int)$ss['n']) . ' satellites · fetched ' . h(date('d.m H:i', $ss['t'])) : 'Not fetched yet' ?><?= $sm['on'] ? ' · <a href="index.php#monitor/satmap">Open the map</a>' : '' ?></p>
+  <?php if ($ss['error'] !== ''): ?><p class="flash warn small">Last attempt <?= h(date('d.m H:i', $ss['tried'])) ?> failed: <?= h($ss['error']) ?></p><?php endif; ?>
+  <form method="post" class="grid">
+    <?= csrf_field() ?><input type="hidden" name="a" value="satmap_save"><input type="hidden" name="p" value="settings">
+    <label class="check wide"><input type="checkbox" name="on" <?= $sm['on'] ? 'checked' : '' ?>> Show the map and fetch orbital data</label>
+    <label class="wide">Places, one per line: name, latitude, longitude<textarea name="places" rows="3" placeholder="Cabin, 61.12, 10.47"><?= h(implode("\n", array_map(fn($x) => "{$x['name']}, {$x['lat']}, {$x['lon']}", $sm['places']))) ?></textarea></label>
+    <label>Lowest angle above the horizon (°)<input type="number" name="min" min="5" max="60" value="<?= $sm['min'] ?>"></label>
     <div class="wide"><button class="btn primary">Save</button></div>
   </form>
 </div>
