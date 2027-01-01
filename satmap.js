@@ -21,7 +21,7 @@ window.SatMap = (function () {
   let cfg, on = false, ready = false, sat = [], sel = null, over = [], place = null, here = null, etag = '', fetched = 0, serverErr = '';
   let calcAt = 0, timers = [], raf = 0, listAt = 0, trackAt = 0, track = [], ringR = 0;
   let best = null, next = null, nextAt = 0, follow = true;   // den høyeste nå, den som overtar, og om kartet skal følge den beste
-  let names = { countries: [], cities: [] }, land = null, borders = null, col = {}, cv, ctx, W = 0, H = 0, view = { x: .53, y: .29, z: 4 }, dirty = true, back = null;
+  let names = { countries: [], cities: [] }, land = null, borders = null, col = {}, cv, ctx, W = 0, H = 0, view = { x: .53, y: .29, z: 4 }, dirty = true, auto = true, big = 1, back = null;
 
   // ---- Kartprojeksjon (Web Mercator, verden = 0..1 i begge retninger) ----
   const mx = (lon) => (lon + 180) / 360;
@@ -35,8 +35,16 @@ window.SatMap = (function () {
     view.x = ((view.x % 1) + 1) % 1;
     dirty = true;
   }
+  // Utsnittet der hele sirkelen akkurat får plass. Brukes til du selv flytter eller zoomer, også når kartet skifter størrelse (TV-modus).
+  function fit() {
+    if (!place || !W) return;
+    const r = ringR / RAD, top = my(Math.min(84, place.lat + r)), bot = my(Math.max(-84, place.lat - r)), q = Math.sin(ringR) / Math.cos(place.lat * RAD);
+    const wide = q < 1 ? Math.asin(q) / Math.PI : 1;
+    view.z = Math.log2(Math.min(H * .95 / (bot - top), W * .95 / wide) / 256); view.x = mx(place.lon); view.y = (top + bot) / 2; auto = true; clampView();
+  }
   function toScreen(x, y) { const s = size(); let dx = x - view.x; dx -= Math.round(dx); return [W / 2 + dx * s, H / 2 + (y - view.y) * s]; }
   function zoomAt(px, py, dz) {
+    auto = false;
     const s0 = size(), wx = view.x + (px - W / 2) / s0, wy = view.y + (py - H / 2) / s0;
     view.z += dz; clampView();
     const s1 = size(); view.x = wx - (px - W / 2) / s1; view.y = wy - (py - H / 2) / s1; clampView();
@@ -80,61 +88,61 @@ window.SatMap = (function () {
     const width = (f, t) => { const k = f + t; if (!widths.has(k)) widths.set(k, b.measureText(t).width); return widths.get(k); };
     const text = (t, x, y) => { b.strokeText(t, x, y); b.fillText(t, x, y); };
     b.textBaseline = 'middle'; b.lineJoin = 'round'; b.lineWidth = 3; b.strokeStyle = col.land; b.fillStyle = col.city;
-    used.push([0, 0, 56, 150]);   // zoomknappene
+    if (big === 1) used.push([0, 0, 56, 150]);   // zoomknappene
     if (z >= 2.6) {
-      b.font = `600 13px ${col.font}`;
+      b.font = `600 ${13 * big}px ${col.font}`;
       for (const [n, lon, lat, area] of names.countries) {
         if (area * Math.pow(4, z) < 9000) break;
         const t = n.toUpperCase(), [x, y] = toScreen(mx(lon / 100), my(lat / 100)), w = width('c', t);
-        if (free(x - w / 2, y - 8, w, 16)) { b.globalAlpha = .75; text(t, x - w / 2, y); b.globalAlpha = 1; }
+        if (free(x - w / 2, y - 8 * big, w, 16 * big)) { b.globalAlpha = .75; text(t, x - w / 2, y); b.globalAlpha = 1; }
       }
     }
     const min = z < 3 ? 1e9 : z < 3.7 ? 4000 : z < 4.4 ? 500 : z < 5.2 ? 300 : z < 6 ? 60 : 0;   // tusen innbyggere
-    b.font = `500 13px ${col.font}`;
+    b.font = `500 ${13 * big}px ${col.font}`;
     for (const [n, lon, lat, pop] of names.cities) {
       if (pop < min) break;
       const [x, y] = toScreen(mx(lon / 100), my(lat / 100)); if (x < 0 || y < 0 || x > W || y > H) continue;
       const w = width('b', n);
-      if (free(x - 4, y - 8, w + 14, 16)) { text(n, x + 9, y); } else if (free(x - w - 10, y - 8, w + 14, 16)) text(n, x - w - 9, y); else continue;
+      if (free(x - 4, y - 8 * big, w + 14, 16 * big)) { text(n, x + 9, y); } else if (free(x - w - 10, y - 8 * big, w + 14, 16 * big)) text(n, x - w - 9, y); else continue;
       b.beginPath(); b.arc(x, y, 3, 0, 7); b.fill();
     }
   }
   // Generasjonen under hver satellitt innen rekkevidde. Samme rekkefølge hver gang, så lappene ikke blinker når to er nær hverandre.
   function typeNames(dots, halo, taken) {
     const used = [...taken], [px, py] = toScreen(mx(place.lon), my(place.lat)), hit = (a, b) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
-    ctx.font = `650 13px ${col.font}`; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round'; ctx.lineWidth = 4; ctx.strokeStyle = col.sea;
+    ctx.font = `650 ${13 * big}px ${col.font}`; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round'; ctx.lineWidth = 4; ctx.strokeStyle = col.sea;
     used.push([px - 10, py - 10, px + 10, py + 10]);
     dots.sort((a, b) => (a[3].id < b[3].id ? -1 : 1));
     for (const [x, y, c, s] of dots) {
       if (s === sel) continue;   // den valgte har allerede navn og type
-      const t = s.type.id === 'dtc' ? 'v2 mini mobile' : s.type.name, w = ctx.measureText(t).width / 2, ty = y + halo + 10, box = [x - w - 2, ty - 8, x + w + 2, ty + 8];
+      const t = s.type.id === 'dtc' ? 'v2 mini mobile' : s.type.name, w = ctx.measureText(t).width / 2, ty = y + halo + 10 * big, box = [x - w - 2, ty - 8 * big, x + w + 2, ty + 8 * big];
       if (used.some((u) => hit(u, box))) continue;
       used.push(box); ctx.strokeText(t, x - w, ty); ctx.fillStyle = c; ctx.fillText(t, x - w, ty);
     }
   }
   // Navnelapper på kartet: stedet og den valgte satellitten. De legges på hver sin side av hverandre, for den beste er ofte like ved.
   function placeLabel(t, x, y, color, dx, dy) {   // dx: -1 venstre, 0 midt under/over, 1 høyre
-    ctx.font = `650 14px ${col.font}`;
+    ctx.font = `650 ${14 * big}px ${col.font}`;
     let s = t; if (ctx.measureText(s).width > W * .6) { while (s.length > 4 && ctx.measureText(s + '…').width > W * .6) s = s.slice(0, -1); s = s.trimEnd() + '…'; }
-    const w = ctx.measureText(s).width; let lx = dx === 0 ? x - w / 2 : dx > 0 ? x + 18 : x - w - 18;
-    if (dx > 0 && lx + w > W - 6) lx = x - w - 18; else if (dx < 0 && lx < 6) lx = x + 18;
-    lx = Math.max(6, Math.min(W - w - 6, lx)); const ly = Math.max(12, Math.min(H - 12, y + dy));
-    return { s, x: lx, y: ly, color, box: [lx - 4, ly - 10, lx + w + 4, ly + 10] };
+    const w = ctx.measureText(s).width; let lx = dx === 0 ? x - w / 2 : dx > 0 ? x + 18 * big : x - w - 18 * big;
+    if (dx > 0 && lx + w > W - 6) lx = x - w - 18 * big; else if (dx < 0 && lx < 6) lx = x + 18 * big;
+    lx = Math.max(6, Math.min(W - w - 6, lx)); const ly = Math.max(12, Math.min(H - 12, y + dy * big));
+    return { s, x: lx, y: ly, color, box: [lx - 4, ly - 10 * big, lx + w + 4, ly + 10 * big] };
   }
   function labels() {
     const out = [], [px, py] = toScreen(mx(place.lon), my(place.lat)), inside = (x, y) => x > 0 && y > 0 && x < W && y < H;
     const [sx, sy] = sel && sel.b ? at(sel, frac()) : [-1e4, -1e4], up = sy <= py;
-    if (inside(px, py)) out.push(placeLabel(place.name, px, py, col.place, 0, up || Math.hypot(sx - px, sy - py) > 90 ? 24 : -24));
+    if (inside(px, py)) out.push(placeLabel(place.name, px, py, col.place, 0, up || Math.hypot(sx - px, sy - py) > 90 * big ? 24 : -24));
     if (inside(sx, sy)) {
       const l = placeLabel(`${sel.name.replace(' [DTC]', '')} · ${sel.type.name}`, sx, sy, col.fg, sx >= px ? 1 : -1, up ? -16 : 18);
       // Ble den likevel liggende over stedet, flyttes den loddrett klar av det
-      if (l.box[0] < px + 14 && l.box[2] > px - 14 && l.box[1] < py + 12 && l.box[3] > py - 12) { l.y = Math.max(12, Math.min(H - 12, up ? py - 28 : py + 28)); l.box[1] = l.y - 10; l.box[3] = l.y + 10; }
+      if (l.box[0] < px + 14 && l.box[2] > px - 14 && l.box[1] < py + 12 && l.box[3] > py - 12) { l.y = Math.max(12, Math.min(H - 12, py + (up ? -28 : 28) * big)); l.box[1] = l.y - 10 * big; l.box[3] = l.y + 10 * big; }
       out.push(l);
     }
     return out;
   }
   function drawLabels(list) {
-    ctx.font = `650 14px ${col.font}`; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round'; ctx.lineWidth = 4; ctx.strokeStyle = col.sea;
+    ctx.font = `650 ${14 * big}px ${col.font}`; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round'; ctx.lineWidth = 4; ctx.strokeStyle = col.sea;
     for (const l of list) { ctx.strokeText(l.s, l.x, l.y); ctx.fillStyle = l.color; ctx.fillText(l.s, l.x, l.y); }
   }
 
@@ -181,10 +189,10 @@ window.SatMap = (function () {
     }
     return null;
   }
-  const short = (s) => esc(s.name.replace(' [DTC]', ''));
+  const short = (s) => esc(s.name.replace(' [DTC]', '')).replace('STARLINK-', '<i>STARLINK-</i>');   // på telefon vises bare nummeret
   function paintTop(now) {
     const all = TYPES.every((t) => t.show || !t.all), some = TYPES.reduce((x, t) => x + (t.show ? t.all : 0), 0);
-    $('sm-count').innerHTML = `<b>${over.length}</b><small>of ${num(some)} ${all ? 'satellites' : 'of the selected types'}</small>`;
+    $('sm-count').innerHTML = `<b>${over.length}</b><small class="sm-of">of ${num(some)} ${all ? 'satellites' : 'of the selected types'}</small>`;
     $('sm-best').innerHTML = best ? `<b>${short(best)}</b><small>${Math.round(best.a.el)}° up, towards ${dir(best.a.az)} · ${num(best.a.dist)} km</small>` : '<b>None</b><small>No satellite is high enough right now</small>';
     const sec = next ? Math.max(0, Math.round((next.t - now) / 1000)) : 0, when = sec < 5 ? 'any moment' : sec < 90 ? `in about ${Math.round(sec / 10) * 10 || 10} s` : `in about ${Math.round(sec / 60)} min`;
     $('sm-next').innerHTML = !next ? '<b>–</b><small>No change the next 10 minutes</small>' : next.s ? `<b>${short(next.s)}</b><small>Takes over ${when}</small>` : `<b>None</b><small>Out of reach ${when}</small>`;
@@ -211,7 +219,7 @@ window.SatMap = (function () {
     }
     ctx.setLineDash([6, 6]); ctx.strokeStyle = col.ring; ctx.lineWidth = 1.5; ctx.stroke(); ctx.setLineDash([]);
     const [x, y] = toScreen(mx(place.lon), my(place.lat));
-    ctx.beginPath(); ctx.arc(x, y, 8, 0, 7); ctx.fillStyle = col.place; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = col.fg; ctx.stroke();
+    ctx.beginPath(); ctx.arc(x, y, 8 * big, 0, 7); ctx.fillStyle = col.place; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = col.fg; ctx.stroke();
   }
   function drawTrack() {
     if (!sel || !track.length) return;
@@ -242,7 +250,7 @@ window.SatMap = (function () {
       const [x0, y0] = toScreen(mx(place.lon), my(place.lat)), [x1, y1] = at(best, frac());
       ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.strokeStyle = col.place; ctx.lineWidth = 2.5; ctx.setLineDash([8, 6]); ctx.stroke(); ctx.setLineDash([]);
     }
-    const k = frac(), dots = [], halo = view.z < 3 ? 5 : view.z < 4.5 ? 9 : 12, rad = view.z < 3 ? 1 : view.z < 4.5 ? 1.6 : 2.3;
+    const k = frac(), dots = [], halo = (view.z < 3 ? 5 : view.z < 4.3 ? 9 : 12) * big, rad = (view.z < 3 ? 1 : view.z < 4.5 ? 1.6 : 2.3) * big;
     // Samme farge tegnes samlet, så tusenvis av punkter går lett
     for (const near of [false, true]) for (const t of TYPES) {
       if (!t.show) continue;
@@ -263,8 +271,8 @@ window.SatMap = (function () {
     ctx.globalAlpha = 1;
     if (sel && sel.b) {
       const [x, y] = at(sel, k);
-      ctx.beginPath(); ctx.arc(x, y, 5, 0, 7); ctx.fillStyle = sel.type.color; ctx.fill();
-      ctx.beginPath(); ctx.arc(x, y, 11, 0, 7); ctx.strokeStyle = col.fg; ctx.lineWidth = 3; ctx.stroke();
+      ctx.beginPath(); ctx.arc(x, y, 5 * big, 0, 7); ctx.fillStyle = sel.type.color; ctx.fill();
+      ctx.beginPath(); ctx.arc(x, y, 11 * big, 0, 7); ctx.strokeStyle = col.fg; ctx.lineWidth = 3; ctx.stroke();
     }
     drawLabels(names2);
   }
@@ -319,8 +327,8 @@ window.SatMap = (function () {
   const load = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
   function setPlace(p, move = true) {
     place = p; here = ground(); best = null; next = null; if (sel) sel.next = undefined; listAt = 0;
-    if (move) { view.x = mx(p.lon); view.y = my(p.lat); clampView(); }
-    if (ready) { calc(true); setRing(); }
+    if (ready) calc(true);
+    setRing(); if (move) fit();
   }
   function pickPlace(v, saveIt = true) {
     if (v === 'gps') {
@@ -373,14 +381,16 @@ window.SatMap = (function () {
       if (!rows.length) throw new Error('The orbital data could not be read');
       etag = r.headers.get('ETag') || ''; fetched = +(r.headers.get('X-Satmap-Time') || 0);
       const id = sel?.id; sat = rows; best = null; next = null; if (id) sel = sat.find((s) => s.id === id) || null;
-      ready = true; note(''); $('sm-side').hidden = false; calc(true); setRing(); paintAge();
+      ready = true; note(''); $('sm-side').hidden = false; calc(true); setRing(); if (auto) fit(); paintAge();
     } catch (e) { if (!sat.length) { $('sm-count').innerHTML = '<b>–</b><small>No satellites to show yet</small>'; note(e.message); } }
   }
 
   function resize() {
     const b = $('sm-map').getBoundingClientRect(), d = Math.min(2, window.devicePixelRatio || 1);
     if (!b.width) return;
-    W = b.width; H = b.height; cv.width = Math.round(W * d); cv.height = Math.round(H * d); clampView();
+    W = b.width; H = b.height; cv.width = Math.round(W * d); cv.height = Math.round(H * d); widths.clear();
+    big = document.body.classList.contains('tv-mode') ? Math.max(1, Math.min(2, Math.min(W, H) / 620)) : 1;   // leses på avstand
+    if (auto) fit(); else clampView();
   }
   function nearest(px, py) {
     let best = 20, hit = null; const k = frac();
@@ -395,7 +405,7 @@ window.SatMap = (function () {
     cv.addEventListener('pointermove', (e) => {
       const o = pts.get(e.pointerId); if (!o) return;
       const n = loc(e); pts.set(e.pointerId, n);
-      const f = 1 / pts.size; view.x -= (n[0] - o[0]) * f / size(); view.y -= (n[1] - o[1]) * f / size(); moved += Math.hypot(n[0] - o[0], n[1] - o[1]); clampView();
+      const f = 1 / pts.size; view.x -= (n[0] - o[0]) * f / size(); view.y -= (n[1] - o[1]) * f / size(); moved += Math.hypot(n[0] - o[0], n[1] - o[1]); if (moved >= 8) auto = false; clampView();
       if (pts.size === 2) { const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (pinch) zoomAt((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.log2(d / pinch)); pinch = d; }
     });
     const up = (e) => { if (!pts.delete(e.pointerId)) return; pinch = 0; if (e.type === 'pointerup' && !pts.size && moved < 8) choose(nearest(...loc(e))); };
@@ -403,11 +413,11 @@ window.SatMap = (function () {
     cv.addEventListener('wheel', (e) => { e.preventDefault(); zoomAt(...loc(e), Math.max(-.6, Math.min(.6, -e.deltaY * (e.deltaMode ? .05 : .0025)))); }, { passive: false });
     cv.addEventListener('keydown', (e) => {
       const st = 60 / size(), m = { ArrowLeft: [-st, 0], ArrowRight: [st, 0], ArrowUp: [0, -st], ArrowDown: [0, st] }[e.key];
-      if (m) { view.x += m[0]; view.y += m[1]; clampView(); } else if (e.key === '+' || e.key === '=') zoomAt(W / 2, H / 2, .5); else if (e.key === '-') zoomAt(W / 2, H / 2, -.5); else if (e.key === 'Escape' && sel) choose(null); else return;
+      if (m) { auto = false; view.x += m[0]; view.y += m[1]; clampView(); } else if (e.key === '+' || e.key === '=') zoomAt(W / 2, H / 2, .5); else if (e.key === '-') zoomAt(W / 2, H / 2, -.5); else if (e.key === 'Escape' && sel) choose(null); else return;
       e.preventDefault();
     });
     $('sm-in').addEventListener('click', () => zoomAt(W / 2, H / 2, .7)); $('sm-out').addEventListener('click', () => zoomAt(W / 2, H / 2, -.7));
-    $('sm-home').addEventListener('click', () => { view.z = 4; setPlace(place); });
+    $('sm-home').addEventListener('click', () => fit());
     $('sm-close').addEventListener('click', () => choose(null));
     $('sm-follow').addEventListener('click', () => { setFollow(!follow); if (follow) calc(true); });
     $('sm-place').innerHTML = cfg.places.map((p, i) => `<option value="${i}">${esc(p.name)}</option>`).join('') + '<option value="gps">Use my position</option>';

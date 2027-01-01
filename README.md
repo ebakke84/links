@@ -905,6 +905,8 @@ Gjelder Proxmox-API-et og lokale UniFi-kontrollere med selvsignert sertifikat. F
 - **Sirkelen** viser hvor en satellitt står minst 25° over horisonten, sett fra stedet ditt. Kartet viser hva som er innen rekkevidde, ikke hvilken satellitt parabolen faktisk bruker.
 - **Within reach now** er antallet satellitter som står høyere enn minstevinkelen fra stedet ditt. **Best now** er den som står høyest på himmelen, altså med kortest vei og minst i veien, og **Next best** viser hvem som overtar og når. Tallene regnes ut på nytt hvert sekund.
 - **Follow the best** er på fra start: kartet viser alltid den beste, med en linje fra stedet ditt, og bytter av seg selv. Velger du en annen satellitt, slås følgingen av til du trykker på knappen igjen. Er en generasjon slått av, telles den ikke med.
+- **TV-modus** (`T`): kartet fyller hele skjermen med større tekst, og tallene ligger i hjørnet. Kartet er også med i *Auto-rotate*.
+- Utsnittet tilpasses så hele sirkelen får plass, til du selv flytter eller zoomer. Husknappen går tilbake.
 - Starlink bestemmer selv hvilken satellitt parabolen bruker, og oppgir det ikke. Trær og hus i veien er heller ikke regnet med.
 - **Trykk på en satellitt**, i kartet eller i lista, for å se type, høyde, fart, avstand, retning, bane (5 minutter bak, 15 fram) og når den kommer over deg eller forsvinner.
 - **Generasjonene** har hver sin farge, vises under satellittene innen rekkevidde (*v1.5*, *v2 mini* …) og kan slås av og på. Står to satellitter helt inntil hverandre, vises bare den ene lappen. De er lest ut av nummeret i navnet, for CelesTrak oppgir dem ikke. Nye nummerserier vises som *Unknown* til `typeOf` i `satmap.js` er oppdatert.

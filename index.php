@@ -302,15 +302,15 @@ page_head('Overview', '', $right, [
     <div id="sl-list"></div>
   </div>
   <?php if ($sat['on']): ?>
-  <div data-pane="monitor-satmap" hidden>
+  <div data-pane="monitor-satmap" class="sm-pane" hidden>
     <div class="sm-bar">
-      <label class="sm-pl">Place <select id="sm-place"></select></label>
+      <div class="sm-pl"><select id="sm-place" aria-label="Place"></select></div>
+      <div class="sm-top">
+        <div><span>Within reach</span><div id="sm-count"><small>Loading …</small></div></div>
+        <div><span>Best now</span><div id="sm-best"></div></div>
+        <div><span>Next best</span><div id="sm-next"></div></div>
+      </div>
       <button type="button" class="btn small" id="sm-follow" aria-pressed="false" title="Always shows the satellite that is highest in the sky, and switches by itself"><?= icon('dish') ?> Follow the best</button>
-    </div>
-    <div class="sm-top">
-      <div class="card"><span class="muted small">Within reach now</span><div id="sm-count"><small>Loading satellites …</small></div></div>
-      <div class="card"><span class="muted small">Best now</span><div id="sm-best"></div></div>
-      <div class="card"><span class="muted small">Next best</span><div id="sm-next"></div></div>
     </div>
     <p id="sm-note" class="flash warn small" role="status" hidden></p>
     <div class="sm">
@@ -332,7 +332,7 @@ page_head('Overview', '', $right, [
         </div>
       </div>
     </div>
-    <p class="muted small"><span id="sm-age"></span> The circle shows where a satellite is at least <?= (int)$sat['min'] ?>° above the horizon. <em>Best</em> is the one highest in the sky. A dish may use another one: Starlink decides that, and trees or buildings can be in the way. Data: CelesTrak. Map: Natural Earth. Cities: GeoNames.</p>
+    <p class="muted small sm-foot"><span id="sm-age"></span> The circle shows where a satellite is at least <?= (int)$sat['min'] ?>° above the horizon. <em>Best</em> is the one highest in the sky. A dish may use another one: Starlink decides that, and trees or buildings can be in the way. Data: CelesTrak. Map: Natural Earth. Cities: GeoNames.</p>
   </div>
   <?php endif; ?>
 </section>

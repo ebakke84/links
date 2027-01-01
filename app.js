@@ -86,6 +86,7 @@ function toast(msg, type = 'ok', ms = 2600) {
     const list = ['links', 'monitor/checks'];
     const slBtn = document.getElementById('rail-starlink');
     if (slBtn && !slBtn.hidden) list.push('monitor/starlink');
+    if (document.querySelector('[data-sub="satmap"]')) list.push('monitor/satmap');
     return list;
   };
   const paintTvRot = () => {
